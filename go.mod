@@ -7,7 +7,7 @@ require (
 	cloud.google.com/go/auth v0.24.4
 	cloud.google.com/go/iam v1.15.1
 	cloud.google.com/go/monitoring v1.32.1
-	github.com/chromedp/cdproto v0.160.4
+	github.com/chromedp/cdproto v0.160.8
 	github.com/chromedp/chromedp v0.24.0
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
