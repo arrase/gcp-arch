@@ -8,7 +8,7 @@ Every `backed_by` entry (on components, containers, and transversal items) and e
 
 ## Complete Annotated `architecture.yaml` Example
 
-The example below illustrates the current `schema_version: v1`, `archetype: layered_flow` structure emitted by Stage 2 synthesis: `metadata`, `components` (with `service_project_id`, `topo_rank`, `sub_rank`, `notes`, 1:1 folded `backed_by`, `members`, `badges`, `folded_edge_ids`, and `inline_meta`), unlimited-depth `containers` (with `exposure`, `badges`, `order_hint`, `folded_edge_ids`, and container `backed_by`), `transversal_items`, `structural_edges`, `suppressed_plumbing_counts`, `excluded_resources`, `rejected_edges`, `acknowledged_edges`, `view_0_system_index` (placing 100% of components with `focus_summary`, `include_transversal_panel`, and evidence-backed `VERIFIED` edges), and stage-partitioned detail views featuring `off_page_refs`, `semantic_tag`, `is_retry_or_dlq`, `VERIFIED` and `INFERRED` edges, and shared `via_bus_id` bus spines. Legacy archetypes (`landscape_matrix`, `stage_pipeline`, and `hub_spoke`) remain supported for backward compatibility with existing `v1` manifests.
+The example below illustrates the current `schema_version: v1`, `archetype: layered_flow` structure emitted by Stage 2 synthesis: `metadata`, `components` (with `service_project_id`, `topo_rank`, `sub_rank`, `notes`, 1:1 folded `backed_by`, `members`, `badges`, `folded_edge_ids`, and `inline_meta`), unlimited-depth `containers` (with `exposure`, `badges`, `order_hint`, `folded_edge_ids`, and container `backed_by`), `transversal_items`, `structural_edges`, `suppressed_plumbing_counts`, `excluded_resources`, `rejected_edges`, `acknowledged_edges`, `view_0_system_index` (placing 100% of components with `focus_summary`, `include_transversal_panel`, and evidence-backed `VERIFIED` edges), and vertical end-to-end functional-flow detail views featuring `off_page_refs`, `semantic_tag`, `is_retry_or_dlq`, `VERIFIED` and `INFERRED` edges, and shared `via_bus_id` bus spines. Legacy archetypes (`landscape_matrix`, `stage_pipeline`, and `hub_spoke`) remain supported for backward compatibility with existing `v1` manifests.
 
 ```yaml
 schema_version: v1
@@ -494,7 +494,7 @@ To produce stable Git diffs while preserving meaningful visual and cryptographic
 | `views[].placements[].off_page_refs` | **Sorted** | By `(target_view_id, direction, label)` ([`normalizePlacements`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L564-L584)). |
 | `views[].edges` | **Sorted** | By `(from, to, flow_kind, verb, provenance, via_bus_id, inference_rationale, evidence_edge_ids)` ([`normalizeEdges`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L586-L609)). |
 | **`components[].inline_meta`** | **Order Preserved** | Controls top-to-bottom metadata row order inside rendered component cards. |
-| **`views[].placements`** | **Order Preserved** | Preserves deterministic placement sequence (emitted by Stage 2 sorted by `(TopoRank, SubRank, ID)` and consumed in order by [`PrepareDocument`](https://github.com/arrase/gcp-arch/blob/main/internal/render/prepare.go#L125-L180)). |
+| **`views[].placements`** | **Order Preserved** | Preserves deterministic placement sequence (emitted by Stage 2 sorted by `(TopoRank, SubRank, ID)` and consumed in order by [`PrepareDocument`](https://github.com/arrase/gcp-arch/blob/main/internal/render/prepare.go#L127-L182)). |
 | **`views[].edges[].evidence_edge_ids`** | **Order Preserved** | Preserves the human-readable directed-walk hop sequence from source to target. |
 
 ---
@@ -585,30 +585,36 @@ To produce stable Git diffs while preserving meaningful visual and cryptographic
 
 #### `TransversalItem` ([`types.go#L186-L198`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L186-L198))
 
-| YAML Key | Type | Required | Description |
+!!! note "Schema vs. `ValidateStructure` Enforcement"
+    `id`, `category`, `asset_type`, `display_name`, and `project_id` are non-`omitempty` schema fields populated by Stage 2, but [`validateStructureIssues`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L341-L372) does **not** validate `TransversalItem` fields (only non-empty `backed_by[].uri` values enter `validateAccountedURIUniqueness`; `backed_by` and `backed_edge_ids` are checked during `--facts` conservation).
+
+| YAML Key | Type | Schema (`omitempty`) | Description |
 | :--- | :--- | :---: | :--- |
-| `id` | `string` | **Yes** | Unique transversal item slug (e.g., `tr_<project>_<type>_<name>`). |
-| `category` | `string` | **Yes** | Governance group (`IAM_SA`, `KMS`, `SECRET`, `OBSERVABILITY`, `NAT_ROUTER`, `FIREWALL_ARMOR`, `VPC_ACCESS`). |
-| `asset_type` | `string` | **Yes** | Underlying GCP CAI asset type. |
-| `display_name` | `string` | **Yes** | Human-readable resource name rendered in the transversal panel. |
-| `detail` | `string` | Optional | Compact summary metadata (location, purpose, CIDR, replication, or direction; `omitempty`). |
-| `project_id` | `string` | **Yes** | Owning GCP project ID. |
-| `owner_container_id` | `string` | Optional | Enclosing project/VPC/region container ID (`omitempty`). |
-| `attached_node_ids` | `[]string` | Optional | Primary component IDs referencing or governed by this item (`omitempty`). |
-| `backed_by` | `[]BackedResource` | Optional | Underlying GCP resources accounted for by this transversal item (`omitempty`). |
-| `backed_edge_ids` | `[]string` | Optional | Transversal `FactEdge.ID`s (e.g., IAM bindings, CMEK, secret refs, NAT/router links) absorbed by this item (`omitempty`). |
-| `roles` | `[]string` | Optional | IAM `roles/...` strings observed on attached edges (`omitempty`). |
+| `id` | `string` | Non-`omitempty` *(not checked by `ValidateStructure`)* | Unique transversal item slug (e.g., `tr_<project>_<type>_<name>`). |
+| `category` | `string` | Non-`omitempty` *(not checked by `ValidateStructure`)* | Governance group (`IAM_SA`, `KMS`, `SECRET`, `OBSERVABILITY`, `NAT_ROUTER`, `FIREWALL_ARMOR`, `VPC_ACCESS`). |
+| `asset_type` | `string` | Non-`omitempty` *(not checked by `ValidateStructure`)* | Underlying GCP CAI asset type. |
+| `display_name` | `string` | Non-`omitempty` *(not checked by `ValidateStructure`)* | Human-readable resource name rendered in the transversal panel. |
+| `detail` | `string` | Optional (`omitempty`) | Compact summary metadata (location, purpose, CIDR, replication, or direction; `omitempty`). |
+| `project_id` | `string` | Non-`omitempty` *(not checked by `ValidateStructure`)* | Owning GCP project ID. |
+| `owner_container_id` | `string` | Optional (`omitempty`) | Enclosing project/VPC/region container ID (`omitempty`). |
+| `attached_node_ids` | `[]string` | Optional (`omitempty`) | Primary component IDs referencing or governed by this item (`omitempty`). |
+| `backed_by` | `[]BackedResource` | Optional (`omitempty`) | Underlying GCP resources accounted for by this transversal item (`omitempty`). |
+| `backed_edge_ids` | `[]string` | Optional (`omitempty`) | Transversal `FactEdge.ID`s (e.g., IAM bindings, CMEK, secret refs, NAT/router links) absorbed by this item (`omitempty`). |
+| `roles` | `[]string` | Optional (`omitempty`) | IAM `roles/...` strings observed on attached edges (`omitempty`). |
 
 #### `StructuralEdge` ([`types.go#L202-L209`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L202-L209))
 
-| YAML Key | Type | Required | Description |
+!!! note "Schema vs. `ValidateStructure` / Conservation Enforcement"
+    [`validateStructureIssues`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L341-L372) does **not** validate any `StructuralEdge` fields (`edge_id`, `kind`, `from_uri`, `to_uri`, `reason`, `target_id`). During `--facts` conservation, [`isValidStructuralEdge`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L471-L494) checks `edge_id`, `from_uri`, `to_uri`, `reason` against [`validStructuralEdgeReasons`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L47-L56), and `target_id` (when `reason == "structural_link"`): invalid entries are silently skipped from `accountedStructural` rather than emitted as structural validation errors, and `kind` is never validated.
+
+| YAML Key | Type | Schema (`omitempty`) | Description |
 | :--- | :--- | :---: | :--- |
-| `edge_id` | `string` | **Yes** | `FactEdge.ID` hash from `facts.json`. |
-| `kind` | `string` | **Yes** | Original `FactEdgeKind` string (e.g., `K8S_SERVICE_SELECTOR`, `PSA_PEERING`, `VPC_PEERING`). |
-| `from_uri` | `string` | **Yes** | Exact source `FactEdge.FromURI`. |
-| `to_uri` | `string` | **Yes** | Exact target `FactEdge.ToURI`. |
-| `reason` | `string` | **Yes** | Conservation classification; must be one of the 8 valid reasons in [`validStructuralEdgeReasons`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L43-L52). |
-| `target_id` | `string` | Optional | Associated component, container, or transversal item ID (required when `reason == "structural_link"`; `omitempty`). |
+| `edge_id` | `string` | Non-`omitempty` *(not checked by `ValidateStructure`)* | `FactEdge.ID` hash from `facts.json`. |
+| `kind` | `string` | Non-`omitempty` *(never validated)* | Original `FactEdgeKind` string (e.g., `K8S_SERVICE_SELECTOR`, `PSA_PEERING`, `VPC_PEERING`). |
+| `from_uri` | `string` | Non-`omitempty` *(not checked by `ValidateStructure`)* | Exact source `FactEdge.FromURI`. |
+| `to_uri` | `string` | Non-`omitempty` *(not checked by `ValidateStructure`)* | Exact target `FactEdge.ToURI`. |
+| `reason` | `string` | Non-`omitempty` *(not checked by `ValidateStructure`)* | Conservation classification; must be one of the 8 valid reasons in [`validStructuralEdgeReasons`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L47-L56) for [`isValidStructuralEdge`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L471-L494) to accept it during `--facts` conservation. |
+| `target_id` | `string` | Optional (`omitempty`) | Associated component, container, or transversal item ID (required by `isValidStructuralLink` when `reason == "structural_link"`; `omitempty`). |
 
 #### `ExcludedResource` ([`types.go#L212-L217`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L212-L217))
 
@@ -664,7 +670,7 @@ To produce stable Git diffs while preserving meaningful visual and cryptographic
 | YAML Key | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
 | `target_view_id` | `string` | **Yes** | ID of another existing view in `manifest.views` (must not equal the current view's ID). |
-| `label` | `string` | **Yes** | Non-empty concise badge label populated symmetrically across detail views by [`populateOffPageRefs`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/annotate.go#L596-L694). |
+| `label` | `string` | **Yes** | Non-empty concise badge label populated symmetrically across detail views by [`populateOffPageRefs`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/annotate.go#L1227-L1325). |
 | `direction` | `string` | **Yes** | `"IN"` or `"OUT"`. |
 
 #### `Edge` ([`types.go#L266-L277`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L266-L277))
@@ -682,7 +688,7 @@ To produce stable Git diffs while preserving meaningful visual and cryptographic
 | `inference_rationale` | `string` | Conditional | Required non-empty explanation when `provenance == INFERRED` (`omitempty`). |
 | `via_bus_id` | `string` | Optional | Shared orthogonal bus spine group ID. All edges sharing one `via_bus_id` in a view must share either one common `from` (1-to-N) or one common `to` (N-to-1) (`omitempty`). |
 
-#### `ConservationReport` (JSON Diagnostic Struct, [`conservation.go#L56-L68`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L56-L68))
+#### `ConservationReport` (JSON Diagnostic Struct, [`conservation.go#L60-L72`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L60-L72))
 
 Emitted inside `ValidationReport.conservation` by `gcp-arch validate --facts --json` and inside `geometry_report.json` by `gcp-arch render --facts --geometry-report`:
 
@@ -696,7 +702,7 @@ Emitted inside `ValidationReport.conservation` by `gcp-arch validate --facts --j
 | `facts_functional_edge_count` | `int` | Count of non-heuristic functional edges classified by `IsManifestFunctionalEdge`. |
 | `missing_edge_ids` | `[]string` | Sorted functional `FactEdge.ID`s missing from `View 0` / valid structural accounting. |
 | `unrepresented_transversal_uris` | `[]string` | Sorted core transversal resource URIs (`ServiceAccount`, `CryptoKey`, `Secret`, `LogSink`, `AlertPolicy`) missing from `transversal_items`. |
-| `missing_transversal_edge_ids` | `[]string` | Sorted non-heuristic transversal `FactEdge.ID`s missing from `transversal_items[].backed_edge_ids` or `View 0`. |
+| `missing_transversal_edge_ids` | `[]string` | Sorted non-heuristic transversal `FactEdge.ID`s missing from `transversal_items[].backed_edge_ids`, `View 0`, or (when neither endpoint is in `fi.transversalURIs`) structural/folded accounting (`components[].folded_edge_ids`, `containers[].folded_edge_ids`, or valid `structural_edges`). |
 | `view0_coverage` | `float64` | Fraction (`0.0..1.0`) of `manifest.components` placed in `views[0]` (must be `1.0` for `"PASS"`). |
 | `view0_missing_node_ids` | `[]string` | Sorted `component.id`s absent from `views[0].placements`. |
 
@@ -708,14 +714,14 @@ Emitted inside `ValidationReport.conservation` by `gcp-arch validate --facts --j
 
 | Value | Architectural Role |
 | :--- | :--- |
-| `EXTERNAL_CALLER` | External user, client, SaaS webhook, on-prem datacenter, or upstream repository initiating flows (Stage 2 base layer **`0`** in [`internal/synth/assets.go#L39-L42`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/assets.go#L39-L42)). |
+| `EXTERNAL_CALLER` | External user, client, SaaS webhook, on-prem datacenter, or upstream repository initiating flows (Stage 2 base layer **`0`** in [`internal/synth/assets.go#L45-L48`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/assets.go#L45-L48)). |
 | `INGRESS` | Load balancers, Cloud Armor/WAF frontends, API Gateways, Cloud DNS, Ingress/NEG front doors, and hybrid VPN/Interconnect/NCC gateways. |
 | `WORKLOAD` | Application runtime services (GKE Deployments/StatefulSets, Cloud Run services/jobs, Compute Engine workloads, Cloud Functions, Vertex AI endpoints). |
 | `PIPELINE` | Batch/streaming data pipelines and CI/CD execution runners (Cloud Build triggers, Cloud Deploy, Dataflow jobs, Dataproc, Cloud Composer, Workflows). |
 | `MESSAGING` | Asynchronous brokers and event buses (Pub/Sub topics/subscriptions, Eventarc triggers, Cloud Tasks, Managed Kafka). |
 | `DATASTORE` | Persistent databases, object storage, caches, warehouses, vector/search stores, and artifact registries. |
-| `COHORT` | Homogeneous workload or trigger cohorts collapsed with 100% `members` retention (such as Cloud Build triggers, identically wired Deployments, Cloud Run Services/Jobs, Cloud Functions, or CronJobs in [`internal/synth/skeleton.go#L699-L794`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/skeleton.go#L699-L794)), or grouped infrastructure cohorts in legacy manifests. |
-| `EXTERNAL_TARGET` | Downstream out-of-scope GCP projects, external networks, payment PSPs, BI SaaS endpoints, or third-party sinks (Stage 2 base layer **`6`** in [`internal/synth/assets.go#L43-L47`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/assets.go#L43-L47)). |
+| `COHORT` | Homogeneous workload or trigger cohorts collapsed with 100% `members` retention (Cloud Build triggers, identically wired Deployments, Cloud Run Services/Jobs/WorkerPools, Cloud Functions, CronJobs, or Gemini Data Analytics `DataAgent`s in [`internal/synth/skeleton.go#L764-L861`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/skeleton.go#L764-L861)), or grouped infrastructure cohorts in legacy manifests. |
+| `EXTERNAL_TARGET` | Downstream out-of-scope GCP projects, external networks, payment PSPs, BI SaaS endpoints, or third-party sinks (Stage 2 base layer **`6`** in [`internal/synth/assets.go#L49-L53`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/assets.go#L49-L53)). |
 
 #### `ContainerKind` (12 Values, [`types.go#L44-L57`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L44-L57))
 
@@ -757,7 +763,7 @@ Emitted inside `ValidationReport.conservation` by `gcp-arch validate --facts --j
 | :--- | :--- | :--- |
 | **`FlowKind`** (3) | `RUNTIME`, `CICD`, `ADMIN` | Drives edge styling and semantic palette in Stage 3. |
 | **`Provenance`** (2) | `VERIFIED`, `INFERRED` | `VERIFIED` renders as a solid evidence-backed connector; `INFERRED` renders dashed with a numbered footnote quoting `inference_rationale`. |
-| **`OffPageRef.Direction`** (2) | `IN`, `OUT` | Symmetric cross-view navigation badges derived deterministically in [`populateOffPageRefs`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/annotate.go#L596-L694) linking components across stage-partitioned detail views. |
+| **`OffPageRef.Direction`** (2) | `IN`, `OUT` | Symmetric cross-view navigation badges derived deterministically in [`populateOffPageRefs`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/annotate.go#L1227-L1325) linking components across vertical-flow detail views. |
 
 ---
 
@@ -809,7 +815,7 @@ Running `gcp-arch validate <architecture.yaml>` executes strict YAML decoding fo
 
 ### Exhaustive Offline Validation Error Codes
 
-All **53** offline structural error codes in [`internal/manifest/validate.go#L15-L74`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L15-L74) (**58** total in `validate.go` including the **5** `--facts` codes below, plus `YAML_DECODE_ERROR` from [`cmd/gcp-arch/validate.go#L119`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/validate.go#L119) and **7** `CONSERVATION_*` codes from [`internal/manifest/conservation.go#L72-L127`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L72-L127)) are listed below:
+All **53** offline structural error codes in [`internal/manifest/validate.go#L15-L74`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L15-L74) (**58** total in `validate.go` including the **5** `--facts` codes below, plus `YAML_DECODE_ERROR` from [`cmd/gcp-arch/validate.go#L119`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/validate.go#L119) and **7** `CONSERVATION_*` codes from [`internal/manifest/conservation.go#L76-L131`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L76-L131)) are listed below:
 
 #### YAML Decode & Schema
 
@@ -904,7 +910,7 @@ All **53** offline structural error codes in [`internal/manifest/validate.go#L15
 
 ## `--facts` Provenance, Coverage & Conservation Validation
 
-Passing `--facts <facts.json>` runs all **53** offline structural rules, **5** facts-coupled rules (**58** codes in [`internal/manifest/validate.go`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go)), **and** deterministic conservation verification via [`manifest.ValidateWithFactsAndConservation`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L128-L140), [`manifest.VerifyConservation`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L188-L240), and [`EvidenceIndex.WalkIssue`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/evidence.go#L83-L111):
+Passing `--facts <facts.json>` runs all **53** offline structural rules, **5** facts-coupled rules (**58** codes in [`internal/manifest/validate.go`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go)), **and** deterministic conservation verification via [`manifest.ValidateWithFactsAndConservation`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L128-L140), [`manifest.VerifyConservation`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L192-L244), and [`EvidenceIndex.WalkIssue`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/evidence.go#L83-L111):
 
 ```bash
 gcp-arch validate architecture.yaml --facts facts.json
@@ -952,17 +958,17 @@ Only legacy non-`layered_flow` `view_0_system_index` rollup edges with empty `ev
 
 ### Deterministic Conservation Verification (`VerifyConservation`)
 
-[`manifest.ValidateWithFactsAndConservation`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L128-L140) shares a single `EvidenceIndex` between `ValidateWithFacts` and [`manifest.VerifyConservation`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L188-L240). Under `gcp-arch validate --facts`, any conservation failure (`Status != "PASS"`) is appended as `CONSERVATION_*` validation errors (exit code **`2`**) whenever `m.IsLayeredFlow()` is true ([`cmd/gcp-arch/validate.go#L61-L71`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/validate.go#L61-L71)):
+[`manifest.ValidateWithFactsAndConservation`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L128-L140) shares a single `EvidenceIndex` between `ValidateWithFacts` and [`manifest.VerifyConservation`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L192-L244). Under `gcp-arch validate --facts`, any conservation failure (`Status != "PASS"`) is appended as `CONSERVATION_*` validation errors (exit code **`2`**) whenever `m.IsLayeredFlow()` is true ([`cmd/gcp-arch/validate.go#L61-L71`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/validate.go#L61-L71)):
 
-1. **Primary Resource Conservation:** Every `FactResource` outside the 5 core transversal types must be represented without hallucinations in `components[].backed_by`, in structural `containers[].backed_by` (non-external `compute.googleapis.com/Network`, `compute.googleapis.com/Subnetwork`, `container.googleapis.com/Cluster`, [`conservation.go#L27-L31`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L27-L31)), or in `transversal_items[].backed_by` for the 7 transversal-eligible primary types (non-external `Router`, `vpcaccess.googleapis.com/Connector`, `Firewall`, `Policy`, `SecurityPolicy`, `Route`, `LogBucket`, [`conservation.go#L33-L41`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L33-L41)). Any `backed_by` URI absent from `facts.json` fails as hallucinated.
+1. **Primary Resource Conservation:** Every `FactResource` outside the 5 core transversal types must be represented without hallucinations in `components[].backed_by`, in structural `containers[].backed_by` (non-external `compute.googleapis.com/Network`, `compute.googleapis.com/Subnetwork`, `container.googleapis.com/Cluster`, [`conservation.go#L27-L31`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L27-L31)), or in `transversal_items[].backed_by` for the **11** transversal-eligible primary types (non-external `Router`, `vpcaccess.googleapis.com/Connector`, `Firewall`, `Policy`, `SecurityPolicy`, `Route`, `LogBucket`, `iam.googleapis.com/WorkloadIdentityPool`, `iam.googleapis.com/WorkloadIdentityPoolProvider`, `monitoring.googleapis.com/NotificationChannel`, and `monitoring.googleapis.com/UptimeCheckConfig`, [`conservation.go#L33-L45`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L33-L45)). Any `backed_by` URI absent from `facts.json` fails as hallucinated.
 2. **Core Transversal Resource Conservation:** Every resource of the 5 `TransversalAccountingAssetTypes` (`iam.googleapis.com/ServiceAccount`, `cloudkms.googleapis.com/CryptoKey`, `secretmanager.googleapis.com/Secret`, `logging.googleapis.com/LogSink`, `monitoring.googleapis.com/AlertPolicy`, [`conservation.go#L13-L19`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L13-L19)) must be represented in `transversal_items[].backed_by`.
-3. **Functional Edge Conservation:** Every edge classified by [`IsManifestFunctionalEdge`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L131-L151) (non-heuristic; excluding `IAM_RESOURCE_BINDING`, `WORKLOAD_IDENTITY`, `MONITORING_TRAFFIC`, transversal-asset endpoints, and `CONFIG_REF` with `cmek`/`secret_ref`/`service_account`) must be accounted for:
+3. **Functional Edge Conservation:** Every edge classified by [`IsManifestFunctionalEdge`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L135-L155) (non-heuristic; excluding `IAM_RESOURCE_BINDING`, `WORKLOAD_IDENTITY`, `MONITORING_TRAFFIC`, transversal-asset endpoints, and `CONFIG_REF` with `cmek`/`secret_ref`/`service_account`) must be accounted for:
    * Edges connecting two distinct components **must** appear in `views[0]` (`View 0`) `VERIFIED` edges passing `WalkIssue`.
-   * Remaining functional edges must appear in `View 0`, `components[].folded_edge_ids` (same-component endpoints), `containers[].folded_edge_ids` (touching a container URI or `PSA_PEERING` on a `PSA_ZONE`), `transversal_items[].backed_edge_ids`, or a valid `structural_edges` entry whose `reason` is one of the **8** allowed values in [`validStructuralEdgeReasons`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L43-L52): `1to1_plumbing_fold`, `intra_component_fold`, `psa_container_boundary`, `vpc_peering`, `vpc_peering_container_link`, `container_attachment`, `heuristic_correlation`, or `structural_link` (which additionally requires `target_id` to reference a valid container or transversal item and neither endpoint to be transversal).
-4. **Transversal Edge Conservation:** Every non-heuristic, non-`MONITORING_TRAFFIC` edge not classified as functional must be accounted for in `transversal_items[].backed_edge_ids` (touching that item's `backed_by` and not connecting two primary components) or in `View 0`.
+   * Remaining functional edges must appear in `View 0`, `components[].folded_edge_ids` (same-component endpoints), `containers[].folded_edge_ids` (touching a container URI or `PSA_PEERING` on a `PSA_ZONE`), `transversal_items[].backed_edge_ids`, or a valid `structural_edges` entry whose `reason` is one of the **8** allowed values in [`validStructuralEdgeReasons`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L47-L56): `1to1_plumbing_fold`, `intra_component_fold`, `psa_container_boundary`, `vpc_peering`, `vpc_peering_container_link`, `container_attachment`, `heuristic_correlation`, or `structural_link` (which additionally requires `target_id` to reference a valid container or transversal item and neither endpoint to be transversal).
+4. **Transversal Edge Conservation:** Every non-heuristic, non-`MONITORING_TRAFFIC` edge not classified as functional must be accounted for in `transversal_items[].backed_edge_ids` (touching that item's `backed_by` and not connecting two primary components), in `View 0`, or—when neither endpoint is in `fi.transversalURIs` (the 5 `TransversalAccountingAssetTypes` or 11 `transversalEligiblePrimaryAssetTypes`)—in structural/folded accounting (`accountedStructural[eid]` via `components[].folded_edge_ids`, `containers[].folded_edge_ids`, or valid `structural_edges`, [`collectMissingTransEdges`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L555-L572)).
 5. **100% `View 0` Coverage (`view0_coverage == 1.0`):** Every declared component in `manifest.components` must be placed in `views[0].placements`.
 
-#### Conservation Issue Codes (7 Codes, [`conservation.go#L72-L127`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L72-L127))
+#### Conservation Issue Codes (7 Codes, [`conservation.go#L76-L131`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L76-L131))
 
 | Error Code | Trigger Condition | `view_id` / `subject` |
 | :--- | :--- | :--- |
@@ -970,7 +976,7 @@ Only legacy non-`layered_flow` `view_0_system_index` rollup edges with empty `ev
 | `CONSERVATION_HALLUCINATED_PRIMARY` | A manifest `backed_by` URI does not exist in `facts.Resources`. | `view_id: ""`, `subject: <uri>` |
 | `CONSERVATION_MISSING_EDGE` | A functional `FactEdge.ID` is missing from `View 0` or valid folded/structural accounting. | `view_id: ""`, `subject: <edge_id>` |
 | `CONSERVATION_UNREPRESENTED_TRANSVERSAL` | A core transversal resource URI (`ServiceAccount`, `CryptoKey`, `Secret`, `LogSink`, `AlertPolicy`) is missing from `transversal_items[].backed_by`. | `view_id: ""`, `subject: <uri>` |
-| `CONSERVATION_MISSING_TRANSVERSAL_EDGE` | A non-heuristic transversal `FactEdge.ID` is missing from `transversal_items[].backed_edge_ids` (and `View 0`). | `view_id: ""`, `subject: <edge_id>` |
+| `CONSERVATION_MISSING_TRANSVERSAL_EDGE` | A non-heuristic transversal `FactEdge.ID` is missing from `transversal_items[].backed_edge_ids`, `View 0`, and (when neither endpoint is in `fi.transversalURIs`) structural/folded accounting (`accountedStructural`). | `view_id: ""`, `subject: <edge_id>` |
 | `CONSERVATION_VIEW0_COVERAGE` | A declared component is missing from `views[0].placements` (`view0_coverage < 1.0`). | `view_id: view_0_system_index`, `subject: <component.id>` |
 | `CONSERVATION_FAILED` | Fallback conservation error emitted if `Status != "PASS"` without a more specific list entry (e.g., `nil` manifest/facts). | `view_id: ""`, `subject: ""` |
 
@@ -1103,7 +1109,7 @@ Teams are encouraged to review and polish `architecture.yaml` in Git pull reques
 | **`views[].subtitle`** | Any valid YAML string. | **Preserved** | **Preserved** on matching `view.id`, **except** `view_0_system_index` when its subtitle still equals the auto-generated `overviewSubtitle` (in which case counts refresh automatically; [`reconcile.go#L239-L252`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/reconcile.go#L239-L252)). |
 | **`views[].focus_summary`** | Any valid YAML string. | **Preserved** | **Not preserved** — regenerated from the updated synthesis so the summary reflects the latest topology. |
 | **`components[].inline_meta` & `icon_key`** | Max **`4`** `inline_meta` rows (non-empty `label`/`value`); `icon_key` in the 85-icon embedded registry (`INVALID_ICON_KEY`). | **Preserved** | **Regenerated** from `facts.json` during re-synthesis. |
-| **`views[].placements` order & `column`** | `column >= 0` (`layered_flow`), `0..4` (`landscape_matrix`/`stage_pipeline`), `0..2` (`hub_spoke`); `>= 1` placement per view; every component placed in `>= 1` detail view (or `view_0_system_index` when `0` detail views exist). | **Preserved** | **Regenerated** deterministically from topological ranking and stage partitioning. |
+| **`views[].placements` order & `column`** | `column >= 0` (`layered_flow`), `0..4` (`landscape_matrix`/`stage_pipeline`), `0..2` (`hub_spoke`); `>= 1` placement per view; every component placed in `>= 1` detail view (or `view_0_system_index` when `0` detail views exist). | **Preserved** | **Regenerated** deterministically from topological ranking and vertical-flow partitioning. |
 | **`rejected_edges`, `acknowledged_edges`, manual `INFERRED` edges, `excluded_resources`** | Endpoints must be declared `components[].id` (`UNKNOWN_PAIR_COMPONENT`); `rejected_edges` cannot remain in `views[].edges` (`REJECTED_EDGE_PRESENT`); `INFERRED` edges require `inference_rationale` and `1..16` rune `verb`; `excluded_resources` cannot exclude any of the 15 stateful datastores (`EXCLUDED_DATASTORE`) or duplicate a URI (`DUPLICATE_ACCOUNTED_URI`). | **Preserved** | **Regenerated** from `facts.json` during re-synthesis (re-apply any tombstones or custom annotations in PR review if infrastructure deltas triggered a full re-synthesis). |
 
 !!! warning "Edits That Trigger Reconciliation Deltas"
