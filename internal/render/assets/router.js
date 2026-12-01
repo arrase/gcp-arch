@@ -1229,9 +1229,10 @@
   }
 
   function widenWrappedBodyCols(sheet, body, m) {
+    let cur = m;
     const { laneCount } = classifyBoxBody(body);
     const maxCols = Math.min(laneCount, 8);
-    while (m.ar < 0.42) {
+    while (cur.ar < 0.42) {
       const curCols = currentLaneCols(body, laneCount);
       if (curCols >= maxCols) break;
       const prevCols = body.style.getPropertyValue('--lane-cols');
@@ -1241,17 +1242,18 @@
         setOrClearLaneCols(body, prevCols);
         break;
       }
-      m = next;
+      cur = next;
     }
-    return m;
+    return cur;
   }
 
   function tryWidenWrappedLanes(sheet, stage, m) {
+    let cur = m;
     for (const body of stage.querySelectorAll('.arch-box-body.wrap-lanes')) {
-      m = widenWrappedBodyCols(sheet, body, m);
-      if (m.ar >= 0.42) break;
+      cur = widenWrappedBodyCols(sheet, body, cur);
+      if (cur.ar >= 0.42) break;
     }
-    return m;
+    return cur;
   }
 
   function tryWidenGovPanel(sheet, viewBody, stage, gov, m) {
@@ -1268,7 +1270,7 @@
     return next;
   }
 
-  function tryUnstackVerticalBodies(sheet, stage, m) {
+  function tryUnstackVerticalBodies(sheet, stage) {
     for (const st of stage.querySelectorAll('.arch-box-body.stack-vertical')) {
       st.classList.remove('stack-vertical');
       const next = measureSheetAR(sheet);
@@ -1276,19 +1278,17 @@
         st.classList.add('stack-vertical');
         continue;
       }
-      m = next;
-      if (m.ar >= 0.42) break;
+      if (next.ar >= 0.42) break;
     }
-    return m;
   }
 
   function widenTallSheet(sheet, viewBody, stage, gov, m) {
-    m = tryWidenGovPanel(sheet, viewBody, stage, gov, m);
-    if (m.ar < 0.42) {
-      m = tryWidenWrappedLanes(sheet, stage, m);
+    let cur = tryWidenGovPanel(sheet, viewBody, stage, gov, m);
+    if (cur.ar < 0.42) {
+      cur = tryWidenWrappedLanes(sheet, stage, cur);
     }
-    if (m.ar < 0.42) {
-      tryUnstackVerticalBodies(sheet, stage, m);
+    if (cur.ar < 0.42) {
+      tryUnstackVerticalBodies(sheet, stage);
     }
   }
 
