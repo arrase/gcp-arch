@@ -2,7 +2,7 @@
 
 `gcp-arch` ships **6** complete, end-to-end reference bundles under [`examples/`](https://github.com/arrase/gcp-arch/tree/main/examples), each synthesized from a paired Stage 1 `v3` facts fixture (`testdata/acme_cicd_v3.facts.json` or `testdata/examples/*.facts.json`) using the unified `layered_flow` pipeline. Every bundle includes a strict `architecture.yaml` (`schema_version: v1`) manifest, 1:1 per-view vector `.pdf`, self-contained `.html` dossier, and adaptive up to `2.0x` Retina per-view `.png` diagrams (20 rendered views total).
 
-Across all 6 architectures, the gallery covers **75 unique asset types** across **49 Google Cloud APIs** plus Kubernetes and external systems, with `100%` Stage 1 primary-resource and edge conservation (`conservation=PASS`, `view0=1.00`) and streaming PNG pixel verification in [`e2e/geometry_test.go`](https://github.com/arrase/gcp-arch/blob/main/e2e/geometry_test.go).
+Across all 6 architectures, the gallery covers **75 unique asset types** across **49 Google Cloud APIs** plus Kubernetes and external systems, with `100%` Stage 1 primary-resource and edge conservation (`conservation=PASS`, `view0=1.00`) and streaming PNG pixel verification via [`InspectPNGFile`](https://github.com/arrase/gcp-arch/blob/main/internal/render/pngcheck.go#L63-L70) (tested in [`internal/render/render_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/render/render_test.go) and [`cmd/gcp-arch/e2e_test.go`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/e2e_test.go)).
 
 !!! info "Synthetic Reference Data Notice"
     All GCP organization/folder/project IDs (`acme-*`, `nova-*`, `meridian-*`, `stratos-*`, `lumina-*`, `aegis-*`), domain names (`example.com`, `example.net` per **RFC 2606**), public IPv4 addresses (`198.51.100.0/24`, `203.0.113.0/24` per **RFC 5737**), and Private Services Access tenant identifiers (`p*-tp`) in these bundles are 100% synthetic.
@@ -33,9 +33,9 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 
 | # | View ID | Title | Components | Flows | Dimensions (Retina PNG) |
 | :---: | :--- | :--- | :---: | :---: | :---: |
-| `00` | `view_0_system_index` | System Architecture Overview | 17 | 27 | `6240 × 4446` |
-| `01` | `view_1` | Source Control, CI/CD Triggers & GKE Tooling | 10 | 7 | `4164 × 4134` |
-| `02` | `view_2` | Artifact Storage, State Backends & Target Envs | 7 | 1 | `3400 × 2718` |
+| `00` | `view_0_system_index` | System Architecture Overview | 17 | 22 | `6377 × 4354` |
+| `01` | `view_1` | Application CI/CD & Code Quality | 11 | 11 | `6382 × 3392` |
+| `02` | `view_2` | Terraform IaC Automation & Atlantis | 9 | 11 | `5044 × 2676` |
 
 ### Rendered Views
 
@@ -43,13 +43,13 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 
 ![Platform CI/CD — System Architecture Overview](assets/img/platform-cicd/00-view_0_system_index.png)
 
-#### `01` — Source Control, CI/CD Triggers & GKE Tooling (`view_1`)
+#### `01` — Application CI/CD & Code Quality (`view_1`)
 
-![Platform CI/CD — Source Control, CI/CD Triggers & GKE Tooling](assets/img/platform-cicd/01-view_1.png)
+![Platform CI/CD — Application CI/CD & Code Quality](assets/img/platform-cicd/01-view_1.png)
 
-#### `02` — Artifact Storage, State Backends & Target Envs (`view_2`)
+#### `02` — Terraform IaC Automation & Atlantis (`view_2`)
 
-![Platform CI/CD — Artifact Storage, State Backends & Target Envs](assets/img/platform-cicd/02-view_2.png)
+![Platform CI/CD — Terraform IaC Automation & Atlantis](assets/img/platform-cicd/02-view_2.png)
 
 ---
 
@@ -78,8 +78,8 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 | # | View ID | Title | Components | Flows | Dimensions (Retina PNG) |
 | :---: | :--- | :--- | :---: | :---: | :---: |
 | `00` | `view_0_system_index` | System Architecture Overview | 18 | 20 | `7797 × 3585` |
-| `01` | `view_1` | Edge Ingress & Storefront Compute | 4 | 3 | `3970 × 2454` |
-| `02` | `view_2` | Async Messaging, Data Platform & AI | 14 | 10 | `6954 × 3668` |
+| `01` | `view_1` | Storefront, AI Serving & Checkout | 10 | 10 | `6792 × 3262` |
+| `02` | `view_2` | Order Streaming, DLQ & BI Analytics | 11 | 11 | `5678 × 3036` |
 
 ### Rendered Views
 
@@ -87,13 +87,13 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 
 ![Retail Cloud-Native — System Architecture Overview](assets/img/retail-cloud-native/00-view_0_system_index.png)
 
-#### `01` — Edge Ingress & Storefront Compute (`view_1`)
+#### `01` — Storefront, AI Serving & Checkout (`view_1`)
 
-![Retail Cloud-Native — Edge Ingress & Storefront Compute](assets/img/retail-cloud-native/01-view_1.png)
+![Retail Cloud-Native — Storefront, AI Serving & Checkout](assets/img/retail-cloud-native/01-view_1.png)
 
-#### `02` — Async Messaging, Data Platform & AI (`view_2`)
+#### `02` — Order Streaming, DLQ & BI Analytics (`view_2`)
 
-![Retail Cloud-Native — Async Messaging, Data Platform & AI](assets/img/retail-cloud-native/02-view_2.png)
+![Retail Cloud-Native — Order Streaming, DLQ & BI Analytics](assets/img/retail-cloud-native/02-view_2.png)
 
 ---
 
@@ -122,9 +122,9 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 | # | View ID | Title | Components | Flows | Dimensions (Retina PNG) |
 | :---: | :--- | :--- | :---: | :---: | :---: |
 | `00` | `view_0_system_index` | System Architecture Overview | 31 | 36 | `7105 × 3914` |
-| `01` | `view_1` | Edge Ingress, Hybrid Transit & Scheduled Reconciler | 9 | 6 | `5576 × 3036` |
-| `02` | `view_2` | Core Payment Services, PSC Routing & Settlement Pipelines | 14 | 14 | `6124 × 4527` |
-| `03` | `view_3` | Financial Ledger Stores, Vaults & Card Network Egress | 8 | 0 *(off-page linked)* | `6554 × 3148` |
+| `01` | `view_1` | Payment Authorization & Fraud Flow | 16 | 15 | `6342 × 4392` |
+| `02` | `view_2` | Settlement, Clearing & Reconciliation | 11 | 11 | `5698 × 4014` |
+| `03` | `view_3` | Hybrid Network, Security & Delivery | 11 | 13 | `6020 × 4346` |
 
 ### Rendered Views
 
@@ -132,17 +132,17 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 
 ![FinTech Global Payments — System Architecture Overview](assets/img/fintech-global-payments/00-view_0_system_index.png)
 
-#### `01` — Edge Ingress, Hybrid Transit & Scheduled Reconciler (`view_1`)
+#### `01` — Payment Authorization & Fraud Flow (`view_1`)
 
-![FinTech Global Payments — Edge Ingress, Hybrid Transit & Scheduled Reconciler](assets/img/fintech-global-payments/01-view_1.png)
+![FinTech Global Payments — Payment Authorization & Fraud Flow](assets/img/fintech-global-payments/01-view_1.png)
 
-#### `02` — Core Payment Services, PSC Routing & Settlement Pipelines (`view_2`)
+#### `02` — Settlement, Clearing & Reconciliation (`view_2`)
 
-![FinTech Global Payments — Core Payment Services, PSC Routing & Settlement Pipelines](assets/img/fintech-global-payments/02-view_2.png)
+![FinTech Global Payments — Settlement, Clearing & Reconciliation](assets/img/fintech-global-payments/02-view_2.png)
 
-#### `03` — Financial Ledger Stores, Vaults & Card Network Egress (`view_3`)
+#### `03` — Hybrid Network, Security & Delivery (`view_3`)
 
-![FinTech Global Payments — Financial Ledger Stores, Vaults & Card Network Egress](assets/img/fintech-global-payments/03-view_3.png)
+![FinTech Global Payments — Hybrid Network, Security & Delivery](assets/img/fintech-global-payments/03-view_3.png)
 
 ---
 
@@ -170,10 +170,10 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 
 | # | View ID | Title | Components | Flows | Dimensions (Retina PNG) |
 | :---: | :--- | :--- | :---: | :---: | :---: |
-| `00` | `view_0_system_index` | System Architecture Overview | 30 | 35 | `6249 × 4425` |
-| `01` | `view_1` | External Ingress & Inference Gateway | 5 | 2 | `3974 × 2346` |
-| `02` | `view_2` | Streaming CDC, ETL & Orchestration Pipelines | 10 | 5 | `3988 × 4790` |
-| `03` | `view_3` | OLTP, Lakehouse Storage, Analytics & Vertex AI | 15 | 10 | `6450 × 4323` |
+| `00` | `view_0_system_index` | System Architecture Overview | 30 | 35 | `6383 × 4367` |
+| `01` | `view_1` | Streaming CDC & ERP Ingestion | 11 | 11 | `4408 × 4632` |
+| `02` | `view_2` | Lakehouse Curation & Executive BI | 13 | 14 | `5420 × 4176` |
+| `03` | `view_3` | MLOps Feature Store & Online Inference | 10 | 10 | `5734 × 2446` |
 
 ### Rendered Views
 
@@ -181,17 +181,17 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 
 ![Enterprise Lakehouse & MLOps — System Architecture Overview](assets/img/enterprise-lakehouse-mlops/00-view_0_system_index.png)
 
-#### `01` — External Ingress & Inference Gateway (`view_1`)
+#### `01` — Streaming CDC & ERP Ingestion (`view_1`)
 
-![Enterprise Lakehouse & MLOps — External Ingress & Inference Gateway](assets/img/enterprise-lakehouse-mlops/01-view_1.png)
+![Enterprise Lakehouse & MLOps — Streaming CDC & ERP Ingestion](assets/img/enterprise-lakehouse-mlops/01-view_1.png)
 
-#### `02` — Streaming CDC, ETL & Orchestration Pipelines (`view_2`)
+#### `02` — Lakehouse Curation & Executive BI (`view_2`)
 
-![Enterprise Lakehouse & MLOps — Streaming CDC, ETL & Orchestration Pipelines](assets/img/enterprise-lakehouse-mlops/02-view_2.png)
+![Enterprise Lakehouse & MLOps — Lakehouse Curation & Executive BI](assets/img/enterprise-lakehouse-mlops/02-view_2.png)
 
-#### `03` — OLTP, Lakehouse Storage, Analytics & Vertex AI (`view_3`)
+#### `03` — MLOps Feature Store & Online Inference (`view_3`)
 
-![Enterprise Lakehouse & MLOps — OLTP, Lakehouse Storage, Analytics & Vertex AI](assets/img/enterprise-lakehouse-mlops/03-view_3.png)
+![Enterprise Lakehouse & MLOps — MLOps Feature Store & Online Inference](assets/img/enterprise-lakehouse-mlops/03-view_3.png)
 
 ---
 
@@ -218,9 +218,9 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 
 | # | View ID | Title | Components | Flows | Dimensions (Retina PNG) |
 | :---: | :--- | :--- | :---: | :---: | :---: |
-| `00` | `view_0_system_index` | System Architecture Overview | 25 | 29 | `6809 × 4092` |
-| `01` | `view_1` | Edge Ingress & Ingestion Triggers | 7 | 3 | `4582 × 2944` |
-| `02` | `view_2` | RAG Agents, Document Pipelines & Datastores | 18 | 19 | `6400 × 4126` |
+| `00` | `view_0_system_index` | System Architecture Overview | 25 | 29 | `6948 × 3993` |
+| `01` | `view_1` | Enterprise RAG Agent & Conversational Runtime | 14 | 15 | `5062 × 3684` |
+| `02` | `view_2` | Document Ingestion & Vector Indexing Pipeline | 13 | 14 | `5868 × 3568` |
 
 ### Rendered Views
 
@@ -228,13 +228,13 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 
 ![Agentic AI & Document Platform — System Architecture Overview](assets/img/agentic-ai-document-platform/00-view_0_system_index.png)
 
-#### `01` — Edge Ingress & Ingestion Triggers (`view_1`)
+#### `01` — Enterprise RAG Agent & Conversational Runtime (`view_1`)
 
-![Agentic AI & Document Platform — Edge Ingress & Ingestion Triggers](assets/img/agentic-ai-document-platform/01-view_1.png)
+![Agentic AI & Document Platform — Enterprise RAG Agent & Conversational Runtime](assets/img/agentic-ai-document-platform/01-view_1.png)
 
-#### `02` — RAG Agents, Document Pipelines & Datastores (`view_2`)
+#### `02` — Document Ingestion & Vector Indexing Pipeline (`view_2`)
 
-![Agentic AI & Document Platform — RAG Agents, Document Pipelines & Datastores](assets/img/agentic-ai-document-platform/02-view_2.png)
+![Agentic AI & Document Platform — Document Ingestion & Vector Indexing Pipeline](assets/img/agentic-ai-document-platform/02-view_2.png)
 
 ---
 
@@ -262,9 +262,9 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 
 | # | View ID | Title | Components | Flows | Dimensions (Retina PNG) |
 | :---: | :--- | :--- | :---: | :---: | :---: |
-| `00` | `view_0_system_index` | System Architecture Overview | 26 | 32 | `7785 × 3566` |
-| `01` | `view_1` | Edge Ingress, CI Triggers & Scheduled Batch | 8 | 4 | `6448 × 3156` |
-| `02` | `view_2` | Commerce Runtime, AI Risk Engine & Datastores | 18 | 20 | `7326 × 3798` |
+| `00` | `view_0_system_index` | System Architecture Overview | 26 | 32 | `7785 × 3569` |
+| `01` | `view_1` | Commerce Platform & Attested CI/CD | 16 | 18 | `7219 × 3847` |
+| `02` | `view_2` | AI Risk Scoring, Fraud & Compliance | 14 | 16 | `7928 × 3512` |
 
 ### Rendered Views
 
@@ -272,13 +272,13 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 
 ![Enterprise Zero-Trust Mesh — System Architecture Overview](assets/img/enterprise-zero-trust-mesh/00-view_0_system_index.png)
 
-#### `01` — Edge Ingress, CI Triggers & Scheduled Batch (`view_1`)
+#### `01` — Commerce Platform & Attested CI/CD (`view_1`)
 
-![Enterprise Zero-Trust Mesh — Edge Ingress, CI Triggers & Scheduled Batch](assets/img/enterprise-zero-trust-mesh/01-view_1.png)
+![Enterprise Zero-Trust Mesh — Commerce Platform & Attested CI/CD](assets/img/enterprise-zero-trust-mesh/01-view_1.png)
 
-#### `02` — Commerce Runtime, AI Risk Engine & Datastores (`view_2`)
+#### `02` — AI Risk Scoring, Fraud & Compliance (`view_2`)
 
-![Enterprise Zero-Trust Mesh — Commerce Runtime, AI Risk Engine & Datastores](assets/img/enterprise-zero-trust-mesh/02-view_2.png)
+![Enterprise Zero-Trust Mesh — AI Risk Scoring, Fraud & Compliance](assets/img/enterprise-zero-trust-mesh/02-view_2.png)
 
 ---
 
@@ -307,4 +307,4 @@ done
 ```
 
 !!! tip "Automated Geometry & Streaming Pixel Quality Gate"
-    Run `go test -v -run TestExamplesPNGStreamingRegression ./e2e` to execute [`TestExamplesPNGStreamingRegression`](https://github.com/arrase/gcp-arch/blob/main/e2e/geometry_test.go#L501-L530) across all 6 bundles, verifying dimensions, aspect ratio bounds, contrast/chroma diversity, and 1px border-clipping guards on all 20 PNGs via streaming scanline decoding (`< 1 MB` Go RAM). For live Vertex AI + Chrome verification across the synthetic catalog, run `GCP_ARCH_E2E=1 GCP_ARCH_VERTEX_PROJECT=my-vertex-project go test -v ./e2e`.
+    Every `gcp-arch render --format pdf,png,html --facts "$facts"` invocation automatically runs Stage 2 conservation checks (`manifest.VerifyConservation`) and streams each rendered `views/*.png` through [`InspectPNGFile`](https://github.com/arrase/gcp-arch/blob/main/internal/render/pngcheck.go#L63-L70) (`ValidateViewPNGFile`), enforcing dimensions, aspect-ratio bounds, contrast/chroma diversity, and 1px border-clipping guards via streaming scanline decoding. Run `go test -v ./internal/render ./cmd/gcp-arch` (including [`TestHeadlessChromeAcmeCICDGoldenSuite`](https://github.com/arrase/gcp-arch/blob/main/internal/render/render_test.go#L544-L600), [`internal/render/layout_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/render/layout_test.go), and [`TestAcmeCICDOfflineEndToEndAcceptance`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/e2e_test.go#L108-L136)) to verify the full headless Chrome render, collision, and offline CLI pipeline, and `go test -v -run 'TestBuildSkeletonAndConservationAll(Catalog|Example)Fixtures' ./internal/synth` ([`internal/synth/synth_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/synth_test.go#L35-L72)) to verify skeleton synthesis and conservation across all example and catalog fixtures.

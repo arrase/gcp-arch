@@ -10,7 +10,7 @@ This guide details the OAuth trust boundaries, quota project resolution, GCP err
 
 `gcp-arch` enforces strict separation between **target infrastructure discovery** and **Vertex AI synthesis billing** using two independent OAuth scopes and separate client initializers:
 
-* **Read-Only Discovery Plane ([`internal/extract/client.go`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/client.go)):** `NewClients` loads Application Default Credentials via `cloud.google.com/go/auth` (`credentials.DetectDefault`) strictly scoped to `https://www.googleapis.com/auth/cloud-platform.read-only` (`cloudPlatformReadOnlyScope`) and passes them through `option.WithAuthCredentials` / `option.WithQuotaProject` to official gRPC and REST clients (`Cloud Asset Inventory`, `Cloud Monitoring`, `bigquery/v2`, `dataflow/v1b3`). Every discovery call carries only read-only tokens and bills API quota to the caller's quota project (`--quota-project` or ADC `quota_project_id`).
+* **Read-Only Discovery Plane ([`internal/extract/client.go`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/client.go)):** `NewClients` loads Application Default Credentials via `cloud.google.com/go/auth` (`credentials.DetectDefault`) strictly scoped to `https://www.googleapis.com/auth/cloud-platform.read-only` (`cloudPlatformReadOnlyScope`) and passes them through `option.WithAuthCredentials` / `option.WithQuotaProject` to official gRPC and REST clients (`Cloud Asset Inventory`, `Cloud Monitoring`, `bigquery/v2`, `dataflow/v1b3`). Every discovery call carries only read-only tokens and bills API quota to the caller's quota project (`--quota-project`, `config.yaml` `quota_project`, `GOOGLE_CLOUD_QUOTA_PROJECT`, or ADC `quota_project_id`).
 * **Vertex AI Synthesis Plane ([`internal/synth/client.go`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/client.go) & Vertex preflight):** `NewVertexClient` (`google.golang.org/genai` with `genai.BackendVertexAI`) and `newCloudPlatformHTTPClient` (`google.golang.org/api/transport/http` for `cloudresourcemanager/v1`) authenticate via `cloud.google.com/go/auth` (`https://www.googleapis.com/auth/cloud-platform`, `cloudPlatformScope`) exclusively against the caller-designated `--vertex-project`. Target customer projects are **never** billed for Gemini inference or sent `cloud-platform` write tokens.
 * **Air-Gapped Local Plane (`validate` & `render`):** Operates completely offline on Git-tracked `architecture.yaml` (and optional local `facts.json`) with zero GCP credentials and zero external network calls.
 
@@ -20,7 +20,7 @@ flowchart LR
 
     subgraph READ["Read-Only Discovery Plane"]
         RO["ADC Token: cloud-platform.read-only"]
-        QP["Quota Project (--quota-project or ADC quota_project_id)"]
+        QP["Quota Project (--quota-project / config.yaml / GOOGLE_CLOUD_QUOTA_PROJECT / ADC)"]
         TARGET["Target GCP Scopes (Org / Folder / Projects)"]
         RO --> QP
         QP --> TARGET
@@ -54,11 +54,12 @@ flowchart LR
 
 ### Caller Quota Project Resolution (`ResolveQuotaProject`)
 
-Google Cloud APIs such as Cloud Asset Inventory and Cloud Monitoring require a billing/quota project header (`X-Goog-User-Project`) when authenticated with user ADC. `ResolveQuotaProject` ([`internal/extract/client.go#L453-L464`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/client.go#L453-L464)) resolves this strictly in two steps:
+Google Cloud APIs such as Cloud Asset Inventory and Cloud Monitoring require a billing/quota project header (`X-Goog-User-Project`) when authenticated with user ADC. `ResolveQuotaProject` ([`internal/extract/client.go#L453-L464`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/client.go#L453-L464)) resolves this strictly in three steps:
 
 1. **Explicit override:** `--quota-project` CLI flag (or `quota_project` in `config.yaml`).
-2. **ADC embedded quota project:** `quota_project_id` field inside the local ADC JSON (`~/.config/gcloud/application_default_credentials.json`).
-3. **Otherwise empty (`""`):** No `X-Goog-User-Project` override is attached.
+2. **Environment variable (`GOOGLE_CLOUD_QUOTA_PROJECT`):** Evaluated by `cloud.google.com/go/auth` inside `creds.QuotaProjectID(context.Background())` when no explicit override is set (above ADC JSON `quota_project_id`).
+3. **ADC embedded quota project:** `quota_project_id` field inside the local ADC JSON (`~/.config/gcloud/application_default_credentials.json`).
+4. **Otherwise empty (`""`):** No `X-Goog-User-Project` override is attached.
 
 !!! warning "Never Falls Back to Target Workload Projects"
     `ResolveQuotaProject` deliberately **never** falls back to a scanned `--projects` target. This guarantees that scanning a customer's production workload project never silently bills quota to it or fails unexpectedly if `cloudasset.googleapis.com` is disabled in the customer project.
@@ -75,7 +76,7 @@ Both gRPC (`*errdetails.ErrorInfo` + gRPC status codes) and REST (`*googleapi.Er
 | `VPC_SERVICE_CONTROLS`, `SECURITY_POLICY_VIOLATED`, or non-empty `metadata.vpcServiceControlsUniqueIdentifier` | `VPC_SC_BLOCKED` | **Degraded** (non-fatal). Captures `VPCSCUUID` for perimeter audit logs and records `VPC_SC_BLOCKED`; scan continues. | `0` |
 | `IAM_PERMISSION_DENIED`, gRPC `PermissionDenied`, or HTTP `403` | `IAM_DENIED` | **Degraded** (non-fatal). Recorded as `DENIED` (`preflight`) or `IAM_DENIED` (`extract` `coverage_ledger`); scan continues with partial visibility. | `0` |
 | gRPC `Unauthenticated` or HTTP `401` | `UNAUTHENTICATED` | **Fatal**. Expired or missing ADC credentials; aborts with `gcloud auth application-default login` remediation. | `1` |
-| Other transport / API / internal errors | `OTHER` | **Fatal** in `preflight`, CAI streaming, BigQuery, Dataflow, and Cloud Monitoring enrichers ([`internal/extract/enrichers.go#L381-L390`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/enrichers.go#L381-L390), [`#L591-L599`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/enrichers.go#L591-L599), [`#L649-L656`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/enrichers.go#L649-L656), [`#L884-L894`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/enrichers.go#L884-L894)) — with the single exception of gRPC `codes.NotFound` (`isGRPCNotFound`, [`internal/extract/enrichers.go#L1347-L1353`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/enrichers.go#L1347-L1353)) on Vertex AI `PublisherModel` metric queries, which is silently ignored. | `1` |
+| Other transport / API / internal errors | `OTHER` | **Fatal** in `preflight`, CAI streaming, BigQuery, Dataflow, and Cloud Monitoring enrichers ([`internal/extract/enrichers.go#L381-L390`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/enrichers.go#L381-L390), [`#L591-L599`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/enrichers.go#L591-L599), [`#L649-L656`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/enrichers.go#L649-L656), [`#L883-L898`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/enrichers.go#L883-L898)) — with the single exception of gRPC `codes.NotFound` (`isGRPCNotFound`, [`internal/extract/enrichers.go#L1364-L1370`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/enrichers.go#L1364-L1370)) on Vertex AI `PublisherModel` metric queries, which is silently ignored. | `1` |
 
 !!! note "Exact Disambiguation of `SERVICE_DISABLED`"
     In `classifyDisabledServiceKind` ([`internal/extract/client.go#L262-L285`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/client.go#L262-L285)), `SERVICE_DISABLED` / `BILLING_DISABLED` is treated as a harmless target degradation (`TARGET_SERVICE_DISABLED`) when:
@@ -93,7 +94,7 @@ The table below lists every IAM role required or recommended across all three su
 
 | Surface | IAM Role | Necessity | Exact API Calls Exercised | Impact If Missing |
 | :--- | :--- | :--- | :--- | :--- |
-| **Target Org / Folder / Project(s)** | `roles/cloudasset.viewer` | **Required** | `AssetService.ListAssets` (`ContentType=RESOURCE` and 20-type `IAM_POLICY`) | Scope records `IAM_DENIED` in `coverage_ledger`; zero assets discovered for that scope. |
+| **Target Org / Folder / Project(s)** | `roles/cloudasset.viewer` | **Required** | `AssetService.ListAssets` (`ContentType=RESOURCE` and 23-type `IAM_POLICY`) | Scope records `IAM_DENIED` in `coverage_ledger`; zero assets discovered for that scope. |
 | **Target Org / Folder** | `roles/resourcemanager.folderViewer` | **Recommended** *(Org/Folder scopes)* | `ListAssets(AssetTypes=["cloudresourcemanager.googleapis.com/Folder"])` `displayName` resolution | Folder nodes appear in `hierarchy.folders` with empty `display_name`; `preflight` flags `cai.folders` as `DENIED`. |
 | **Target Project(s)** | `roles/monitoring.viewer` | **Recommended** | `MetricService.ListTimeSeries` (`serviceruntime.googleapis.com/api/request_count`, `aiplatform.googleapis.com/publisher/online_serving/model_invocation_count`, `consumed_token_throughput`) | Skips 7-day `MONITORING_TRAFFIC` edges and Vertex AI `PublisherModel` synthesis (`IAM_DENIED`). |
 | **Target Project(s)** | `roles/bigquery.resourceViewer` | **Recommended** | `bigquery.jobs.list` (`AllUsers=true`, `Projection=full`, partial `Fields`) — USD 0 SQL slot cost | Skips 7-day `BQ_LINEAGE` (`sql_elt` and `bq_job`) edges (`IAM_DENIED`). |
@@ -220,15 +221,15 @@ After all stages complete, `RunPreflight` deterministically sorts `report.Probes
 
 ### 1. Per-Asset Allowlist Projection (`ProjectAttributes`)
 
-During Stage 1 extraction, `ProjectAttributes` ([`internal/extract/sanitize.go#L559-L585`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/sanitize.go#L559-L585)) constructs `FactResource.Attributes` strictly from an explicit default-deny allowlist of **75 asset type projectors** (`assetAttrProjectors`, [`internal/extract/sanitize.go#L478-L554`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/sanitize.go#L478-L554)):
+During Stage 1 extraction, `ProjectAttributes` ([`internal/extract/sanitize.go#L678-L704`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/sanitize.go#L678-L704)) constructs `FactResource.Attributes` strictly from an explicit default-deny allowlist of **76 asset type projectors** (`assetAttrProjectors`, [`internal/extract/sanitize.go#L596-L673`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/sanitize.go#L596-L673)):
 
 * Every projector extracts only typed structural fields needed for architecture synthesis (such as `cidr`, `vpc`, `subnet`, `machine_type`, `tier`, `database_version`, `ingress`, `service_account`, `kms_key_uri`, `mode`, `workload_pool`, `storage_class`, `schedule`, `repo_url`, `trigger_filter`, `dns_name`).
-* Asset types not in the 75-entry allowlist return `nil` attributes.
+* Asset types not in the 76-entry allowlist return `nil` attributes.
 * **Raw CAI `resource.data` structs are never serialized into `facts.json` and never sent to Vertex AI.**
 
 ### 2. Unconditionally Excluded Sensitive Payload Keys
 
-Because `ProjectAttributes` builds metadata strictly through the 75-entry default-deny allowlist (`assetAttrProjectors`), sensitive payload fields are never copied onto `FactResource.Attributes`. Where structural links live inside them (for example, container `env`/`args`/`command`, Cloud Build `script`, or ConfigMap `data`), `gcp-arch` scans them in memory with `ExtractSanitizedRefs` and discards the raw strings immediately. All **22** sensitive payload keys below are verified as unconditionally excluded by poison-payload regression tests (`poisonPayload` / `forbiddenAttrKeys` in [`internal/extract/extract_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/extract_test.go)):
+Because `ProjectAttributes` builds metadata strictly through the 76-entry default-deny allowlist (`assetAttrProjectors`), sensitive payload fields are never copied onto `FactResource.Attributes`. Where structural links live inside them (for example, container `env`/`args`/`command`, Cloud Build `script`, or ConfigMap `data`), `gcp-arch` scans them in memory with `ExtractSanitizedRefs` and discards the raw strings immediately. All **22** sensitive payload keys below are verified as unconditionally excluded by poison-payload regression tests (`poisonPayload` / `forbiddenAttrKeys` in [`internal/extract/extract_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/extract_test.go)):
 
 | Category | Excluded Sensitive Keys (Verified in `extract_test.go`) |
 | :--- | :--- |
@@ -240,11 +241,11 @@ Because `ProjectAttributes` builds metadata strictly through the 75-entry defaul
 
 ### 3. URL & Reference Sanitization (`SanitizeURL` & `ExtractSanitizedRefs`)
 
-* **`SanitizeURL` ([`internal/extract/sanitize.go#L202-L221`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/sanitize.go#L202-L221)):**
+* **`SanitizeURL` ([`internal/extract/sanitize.go#L227-L246`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/sanitize.go#L227-L246)):**
   * Strips leading `jdbc:` prefixes (case-insensitive).
   * Parses URLs and removes `u.User` (embedded `user:password@` credentials), `u.RawQuery` (API keys / signed tokens), `u.Fragment`, and trailing `/`.
   * For malformed strings without a scheme/host, truncates at the first `?` or `#`.
-* **`ExtractSanitizedRefs` ([`internal/extract/sanitize.go#L269-L280`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/sanitize.go#L269-L280)):**
+* **`ExtractSanitizedRefs` ([`internal/extract/sanitize.go#L294-L305`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/sanitize.go#L294-L305)):**
   * Scans raw env vars, CLI args, Cloud Build steps, ConfigMap entries, and Dataflow `DisplayData` in memory and retains **only** recognized structural patterns:
     1. Secret Manager names (`projects/<p>/secrets/<s>`, stripped of version suffix on edges)
     2. Cloud SQL Unix socket paths (`/cloudsql/proj:region:inst`) and bare `proj:region:inst` connection names
@@ -252,7 +253,7 @@ Because `ProjectAttributes` builds metadata strictly through the 75-entry defaul
     4. CLI deploy targets (`--project=<id>`, `--cluster=<name>`, `gcloud run deploy <svc>`)
     5. AIP-122 `//<svc>.googleapis.com/...` URIs, sanitized `googleapis.com` URLs, `gs://<bucket>`, `*.run.app`, `*.cloudfunctions.net`, and relative `projects/...` resource paths
     6. Private IPv4 addresses (RFC 1918 `10/8`, `172.16/12`, `192.168/16`, and CGNAT `100.64/10`) extracted from sanitized connection URLs or IP literals
-    7. `<project>.<dataset>` and `<project>:<dataset>` BigQuery pairs (with optional `.<table>`, normalized to `<project>.<dataset>` by `projDatasetRe` in [`internal/extract/sanitize.go#L30`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/sanitize.go#L30), [`#L385-L389`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/sanitize.go#L385-L389), filtering out 23 common domain/file extensions like `.com`, `.io`, `.internal`, `.yaml`, `.json`, `.sql`)
+    7. `<project>.<dataset>` and `<project>:<dataset>` BigQuery pairs (with optional `.<table>`, normalized to `<project>.<dataset>` by `projDatasetRe` in [`internal/extract/sanitize.go#L31`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/sanitize.go#L31), [`#L410-L414`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/sanitize.go#L410-L414), filtering out 23 common domain/file extensions like `.com`, `.io`, `.internal`, `.yaml`, `.json`, `.sql`)
   * All raw passwords, bearer tokens, private keys, inline SQL queries, and shell scripts fail to match and are discarded.
 
 ### 4. File Permissions, `.gitignore` & Crash-Safe Atomic I/O
