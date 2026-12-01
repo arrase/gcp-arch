@@ -15,8 +15,10 @@ type assetSpec struct {
 	iconKey       string
 }
 
+const assetTypeComputeNetwork = "compute.googleapis.com/Network"
+
 var structuralContainerAssets = map[string]bool{
-	"compute.googleapis.com/Network":    true,
+	assetTypeComputeNetwork:             true,
 	"compute.googleapis.com/Subnetwork": true,
 	"container.googleapis.com/Cluster":  true,
 }
@@ -45,7 +47,7 @@ var externalAssetSpecs = map[string]assetSpec{
 	"external.github.com/Repository":              {manifest.KindExternalCaller, "external_caller", 0, "github"},
 	"external.onprem/Datacenter":                  {manifest.KindExternalCaller, "external_caller", 0, "cloud_interconnect"},
 	"cloudresourcemanager.googleapis.com/Project": {manifest.KindExternalTarget, "external_target", 6, "project_cohort"},
-	"compute.googleapis.com/Network":              {manifest.KindExternalTarget, "external_target", 6, "virtual_private_cloud"},
+	assetTypeComputeNetwork:                       {manifest.KindExternalTarget, "external_target", 6, "virtual_private_cloud"},
 }
 
 var defaultExternalAssetSpec = assetSpec{manifest.KindExternalTarget, "external_target", 6, "family_network"}
@@ -58,7 +60,7 @@ var internalAssetSpecs = map[string]assetSpec{
 	"compute.googleapis.com/InterconnectAttachment":      {manifest.KindIngress, "hybrid", 0, "cloud_interconnect"},
 	"compute.googleapis.com/Router":                      {manifest.KindIngress, "hybrid", 1, "cloud_router"},
 	"compute.googleapis.com/Subnetwork":                  {manifest.KindWorkload, "network", 2, "virtual_private_cloud"},
-	"compute.googleapis.com/Network":                     {manifest.KindWorkload, "network", 3, "virtual_private_cloud"},
+	assetTypeComputeNetwork:                              {manifest.KindWorkload, "network", 3, "virtual_private_cloud"},
 	"networkconnectivity.googleapis.com/Hub":             {manifest.KindIngress, "hybrid", 1, "network_connectivity_center"},
 	"compute.googleapis.com/GlobalForwardingRule":        {manifest.KindIngress, "ingress", 1, "cloud_load_balancing"},
 	"compute.googleapis.com/ForwardingRule":              {manifest.KindIngress, "ingress", 1, "cloud_load_balancing"},

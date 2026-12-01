@@ -1271,33 +1271,36 @@ func (st *extractState) emitPublisherModelEdges(genTotals map[monitoringAggKey]i
 func (st *extractState) indexSAEmailToWorkloads() map[string][]string {
 	out := make(map[string][]string)
 	for _, a := range st.assets {
-		if a.suppressed || a.assetType == assetTypeServiceAccount {
-			continue
+		if sa := st.resolveWorkloadSAEmail(a); sa != "" {
+			appendUniqueMap(out, sa, a.uri)
 		}
-		rawSA := getAttrString(a.attrs, "service_account")
-		if rawSA == "" {
-			continue
-		}
-		if strings.Contains(rawSA, "/serviceAccounts/") {
-			rawSA = mapProjectSegments(rawSA, st.projIdx)
-		}
-		sa := strings.ToLower(normalizeServiceAccountEmail(rawSA, a.projectID))
-		if isNumeric(sa) {
-			sa = strings.ToLower(st.saByUniqueID[sa])
-		}
-		if sa == "" {
-			continue
-		}
-		if sa == "default" {
-			if num := st.projectNumberFor(a.projectID); num != "" {
-				sa = num + "-compute@developer.gserviceaccount.com"
-			} else {
-				continue
-			}
-		}
-		appendUniqueMap(out, sa, a.uri)
 	}
 	return out
+}
+
+func (st *extractState) resolveWorkloadSAEmail(a *ingestedAsset) string {
+	if a.suppressed || a.assetType == assetTypeServiceAccount {
+		return ""
+	}
+	rawSA := getAttrString(a.attrs, "service_account")
+	if rawSA == "" {
+		return ""
+	}
+	if strings.Contains(rawSA, "/serviceAccounts/") {
+		rawSA = mapProjectSegments(rawSA, st.projIdx)
+	}
+	sa := strings.ToLower(normalizeServiceAccountEmail(rawSA, a.projectID))
+	if isNumeric(sa) {
+		sa = strings.ToLower(st.saByUniqueID[sa])
+	}
+	if sa == "default" {
+		num := st.projectNumberFor(a.projectID)
+		if num == "" {
+			return ""
+		}
+		return num + "-compute@developer.gserviceaccount.com"
+	}
+	return sa
 }
 
 func listAllTimeSeries(

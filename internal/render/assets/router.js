@@ -1223,56 +1223,72 @@
     return next;
   }
 
+  function setOrClearLaneCols(body, prevCols) {
+    if (prevCols) body.style.setProperty('--lane-cols', prevCols);
+    else body.style.removeProperty('--lane-cols');
+  }
+
+  function widenWrappedBodyCols(sheet, body, m) {
+    const { laneCount } = classifyBoxBody(body);
+    const maxCols = Math.min(laneCount, 8);
+    while (m.ar < 0.42) {
+      const curCols = currentLaneCols(body, laneCount);
+      if (curCols >= maxCols) break;
+      const prevCols = body.style.getPropertyValue('--lane-cols');
+      body.style.setProperty('--lane-cols', String(curCols + 1));
+      const next = measureSheetAR(sheet);
+      if (next.ar > 2.35) {
+        setOrClearLaneCols(body, prevCols);
+        break;
+      }
+      m = next;
+    }
+    return m;
+  }
+
   function tryWidenWrappedLanes(sheet, stage, m) {
     for (const body of stage.querySelectorAll('.arch-box-body.wrap-lanes')) {
-      const { laneCount } = classifyBoxBody(body);
-      const maxCols = Math.min(laneCount, 8);
-      while (m.ar < 0.42) {
-        const curCols = currentLaneCols(body, laneCount);
-        if (curCols >= maxCols) break;
-        const prevCols = body.style.getPropertyValue('--lane-cols');
-        body.style.setProperty('--lane-cols', String(curCols + 1));
-        const next = measureSheetAR(sheet);
-        if (next.ar > 2.35) {
-          if (prevCols) body.style.setProperty('--lane-cols', prevCols);
-          else body.style.removeProperty('--lane-cols');
-          break;
-        }
-        m = next;
+      m = widenWrappedBodyCols(sheet, body, m);
+      if (m.ar >= 0.42) break;
+    }
+    return m;
+  }
+
+  function tryWidenGovPanel(sheet, viewBody, stage, gov, m) {
+    if (!gov || viewBody.classList.contains('dock-bottom')) return m;
+    const sr = stage.getBoundingClientRect();
+    const gr = gov.getBoundingClientRect();
+    if (!(gr.height > sr.height * 1.25 && sr.width < 1500) && m.ar >= 0.42) return m;
+    viewBody.classList.add('wide-gov');
+    const next = measureSheetAR(sheet);
+    if (next.ar > 2.35) {
+      viewBody.classList.remove('wide-gov');
+      return m;
+    }
+    return next;
+  }
+
+  function tryUnstackVerticalBodies(sheet, stage, m) {
+    for (const st of stage.querySelectorAll('.arch-box-body.stack-vertical')) {
+      st.classList.remove('stack-vertical');
+      const next = measureSheetAR(sheet);
+      if (next.ar > 2.35) {
+        st.classList.add('stack-vertical');
+        continue;
       }
+      m = next;
       if (m.ar >= 0.42) break;
     }
     return m;
   }
 
   function widenTallSheet(sheet, viewBody, stage, gov, m) {
-    if (gov && !viewBody.classList.contains('dock-bottom')) {
-      const sr = stage.getBoundingClientRect();
-      const gr = gov.getBoundingClientRect();
-      if ((gr.height > sr.height * 1.25 && sr.width < 1500) || m.ar < 0.42) {
-        viewBody.classList.add('wide-gov');
-        const next = measureSheetAR(sheet);
-        if (next.ar > 2.35) {
-          viewBody.classList.remove('wide-gov');
-        } else {
-          m = next;
-        }
-      }
-    }
+    m = tryWidenGovPanel(sheet, viewBody, stage, gov, m);
     if (m.ar < 0.42) {
       m = tryWidenWrappedLanes(sheet, stage, m);
     }
     if (m.ar < 0.42) {
-      for (const st of stage.querySelectorAll('.arch-box-body.stack-vertical')) {
-        st.classList.remove('stack-vertical');
-        const next = measureSheetAR(sheet);
-        if (next.ar > 2.35) {
-          st.classList.add('stack-vertical');
-          continue;
-        }
-        m = next;
-        if (m.ar >= 0.42) break;
-      }
+      tryUnstackVerticalBodies(sheet, stage, m);
     }
   }
 

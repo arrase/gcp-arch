@@ -15,6 +15,7 @@ const (
 	svcWorkflows          = "workflows.googleapis.com"
 	svcWorkflowExecutions = "workflowexecutions.googleapis.com"
 	svcDataform           = "dataform.googleapis.com"
+	svcIAM                = "iam.googleapis.com"
 	googleapisSuffix      = ".googleapis.com"
 
 	// Asset types.
@@ -41,11 +42,13 @@ const (
 	prefixSQLProjects      = "//sqladmin.googleapis.com/projects/"
 	prefixComputeProjects  = "//compute.googleapis.com/projects/"
 	prefixBQProjects       = "//bigquery.googleapis.com/projects/"
+	prefixCRMProjects      = "//cloudresourcemanager.googleapis.com/projects/"
 	segLocations           = "/locations/"
 	segServices            = "/services/"
 	segInstances           = "/instances/"
 	segClusters            = "/clusters/"
 	segDatasets            = "/datasets/"
+	segRepositories        = "/repositories/"
 	flagProjectPrefix      = "--project="
 	flagClusterPrefix      = "--cluster="
 	prefixRunDeploy        = "run-deploy:"

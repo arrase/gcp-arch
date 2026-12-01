@@ -1483,7 +1483,7 @@ func extractTargetVpnGatewayMetadata(st *extractState, rec *ingestedAsset, data 
 
 func setNetworkParentURI(rec *ingestedAsset) {
 	if rec.parentURI != "" &&
-		!strings.HasPrefix(rec.parentURI, "//cloudresourcemanager.googleapis.com/projects/") &&
+		!strings.HasPrefix(rec.parentURI, prefixCRMProjects) &&
 		!strings.HasPrefix(rec.parentURI, prefixProjects) {
 		return
 	}
@@ -1882,15 +1882,15 @@ func extractWorkflowRunRefs(rec *ingestedAsset, sc string) {
 }
 
 func extractWorkflowDataformRefs(rec *ingestedAsset, sc string) {
-	if !strings.Contains(strings.ToLower(sc), "dataform") && !strings.Contains(sc, "/repositories/") {
+	if !strings.Contains(strings.ToLower(sc), "dataform") && !strings.Contains(sc, segRepositories) {
 		return
 	}
 	seen := make(map[string]bool)
 	for _, m := range wfDataformPathRe.FindAllStringSubmatch(sc, -1) {
-		addWorkflowNamedTarget(rec, seen, m[1], "/repositories/", svcDataform, "workflow.dataform", "dataform_repo")
+		addWorkflowNamedTarget(rec, seen, m[1], segRepositories, svcDataform, "workflow.dataform", "dataform_repo")
 	}
 	for _, m := range wfDataformFieldRe.FindAllStringSubmatch(sc, -1) {
-		addWorkflowNamedTarget(rec, seen, m[1], "/repositories/", svcDataform, "workflow.dataform", "dataform_repo")
+		addWorkflowNamedTarget(rec, seen, m[1], segRepositories, svcDataform, "workflow.dataform", "dataform_repo")
 	}
 }
 
@@ -1915,32 +1915,34 @@ func extractWorkflowBQRefs(rec *ingestedAsset, sc string, projIdx map[string]str
 		seen[target] = true
 		rec.addOutRef(target, svcBigQuery, "workflow.bigquery", "bq_dataset")
 	}
-	for _, m := range wfBQBacktick3PartRe.FindAllStringSubmatch(sc, -1) {
+	addEnv := func(target string) { appendUnique(&rec.envRefs, target) }
+
+	addBQProjDatasetMatches(wfBQBacktick3PartRe, sc, projIdx, addDS)
+	addBQProjDatasetMatches(wfBQBacktickColonRe, sc, projIdx, addDS)
+	addBQProjDatasetMatches(wfBQProjDatasetTblRe, sc, projIdx, addEnv)
+	extractWorkflowBQ2PartAndFieldRefs(sc, projIdx, addDS, addEnv)
+}
+
+func addBQProjDatasetMatches(re *regexp.Regexp, sc string, projIdx map[string]string, add func(string)) {
+	for _, m := range re.FindAllStringSubmatch(sc, -1) {
 		if isValidExtractedBQDataset(m[1], m[2]) {
-			addDS(mapProject(m[1], projIdx) + "." + m[2])
+			add(mapProject(m[1], projIdx) + "." + m[2])
 		}
 	}
-	for _, m := range wfBQBacktickColonRe.FindAllStringSubmatch(sc, -1) {
-		if isValidExtractedBQDataset(m[1], m[2]) {
-			addDS(mapProject(m[1], projIdx) + "." + m[2])
-		}
-	}
+}
+
+func extractWorkflowBQ2PartAndFieldRefs(sc string, projIdx map[string]string, addDS, addEnv func(string)) {
 	for _, m := range wfBQBacktick2PartRe.FindAllStringSubmatch(sc, -1) {
 		if isValidExtractedBQDataset("", m[1]) {
 			addDS(m[1])
 		}
 		if !strings.ContainsAny(m[2], "$-") && isValidExtractedBQDataset(m[1], m[2]) {
-			appendUnique(&rec.envRefs, mapProject(m[1], projIdx)+"."+m[2])
+			addEnv(mapProject(m[1], projIdx) + "." + m[2])
 		}
 	}
 	for _, m := range wfBQDatasetFieldRe.FindAllStringSubmatch(sc, -1) {
 		if isValidExtractedBQDataset("", m[1]) {
 			addDS(m[1])
-		}
-	}
-	for _, m := range wfBQProjDatasetTblRe.FindAllStringSubmatch(sc, -1) {
-		if isValidExtractedBQDataset(m[1], m[2]) {
-			appendUnique(&rec.envRefs, mapProject(m[1], projIdx)+"."+m[2])
 		}
 	}
 }
@@ -2567,7 +2569,7 @@ func (st *extractState) flushCloudBuildHeap(k cbHeapKey, h *cbBuildMinHeap) {
 		sourceURI = st.cbTriggers[k]
 	}
 	if sourceURI == "" && k.projectID != "" {
-		sourceURI = "//cloudresourcemanager.googleapis.com/projects/" + k.projectID
+		sourceURI = prefixCRMProjects + k.projectID
 		st.cbTriggerless[k.projectID] += h.Len()
 	}
 	if sourceURI == "" {
@@ -2810,7 +2812,7 @@ func (st *extractState) filterFactEdges(resources *[]FactResource, validURIs map
 }
 
 func (st *extractState) maybeAddInScopeProjectResource(uri string, resources *[]FactResource, validURIs map[string]bool) {
-	if validURIs[uri] || !strings.HasPrefix(uri, "//cloudresourcemanager.googleapis.com/projects/") {
+	if validURIs[uri] || !strings.HasPrefix(uri, prefixCRMProjects) {
 		return
 	}
 	proj := shortResourceName(uri)

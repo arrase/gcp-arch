@@ -641,27 +641,45 @@ func (st *extractState) resolveRunAppHost(host string) string {
 }
 
 func (st *extractState) resolveGoogleAPIsResourceURI(canon string) string {
-	if rest, ok := strings.CutPrefix(canon, prefixRunV1Namespaces); ok {
-		if proj, after, found := strings.Cut(rest, "/jobs/"); found {
-			jobName, _, _ := strings.Cut(after, "/")
-			mappedProj := mapProject(proj, st.projIdx)
-			if mappedProj != "" && jobName != "" {
-				if tgt := st.findUniqueAssetByName(assetTypeRunJob, jobName, mappedProj, nil); tgt != "" {
-					return tgt
-				}
-			}
-		}
+	if tgt := st.resolveRunV1NamespaceJobURI(canon); tgt != "" {
+		return tgt
 	}
-	if strings.HasPrefix(canon, "//dataform.googleapis.com/projects/") {
-		if idx := strings.Index(canon, "/repositories/"); idx > 0 {
-			after := canon[idx+len("/repositories/"):]
-			repoName, _, _ := strings.Cut(after, "/")
-			if repoName != "" {
-				return canon[:idx+len("/repositories/")] + repoName
-			}
-		}
+	if repoURI := normalizeDataformRepoURI(canon); repoURI != "" {
+		return repoURI
 	}
 	return canon
+}
+
+func (st *extractState) resolveRunV1NamespaceJobURI(canon string) string {
+	rest, ok := strings.CutPrefix(canon, prefixRunV1Namespaces)
+	if !ok {
+		return ""
+	}
+	proj, after, found := strings.Cut(rest, "/jobs/")
+	if !found {
+		return ""
+	}
+	jobName, _, _ := strings.Cut(after, "/")
+	mappedProj := mapProject(proj, st.projIdx)
+	if mappedProj == "" || jobName == "" {
+		return ""
+	}
+	return st.findUniqueAssetByName(assetTypeRunJob, jobName, mappedProj, nil)
+}
+
+func normalizeDataformRepoURI(canon string) string {
+	if !strings.HasPrefix(canon, "//dataform.googleapis.com/projects/") {
+		return ""
+	}
+	idx := strings.Index(canon, segRepositories)
+	if idx <= 0 {
+		return ""
+	}
+	repoName, _, _ := strings.Cut(canon[idx+len(segRepositories):], "/")
+	if repoName == "" {
+		return ""
+	}
+	return canon[:idx+len(segRepositories)] + repoName
 }
 
 func (st *extractState) resolveLoadBalancerNonGKEBackends() {

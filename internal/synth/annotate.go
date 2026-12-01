@@ -1012,10 +1012,35 @@ func findBestExternalHub(
 	orderedNodes []skeletonNode,
 	allEdges []manifest.Edge,
 ) (bestID string, bestTotal, bestOrphans int) {
-	totalByCand := make(map[string]map[string]bool)
-	orphanByCand := make(map[string]map[string]bool)
+	totalByCand, orphanByCand := collectExternalHubCandidates(inView, inViewDeg, allEdges)
+	for _, n := range orderedNodes {
+		tot := len(totalByCand[n.ID])
+		if tot == 0 {
+			continue
+		}
+		orph := len(orphanByCand[n.ID])
+		if bestID == "" || cmp.Or(cmp.Compare(orph, bestOrphans), cmp.Compare(tot, bestTotal), cmp.Compare(bestID, n.ID)) > 0 {
+			bestID, bestTotal, bestOrphans = n.ID, tot, orph
+		}
+	}
+	return bestID, bestTotal, bestOrphans
+}
 
-	recordLink := func(extID, memberID string) {
+func collectExternalHubCandidates(
+	inView map[string]bool,
+	inViewDeg map[string]int,
+	allEdges []manifest.Edge,
+) (totalByCand, orphanByCand map[string]map[string]bool) {
+	totalByCand = make(map[string]map[string]bool)
+	orphanByCand = make(map[string]map[string]bool)
+	for _, e := range allEdges {
+		if e.From == e.To || inView[e.From] == inView[e.To] {
+			continue
+		}
+		extID, memberID := e.From, e.To
+		if inView[e.From] {
+			extID, memberID = e.To, e.From
+		}
 		if totalByCand[extID] == nil {
 			totalByCand[extID] = make(map[string]bool)
 			orphanByCand[extID] = make(map[string]bool)
@@ -1025,31 +1050,7 @@ func findBestExternalHub(
 			orphanByCand[extID][memberID] = true
 		}
 	}
-
-	for _, e := range allEdges {
-		if e.From == e.To {
-			continue
-		}
-		if inView[e.From] && !inView[e.To] {
-			recordLink(e.To, e.From)
-		} else if inView[e.To] && !inView[e.From] {
-			recordLink(e.From, e.To)
-		}
-	}
-
-	for _, n := range orderedNodes {
-		tot := len(totalByCand[n.ID])
-		orph := len(orphanByCand[n.ID])
-		if tot == 0 {
-			continue
-		}
-		if bestID == "" || cmp.Or(cmp.Compare(orph, bestOrphans), cmp.Compare(tot, bestTotal), cmp.Compare(bestID, n.ID)) > 0 {
-			bestID = n.ID
-			bestTotal = tot
-			bestOrphans = orph
-		}
-	}
-	return bestID, bestTotal, bestOrphans
+	return totalByCand, orphanByCand
 }
 
 func countFallbackBaseTitles(views [][]string, nodeByID map[string]skeletonNode) map[string]int {
@@ -1066,8 +1067,7 @@ func resolveDetailViewLabels(
 	picked []string,
 	viewEdges []manifest.Edge,
 	nodeByID map[string]skeletonNode,
-	titleCounts map[string]int,
-	seenTitles map[string]int,
+	titleCounts, seenTitles map[string]int,
 ) (title, subtitle, focus string) {
 	title, subtitle, focus = fallbackDetailViewSpec(picked, viewEdges, nodeByID, titleCounts, seenTitles)
 	if usedFallbackSlices {
@@ -1089,8 +1089,7 @@ func fallbackDetailViewSpec(
 	picked []string,
 	viewEdges []manifest.Edge,
 	nodeByID map[string]skeletonNode,
-	titleCounts map[string]int,
-	seenTitles map[string]int,
+	titleCounts, seenTitles map[string]int,
 ) (title, subtitle, focus string) {
 	base := dominantFlowBaseTitle(picked, nodeByID)
 	seenTitles[base]++

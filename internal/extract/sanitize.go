@@ -44,7 +44,7 @@ var (
 	suppressedPlumbingServices = map[string]bool{
 		"sts.googleapis.com":                  true,
 		"iamcredentials.googleapis.com":       true,
-		"iam.googleapis.com":                  true,
+		svcIAM:                                true,
 		"oauth2.googleapis.com":               true,
 		"oslogin.googleapis.com":              true,
 		"serviceusage.googleapis.com":         true,
@@ -210,7 +210,7 @@ func IsPlumbingAssetType(assetType string) bool {
 	if suppressedPlumbingServices[host] &&
 		host != svcCompute &&
 		host != "container.googleapis.com" &&
-		host != "iam.googleapis.com" {
+		host != svcIAM {
 		return true
 	}
 	return false
@@ -563,7 +563,7 @@ func normalizeServiceAccountEmail(raw, defaultProject string) string {
 	s = stripHTTPURLScheme(s)
 	s = strings.TrimPrefix(s, "//")
 	if rest, ok := strings.CutPrefix(s, "iam.googleapis.com/"); ok {
-		s = stripLeadingAPIVersion(rest, "iam.googleapis.com")
+		s = stripLeadingAPIVersion(rest, svcIAM)
 	}
 	s = strings.Trim(s, "/")
 
