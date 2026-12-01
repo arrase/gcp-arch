@@ -1,12 +1,12 @@
 schema_version: v1
 metadata:
-  generated_at: "2026-11-27T19:19:20Z"
+  generated_at: "2026-12-01T01:11:55Z"
   scopes:
     - folders/540300
 components:
   - id: n_external_enterprise_portal_users
     title: enterprise-portal-users
-    subtitle: External enterprise portal end users
+    subtitle: External enterprise web & chat portal users
     icon_key: external_client
     component_kind: EXTERNAL_CALLER
     project_id: external
@@ -21,7 +21,7 @@ components:
         label: EXTERNAL
   - id: n_lumina_agents_prod_agent_eval_telemetry
     title: agent_eval_telemetry
-    subtitle: BigQuery agent evaluation and audit dataset
+    subtitle: BigQuery dataset for eval & audit telemetry
     icon_key: bigquery
     component_kind: DATASTORE
     project_id: lumina-agents-prod
@@ -46,7 +46,7 @@ components:
         value: EU
   - id: n_lumina_agents_prod_agent_memory_firestore
     title: agent-memory-firestore
-    subtitle: Firestore session and agent state store
+    subtitle: Firestore database for session & agent state
     icon_key: firestore
     component_kind: DATASTORE
     project_id: lumina-agents-prod
@@ -64,7 +64,7 @@ components:
         label: lumina-agents-prod
   - id: n_lumina_agents_prod_agent_orchestrator_api
     title: agent-orchestrator-api
-    subtitle: Private Cloud Run agent orchestrator API
+    subtitle: Private Cloud Run agent orchestration API
     icon_key: cloud_run
     component_kind: WORKLOAD
     project_id: lumina-agents-prod
@@ -91,7 +91,7 @@ components:
         value: INTERNAL_LOAD_BALANCER
   - id: n_lumina_agents_prod_agents_api_gateway
     title: agents-api-gateway
-    subtitle: Private API Gateway for agent endpoints
+    subtitle: Managed API Gateway routing agent traffic
     icon_key: api_gateway
     component_kind: INGRESS
     project_id: lumina-agents-prod
@@ -109,7 +109,7 @@ components:
         label: lumina-agents-prod
   - id: n_lumina_agents_prod_agents_global_https_lb
     title: agents-global-https-lb
-    subtitle: Public Global HTTPS Load Balancer
+    subtitle: Public Global HTTPS Load Balancer ingress
     icon_key: cloud_load_balancing
     component_kind: INGRESS
     project_id: lumina-agents-prod
@@ -134,7 +134,7 @@ components:
         value: EXTERNAL_MANAGED
   - id: n_lumina_agents_prod_embeddings_vector_idx
     title: embeddings-vector-idx
-    subtitle: Vertex AI Vector Search index endpoint
+    subtitle: Private Vertex AI Vector Search endpoint
     icon_key: vertex_vector_search
     component_kind: DATASTORE
     project_id: lumina-agents-prod
@@ -152,7 +152,7 @@ components:
         label: lumina-agents-prod
   - id: n_lumina_agents_prod_enterprise_docs_datastore
     title: enterprise-docs-datastore
-    subtitle: Discovery Engine enterprise docs datastore
+    subtitle: Discovery Engine indexed document datastore
     icon_key: vertex_search
     component_kind: DATASTORE
     project_id: lumina-agents-prod
@@ -192,7 +192,7 @@ components:
         label: 'SA: reasoning-engine-sa'
   - id: n_lumina_agents_prod_enterprise_search_engine
     title: enterprise-search-engine
-    subtitle: Vertex AI Search grounded discovery engine
+    subtitle: Vertex AI Search engine for grounded lookup
     icon_key: vertex_search
     component_kind: WORKLOAD
     project_id: lumina-agents-prod
@@ -210,7 +210,7 @@ components:
         label: lumina-agents-prod
   - id: n_lumina_agents_prod_gemini_4_carbon
     title: gemini-4-carbon
-    subtitle: Vertex AI Gemini publisher foundation model
+    subtitle: Vertex AI foundation LLM for generation
     icon_key: foundation_model
     component_kind: DATASTORE
     project_id: lumina-agents-prod
@@ -255,7 +255,7 @@ components:
         value: INTERNAL_ONLY
   - id: n_lumina_agents_prod_semantic_cache_redis
     title: semantic-cache-redis
-    subtitle: Memorystore Redis semantic query cache
+    subtitle: Memorystore Redis semantic response cache
     icon_key: memorystore
     component_kind: DATASTORE
     project_id: lumina-agents-prod
@@ -296,7 +296,7 @@ components:
         label: 'Secret: dialogflow-webhook-hmac'
   - id: n_lumina_knowledge_prod_contracts_docai_ocr
     title: contracts-docai-ocr
-    subtitle: Document AI contract OCR processor
+    subtitle: Document AI processor for contract OCR
     icon_key: document_ai
     component_kind: PIPELINE
     project_id: lumina-knowledge-prod
@@ -314,7 +314,7 @@ components:
         label: lumina-knowledge-prod
   - id: n_lumina_knowledge_prod_doc_chunk_embed_fn
     title: doc-chunk-embed-fn
-    subtitle: Cloud Function chunking and embedding ETL
+    subtitle: VPC Cloud Function for chunking & embedding
     icon_key: cloud_functions
     component_kind: WORKLOAD
     project_id: lumina-knowledge-prod
@@ -339,7 +339,7 @@ components:
         value: python312
   - id: n_lumina_knowledge_prod_doc_dlq_replay_fn
     title: doc-dlq-replay-fn
-    subtitle: Cloud Function dead-letter replay worker
+    subtitle: VPC Cloud Function replaying DLQ messages
     icon_key: cloud_functions
     component_kind: WORKLOAD
     project_id: lumina-knowledge-prod
@@ -362,7 +362,7 @@ components:
         value: python312
   - id: n_lumina_knowledge_prod_doc_embed_dlq
     title: doc-embed-dlq
-    subtitle: Pub/Sub dead-letter topic for embeddings
+    subtitle: Dead-letter Pub/Sub topic for failed embeds
     icon_key: pubsub
     component_kind: MESSAGING
     project_id: lumina-knowledge-prod
@@ -391,7 +391,7 @@ components:
         value: "1"
   - id: n_lumina_knowledge_prod_doc_embed_events
     title: doc-embed-events
-    subtitle: Pub/Sub document embedding event topic
+    subtitle: Pub/Sub topic streaming document embeddings
     icon_key: pubsub
     component_kind: MESSAGING
     project_id: lumina-knowledge-prod
@@ -420,7 +420,7 @@ components:
         value: "1"
   - id: n_lumina_knowledge_prod_doc_ingestion_workflow
     title: doc-ingestion-workflow
-    subtitle: Cloud Workflows document ingestion pipeline
+    subtitle: Cloud Workflows OCR & ingestion orchestrator
     icon_key: workflows
     component_kind: PIPELINE
     project_id: lumina-knowledge-prod
@@ -440,7 +440,7 @@ components:
         label: 'SA: doc-workflow-sa'
   - id: n_lumina_knowledge_prod_doc_ocr_retry_tasks
     title: doc-ocr-retry-tasks
-    subtitle: Cloud Tasks OCR and chunking retry queue
+    subtitle: Cloud Tasks queue for OCR & embed retries
     icon_key: cloud_tasks
     component_kind: MESSAGING
     project_id: lumina-knowledge-prod
@@ -458,7 +458,7 @@ components:
         label: lumina-knowledge-prod
   - id: n_lumina_knowledge_prod_doc_upload_eventarc
     title: doc-upload-eventarc
-    subtitle: Eventarc GCS document upload trigger
+    subtitle: Eventarc trigger on raw bucket uploads
     icon_key: eventarc
     component_kind: MESSAGING
     project_id: lumina-knowledge-prod
@@ -478,7 +478,7 @@ components:
         label: 'SA: doc-workflow-sa'
   - id: n_lumina_knowledge_prod_lumina_parsed_chunks
     title: lumina-parsed-chunks
-    subtitle: Private GCS bucket for parsed OCR chunks
+    subtitle: Private GCS bucket storing parsed OCR chunks
     icon_key: cloud_storage
     component_kind: DATASTORE
     project_id: lumina-knowledge-prod
@@ -503,7 +503,7 @@ components:
         value: STANDARD
   - id: n_lumina_knowledge_prod_lumina_raw_enterprise_docs
     title: lumina-raw-enterprise-docs
-    subtitle: Private GCS raw enterprise document landing
+    subtitle: Private GCS bucket for raw source documents
     icon_key: cloud_storage
     component_kind: DATASTORE
     project_id: lumina-knowledge-prod
@@ -526,7 +526,7 @@ components:
         value: STANDARD
   - id: n_lumina_knowledge_prod_nightly_reindex_cron
     title: nightly-reindex-cron
-    subtitle: Cloud Scheduler nightly reindex job
+    subtitle: Cloud Scheduler job for nightly reindexing
     icon_key: cloud_scheduler
     component_kind: PIPELINE
     project_id: lumina-knowledge-prod
@@ -927,7 +927,7 @@ views:
   - id: view_0_system_index
     title: System Architecture Overview
     subtitle: 25 components · 29 flows · 15 governance items
-    focus_summary: Enterprise RAG conversational agent platform combining Dialogflow CX, Vertex AI Reasoning Engine, and event-driven Document AI ingestion pipelines.
+    focus_summary: Enterprise conversational RAG platform pairing a Vertex AI Reasoning Engine runtime with an event-driven Document AI ingestion and vector indexing pipeline.
     include_transversal_panel: true
     archetype: layered_flow
     accent_mode: RUNTIME
@@ -1043,7 +1043,7 @@ views:
           - 6b741cf72d579514
       - from: n_lumina_agents_prod_agent_orchestrator_api
         to: n_lumina_agents_prod_enterprise_rag_agent
-        verb: Invokes agent
+        verb: Runs agent
         flow_kind: RUNTIME
         semantic_tag: traffic
         provenance: VERIFIED
@@ -1051,7 +1051,7 @@ views:
           - 5cfecdbf818f94f1
       - from: n_lumina_agents_prod_agent_orchestrator_api
         to: n_lumina_agents_prod_semantic_cache_redis
-        verb: Caches query
+        verb: Cache lookup
         flow_kind: RUNTIME
         semantic_tag: data
         provenance: VERIFIED
@@ -1059,7 +1059,7 @@ views:
           - 3cfc92dffeafec10
       - from: n_lumina_agents_prod_agents_api_gateway
         to: n_lumina_agents_prod_agent_orchestrator_api
-        verb: Routes HTTPS
+        verb: HTTPS API
         flow_kind: RUNTIME
         semantic_tag: traffic
         provenance: VERIFIED
@@ -1075,7 +1075,7 @@ views:
           - 2a3d311ae38b14f9
       - from: n_lumina_agents_prod_agents_global_https_lb
         to: n_lumina_agents_prod_agents_api_gateway
-        verb: Forwards :443
+        verb: Forwards HTTPS
         flow_kind: RUNTIME
         semantic_tag: ingress
         provenance: VERIFIED
@@ -1099,15 +1099,15 @@ views:
           - 83d837085affce90
       - from: n_lumina_agents_prod_enterprise_rag_agent
         to: n_lumina_agents_prod_enterprise_search_engine
-        verb: Grounds query
+        verb: Grounded query
         flow_kind: RUNTIME
-        semantic_tag: traffic
+        semantic_tag: data
         provenance: VERIFIED
         evidence_edge_ids:
           - 59c185c20b15c92b
       - from: n_lumina_agents_prod_enterprise_rag_agent
         to: n_lumina_agents_prod_gemini_4_carbon
-        verb: Generates LLM
+        verb: LLM generate
         flow_kind: RUNTIME
         semantic_tag: traffic
         provenance: VERIFIED
@@ -1115,7 +1115,7 @@ views:
           - 6ecebc51cf5d091b
       - from: n_lumina_agents_prod_enterprise_rag_agent
         to: n_lumina_agents_prod_mcp_tool_gateway
-        verb: Calls MCP
+        verb: Invokes MCP
         flow_kind: RUNTIME
         semantic_tag: traffic
         provenance: VERIFIED
@@ -1171,7 +1171,7 @@ views:
           - 343b123e1bb100c3
       - from: n_lumina_knowledge_prod_doc_dlq_replay_fn
         to: n_lumina_knowledge_prod_doc_embed_events
-        verb: Republishes
+        verb: Replays event
         flow_kind: RUNTIME
         semantic_tag: retry
         is_retry_or_dlq: true
@@ -1180,7 +1180,7 @@ views:
           - 90a51b304928fe6a
       - from: n_lumina_knowledge_prod_doc_embed_dlq
         to: n_lumina_knowledge_prod_doc_dlq_replay_fn
-        verb: Pushes DLQ
+        verb: DLQ push
         flow_kind: RUNTIME
         semantic_tag: dlq
         provenance: VERIFIED
@@ -1188,7 +1188,7 @@ views:
           - a7eb7834ff4bf40c
       - from: n_lumina_knowledge_prod_doc_embed_events
         to: n_lumina_agents_prod_embeddings_vector_idx
-        verb: Upserts index
+        verb: Upserts
         flow_kind: RUNTIME
         semantic_tag: data
         provenance: VERIFIED
@@ -1221,7 +1221,7 @@ views:
           - 33aa0ebc65d7528e
       - from: n_lumina_knowledge_prod_doc_ingestion_workflow
         to: n_lumina_knowledge_prod_doc_ocr_retry_tasks
-        verb: Enqueues task
+        verb: Enqueues retry
         flow_kind: RUNTIME
         semantic_tag: retry
         is_retry_or_dlq: true
@@ -1230,7 +1230,7 @@ views:
           - 7e39e2f0db39b1e6
       - from: n_lumina_knowledge_prod_doc_ocr_retry_tasks
         to: n_lumina_knowledge_prod_doc_chunk_embed_fn
-        verb: Retry push
+        verb: Retry dispatch
         flow_kind: RUNTIME
         semantic_tag: retry
         is_retry_or_dlq: true
@@ -1239,7 +1239,7 @@ views:
           - a4e7630ebbf905b8
       - from: n_lumina_knowledge_prod_doc_upload_eventarc
         to: n_lumina_knowledge_prod_doc_ingestion_workflow
-        verb: Invokes flow
+        verb: Triggers flow
         flow_kind: RUNTIME
         semantic_tag: async
         provenance: VERIFIED
@@ -1247,7 +1247,7 @@ views:
           - 67336af985c85c86
       - from: n_lumina_knowledge_prod_lumina_raw_enterprise_docs
         to: n_lumina_knowledge_prod_doc_upload_eventarc
-        verb: Emits upload
+        verb: Upload event
         flow_kind: RUNTIME
         semantic_tag: async
         provenance: VERIFIED
@@ -1262,9 +1262,9 @@ views:
         evidence_edge_ids:
           - e8c4356bb2c66562
   - id: view_1
-    title: Edge Ingress & Ingestion Triggers
-    subtitle: HTTPS API entrypoints, document landing, and ETL triggers
-    focus_summary: External user traffic enters via Global HTTPS Load Balancing and API Gateway alongside scheduled and Eventarc-triggered document ingestion.
+    title: Enterprise RAG Agent & Conversational Runtime
+    subtitle: Portal ingress, API orchestration, RAG reasoning, and tools
+    focus_summary: End-to-end user query flow through Global Load Balancing, API Gateway, Dialogflow CX, Cloud Run orchestration, and Vertex AI Reasoning Engine with grounded search and telemetry.
     include_transversal_panel: true
     archetype: layered_flow
     accent_mode: RUNTIME
@@ -1274,159 +1274,34 @@ views:
       - org_930300001
       - proj_lumina_agents_prod
       - proj_lumina_edge_net
-      - proj_lumina_knowledge_prod
       - reg_vpc_lumina_edge_net_lumina_shared_vpc_europe_west1
-      - sub_lumina_edge_net_europe_west1_knowledge_etl_subnet
+      - sub_lumina_edge_net_europe_west1_agents_runtime_subnet
       - vpc_lumina_edge_net_lumina_shared_vpc
       - zone_exposure_zone_private_proj_lumina_agents_prod
-      - zone_exposure_zone_private_proj_lumina_knowledge_prod
-      - zone_exposure_zone_private_sub_lumina_edge_net_europe_west1_knowledge_etl_subnet
+      - zone_exposure_zone_private_reg_vpc_lumina_edge_net_lumina_shared_vpc_europe_west1
+      - zone_exposure_zone_private_sub_lumina_edge_net_europe_west1_agents_runtime_subnet
       - zone_exposure_zone_public_vpc_lumina_edge_net_lumina_shared_vpc_external_managed
     placements:
       - component_id: n_external_enterprise_portal_users
         container_id: ext_sources
         column: 0
-      - component_id: n_lumina_knowledge_prod_lumina_raw_enterprise_docs
-        container_id: zone_exposure_zone_private_proj_lumina_knowledge_prod
-        column: 1
-      - component_id: n_lumina_knowledge_prod_nightly_reindex_cron
-        container_id: zone_exposure_zone_private_proj_lumina_knowledge_prod
-        column: 1
-        off_page_refs:
-          - target_view_id: view_2
-            label: doc-ingestion-workflow (view_2)
-            direction: OUT
       - component_id: n_lumina_agents_prod_agents_global_https_lb
         container_id: zone_exposure_zone_public_vpc_lumina_edge_net_lumina_shared_vpc_external_managed
         column: 1
       - component_id: n_lumina_agents_prod_agents_api_gateway
         container_id: zone_exposure_zone_private_proj_lumina_agents_prod
         column: 2
-        off_page_refs:
-          - target_view_id: view_2
-            label: agent-orchestrator-api (+1 in view_2)
-            direction: OUT
-      - component_id: n_lumina_knowledge_prod_doc_upload_eventarc
-        container_id: zone_exposure_zone_private_proj_lumina_knowledge_prod
-        column: 2
-        off_page_refs:
-          - target_view_id: view_2
-            label: doc-ingestion-workflow (view_2)
-            direction: OUT
-      - component_id: n_lumina_knowledge_prod_doc_chunk_embed_fn
-        container_id: zone_exposure_zone_private_sub_lumina_edge_net_europe_west1_knowledge_etl_subnet
-        column: 2
-        off_page_refs:
-          - target_view_id: view_2
-            label: doc-ocr-retry-tasks (view_2)
-            direction: IN
-          - target_view_id: view_2
-            label: doc-embed-events (+1 in view_2)
-            direction: OUT
-    edges:
-      - from: n_external_enterprise_portal_users
-        to: n_lumina_agents_prod_agents_global_https_lb
-        verb: HTTPS :443
-        flow_kind: RUNTIME
-        semantic_tag: ingress
-        provenance: VERIFIED
-        evidence_edge_ids:
-          - b73942dd535a561f
-      - from: n_lumina_agents_prod_agents_global_https_lb
-        to: n_lumina_agents_prod_agents_api_gateway
-        verb: Forwards :443
-        flow_kind: RUNTIME
-        semantic_tag: ingress
-        provenance: VERIFIED
-        evidence_edge_ids:
-          - 33df8e2b0c69dd29
-      - from: n_lumina_knowledge_prod_lumina_raw_enterprise_docs
-        to: n_lumina_knowledge_prod_doc_upload_eventarc
-        verb: Emits upload
-        flow_kind: RUNTIME
-        semantic_tag: async
-        provenance: VERIFIED
-        evidence_edge_ids:
-          - 458dbe58b601f6fd
-  - id: view_2
-    title: RAG Agents, Document Pipelines & Datastores
-    subtitle: Agent orchestration, OCR workflows, AI models, and storage
-    focus_summary: Downstream Cloud Workflows, Document AI, and Pub/Sub index enterprise knowledge for Vertex AI Reasoning Engine, Gemini, and MCP tools.
-    include_transversal_panel: true
-    archetype: layered_flow
-    accent_mode: RUNTIME
-    container_ids:
-      - folder_540300
-      - org_930300001
-      - proj_lumina_agents_prod
-      - proj_lumina_edge_net
-      - proj_lumina_knowledge_prod
-      - reg_vpc_lumina_edge_net_lumina_shared_vpc_europe_west1
-      - sub_lumina_edge_net_europe_west1_agents_runtime_subnet
-      - sub_lumina_edge_net_europe_west1_knowledge_etl_subnet
-      - vpc_lumina_edge_net_lumina_shared_vpc
-      - zone_exposure_zone_private_proj_lumina_agents_prod
-      - zone_exposure_zone_private_proj_lumina_knowledge_prod
-      - zone_exposure_zone_private_reg_vpc_lumina_edge_net_lumina_shared_vpc_europe_west1
-      - zone_exposure_zone_private_sub_lumina_edge_net_europe_west1_agents_runtime_subnet
-      - zone_exposure_zone_private_sub_lumina_edge_net_europe_west1_knowledge_etl_subnet
-    placements:
       - component_id: n_lumina_agents_prod_support_dialogflow_cx
         container_id: zone_exposure_zone_private_proj_lumina_agents_prod
         column: 3
-        off_page_refs:
-          - target_view_id: view_1
-            label: agents-api-gateway (view_1)
-            direction: IN
-      - component_id: n_lumina_knowledge_prod_doc_ingestion_workflow
-        container_id: zone_exposure_zone_private_proj_lumina_knowledge_prod
-        column: 3
-        off_page_refs:
-          - target_view_id: view_1
-            label: doc-upload-eventarc (+1 in view_1)
-            direction: IN
-      - component_id: n_lumina_knowledge_prod_doc_ocr_retry_tasks
-        container_id: zone_exposure_zone_private_proj_lumina_knowledge_prod
-        column: 3
-        off_page_refs:
-          - target_view_id: view_1
-            label: doc-chunk-embed-fn (view_1)
-            direction: OUT
-      - component_id: n_lumina_knowledge_prod_doc_embed_events
-        container_id: zone_exposure_zone_private_proj_lumina_knowledge_prod
-        column: 3
-        off_page_refs:
-          - target_view_id: view_1
-            label: doc-chunk-embed-fn (view_1)
-            direction: IN
-      - component_id: n_lumina_knowledge_prod_contracts_docai_ocr
-        container_id: zone_exposure_zone_private_proj_lumina_knowledge_prod
-        column: 4
-      - component_id: n_lumina_knowledge_prod_doc_embed_dlq
-        container_id: zone_exposure_zone_private_proj_lumina_knowledge_prod
-        column: 4
       - component_id: n_lumina_agents_prod_agent_orchestrator_api
         container_id: zone_exposure_zone_private_sub_lumina_edge_net_europe_west1_agents_runtime_subnet
         column: 4
-        off_page_refs:
-          - target_view_id: view_1
-            label: agents-api-gateway (view_1)
-            direction: IN
       - component_id: n_lumina_agents_prod_enterprise_rag_agent
         container_id: zone_exposure_zone_private_proj_lumina_agents_prod
         column: 5
-      - component_id: n_lumina_knowledge_prod_lumina_parsed_chunks
-        container_id: zone_exposure_zone_private_proj_lumina_knowledge_prod
-        column: 5
-        off_page_refs:
-          - target_view_id: view_1
-            label: doc-chunk-embed-fn (view_1)
-            direction: IN
       - component_id: n_lumina_agents_prod_semantic_cache_redis
         container_id: zone_exposure_zone_private_reg_vpc_lumina_edge_net_lumina_shared_vpc_europe_west1
-        column: 5
-      - component_id: n_lumina_knowledge_prod_doc_dlq_replay_fn
-        container_id: zone_exposure_zone_private_sub_lumina_edge_net_europe_west1_knowledge_etl_subnet
         column: 5
       - component_id: n_lumina_agents_prod_agent_memory_firestore
         container_id: zone_exposure_zone_private_proj_lumina_agents_prod
@@ -1440,16 +1315,32 @@ views:
       - component_id: n_lumina_agents_prod_embeddings_vector_idx
         container_id: zone_exposure_zone_private_reg_vpc_lumina_edge_net_lumina_shared_vpc_europe_west1
         column: 6
+        off_page_refs:
+          - target_view_id: view_2
+            label: doc-embed-events (view_2)
+            direction: IN
       - component_id: n_lumina_agents_prod_mcp_tool_gateway
         container_id: zone_exposure_zone_private_sub_lumina_edge_net_europe_west1_agents_runtime_subnet
         column: 6
       - component_id: n_lumina_agents_prod_enterprise_docs_datastore
         container_id: zone_exposure_zone_private_proj_lumina_agents_prod
         column: 7
+        off_page_refs:
+          - target_view_id: view_2
+            label: doc-embed-events (view_2)
+            direction: IN
       - component_id: n_lumina_agents_prod_agent_eval_telemetry
         container_id: zone_exposure_zone_private_proj_lumina_agents_prod
         column: 7
     edges:
+      - from: n_external_enterprise_portal_users
+        to: n_lumina_agents_prod_agents_global_https_lb
+        verb: HTTPS :443
+        flow_kind: RUNTIME
+        semantic_tag: ingress
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - b73942dd535a561f
       - from: n_lumina_agents_prod_agent_orchestrator_api
         to: n_lumina_agents_prod_agent_eval_telemetry
         verb: Logs eval
@@ -1460,7 +1351,7 @@ views:
           - 6b741cf72d579514
       - from: n_lumina_agents_prod_agent_orchestrator_api
         to: n_lumina_agents_prod_enterprise_rag_agent
-        verb: Invokes agent
+        verb: Runs agent
         flow_kind: RUNTIME
         semantic_tag: traffic
         provenance: VERIFIED
@@ -1468,12 +1359,36 @@ views:
           - 5cfecdbf818f94f1
       - from: n_lumina_agents_prod_agent_orchestrator_api
         to: n_lumina_agents_prod_semantic_cache_redis
-        verb: Caches query
+        verb: Cache lookup
         flow_kind: RUNTIME
         semantic_tag: data
         provenance: VERIFIED
         evidence_edge_ids:
           - 3cfc92dffeafec10
+      - from: n_lumina_agents_prod_agents_api_gateway
+        to: n_lumina_agents_prod_agent_orchestrator_api
+        verb: HTTPS API
+        flow_kind: RUNTIME
+        semantic_tag: traffic
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - 873fa56ac3ae8006
+      - from: n_lumina_agents_prod_agents_api_gateway
+        to: n_lumina_agents_prod_support_dialogflow_cx
+        verb: Routes chat
+        flow_kind: RUNTIME
+        semantic_tag: traffic
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - 2a3d311ae38b14f9
+      - from: n_lumina_agents_prod_agents_global_https_lb
+        to: n_lumina_agents_prod_agents_api_gateway
+        verb: Forwards HTTPS
+        flow_kind: RUNTIME
+        semantic_tag: ingress
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - 33df8e2b0c69dd29
       - from: n_lumina_agents_prod_enterprise_rag_agent
         to: n_lumina_agents_prod_agent_memory_firestore
         verb: Reads/writes
@@ -1492,15 +1407,15 @@ views:
           - 83d837085affce90
       - from: n_lumina_agents_prod_enterprise_rag_agent
         to: n_lumina_agents_prod_enterprise_search_engine
-        verb: Grounds query
+        verb: Grounded query
         flow_kind: RUNTIME
-        semantic_tag: traffic
+        semantic_tag: data
         provenance: VERIFIED
         evidence_edge_ids:
           - 59c185c20b15c92b
       - from: n_lumina_agents_prod_enterprise_rag_agent
         to: n_lumina_agents_prod_gemini_4_carbon
-        verb: Generates LLM
+        verb: LLM generate
         flow_kind: RUNTIME
         semantic_tag: traffic
         provenance: VERIFIED
@@ -1508,7 +1423,7 @@ views:
           - 6ecebc51cf5d091b
       - from: n_lumina_agents_prod_enterprise_rag_agent
         to: n_lumina_agents_prod_mcp_tool_gateway
-        verb: Calls MCP
+        verb: Invokes MCP
         flow_kind: RUNTIME
         semantic_tag: traffic
         provenance: VERIFIED
@@ -1538,6 +1453,75 @@ views:
         provenance: VERIFIED
         evidence_edge_ids:
           - 8edcb88f2d613709
+  - id: view_2
+    title: Document Ingestion & Vector Indexing Pipeline
+    subtitle: Event-driven OCR parsing, chunk embedding, and DLQ replay
+    focus_summary: Automated document ingestion triggered via Cloud Storage and Cloud Scheduler through Workflows, Document AI OCR, Cloud Functions chunking, and Pub/Sub into vector and search indexes.
+    include_transversal_panel: true
+    archetype: layered_flow
+    accent_mode: RUNTIME
+    container_ids:
+      - folder_540300
+      - org_930300001
+      - proj_lumina_agents_prod
+      - proj_lumina_edge_net
+      - proj_lumina_knowledge_prod
+      - reg_vpc_lumina_edge_net_lumina_shared_vpc_europe_west1
+      - sub_lumina_edge_net_europe_west1_knowledge_etl_subnet
+      - vpc_lumina_edge_net_lumina_shared_vpc
+      - zone_exposure_zone_private_proj_lumina_agents_prod
+      - zone_exposure_zone_private_proj_lumina_knowledge_prod
+      - zone_exposure_zone_private_reg_vpc_lumina_edge_net_lumina_shared_vpc_europe_west1
+      - zone_exposure_zone_private_sub_lumina_edge_net_europe_west1_knowledge_etl_subnet
+    placements:
+      - component_id: n_lumina_knowledge_prod_lumina_raw_enterprise_docs
+        container_id: zone_exposure_zone_private_proj_lumina_knowledge_prod
+        column: 1
+      - component_id: n_lumina_knowledge_prod_nightly_reindex_cron
+        container_id: zone_exposure_zone_private_proj_lumina_knowledge_prod
+        column: 1
+      - component_id: n_lumina_knowledge_prod_doc_upload_eventarc
+        container_id: zone_exposure_zone_private_proj_lumina_knowledge_prod
+        column: 2
+      - component_id: n_lumina_knowledge_prod_doc_chunk_embed_fn
+        container_id: zone_exposure_zone_private_sub_lumina_edge_net_europe_west1_knowledge_etl_subnet
+        column: 2
+      - component_id: n_lumina_knowledge_prod_doc_ingestion_workflow
+        container_id: zone_exposure_zone_private_proj_lumina_knowledge_prod
+        column: 3
+      - component_id: n_lumina_knowledge_prod_doc_ocr_retry_tasks
+        container_id: zone_exposure_zone_private_proj_lumina_knowledge_prod
+        column: 3
+      - component_id: n_lumina_knowledge_prod_doc_embed_events
+        container_id: zone_exposure_zone_private_proj_lumina_knowledge_prod
+        column: 3
+      - component_id: n_lumina_knowledge_prod_contracts_docai_ocr
+        container_id: zone_exposure_zone_private_proj_lumina_knowledge_prod
+        column: 4
+      - component_id: n_lumina_knowledge_prod_doc_embed_dlq
+        container_id: zone_exposure_zone_private_proj_lumina_knowledge_prod
+        column: 4
+      - component_id: n_lumina_knowledge_prod_lumina_parsed_chunks
+        container_id: zone_exposure_zone_private_proj_lumina_knowledge_prod
+        column: 5
+      - component_id: n_lumina_knowledge_prod_doc_dlq_replay_fn
+        container_id: zone_exposure_zone_private_sub_lumina_edge_net_europe_west1_knowledge_etl_subnet
+        column: 5
+      - component_id: n_lumina_agents_prod_embeddings_vector_idx
+        container_id: zone_exposure_zone_private_reg_vpc_lumina_edge_net_lumina_shared_vpc_europe_west1
+        column: 6
+        off_page_refs:
+          - target_view_id: view_1
+            label: enterprise-rag-agent (view_1)
+            direction: IN
+      - component_id: n_lumina_agents_prod_enterprise_docs_datastore
+        container_id: zone_exposure_zone_private_proj_lumina_agents_prod
+        column: 7
+        off_page_refs:
+          - target_view_id: view_1
+            label: enterprise-search-engine (view_1)
+            direction: IN
+    edges:
       - from: n_lumina_knowledge_prod_contracts_docai_ocr
         to: n_lumina_knowledge_prod_lumina_parsed_chunks
         verb: Writes chunks
@@ -1546,9 +1530,25 @@ views:
         provenance: VERIFIED
         evidence_edge_ids:
           - 917a01c304c8b3eb
+      - from: n_lumina_knowledge_prod_doc_chunk_embed_fn
+        to: n_lumina_knowledge_prod_doc_embed_events
+        verb: Publishes
+        flow_kind: RUNTIME
+        semantic_tag: async
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - 9c9358061808e2df
+      - from: n_lumina_knowledge_prod_doc_chunk_embed_fn
+        to: n_lumina_knowledge_prod_lumina_parsed_chunks
+        verb: Reads chunks
+        flow_kind: RUNTIME
+        semantic_tag: data
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - 343b123e1bb100c3
       - from: n_lumina_knowledge_prod_doc_dlq_replay_fn
         to: n_lumina_knowledge_prod_doc_embed_events
-        verb: Republishes
+        verb: Replays event
         flow_kind: RUNTIME
         semantic_tag: retry
         is_retry_or_dlq: true
@@ -1557,7 +1557,7 @@ views:
           - 90a51b304928fe6a
       - from: n_lumina_knowledge_prod_doc_embed_dlq
         to: n_lumina_knowledge_prod_doc_dlq_replay_fn
-        verb: Pushes DLQ
+        verb: DLQ push
         flow_kind: RUNTIME
         semantic_tag: dlq
         provenance: VERIFIED
@@ -1565,7 +1565,7 @@ views:
           - a7eb7834ff4bf40c
       - from: n_lumina_knowledge_prod_doc_embed_events
         to: n_lumina_agents_prod_embeddings_vector_idx
-        verb: Upserts index
+        verb: Upserts
         flow_kind: RUNTIME
         semantic_tag: data
         provenance: VERIFIED
@@ -1598,10 +1598,43 @@ views:
           - 33aa0ebc65d7528e
       - from: n_lumina_knowledge_prod_doc_ingestion_workflow
         to: n_lumina_knowledge_prod_doc_ocr_retry_tasks
-        verb: Enqueues task
+        verb: Enqueues retry
         flow_kind: RUNTIME
         semantic_tag: retry
         is_retry_or_dlq: true
         provenance: VERIFIED
         evidence_edge_ids:
           - 7e39e2f0db39b1e6
+      - from: n_lumina_knowledge_prod_doc_ocr_retry_tasks
+        to: n_lumina_knowledge_prod_doc_chunk_embed_fn
+        verb: Retry dispatch
+        flow_kind: RUNTIME
+        semantic_tag: retry
+        is_retry_or_dlq: true
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - a4e7630ebbf905b8
+      - from: n_lumina_knowledge_prod_doc_upload_eventarc
+        to: n_lumina_knowledge_prod_doc_ingestion_workflow
+        verb: Triggers flow
+        flow_kind: RUNTIME
+        semantic_tag: async
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - 67336af985c85c86
+      - from: n_lumina_knowledge_prod_lumina_raw_enterprise_docs
+        to: n_lumina_knowledge_prod_doc_upload_eventarc
+        verb: Upload event
+        flow_kind: RUNTIME
+        semantic_tag: async
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - 458dbe58b601f6fd
+      - from: n_lumina_knowledge_prod_nightly_reindex_cron
+        to: n_lumina_knowledge_prod_doc_ingestion_workflow
+        verb: Triggers cron
+        flow_kind: RUNTIME
+        semantic_tag: async
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - e8c4356bb2c66562

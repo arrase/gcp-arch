@@ -78,7 +78,12 @@ func buildSkeleton(facts *extract.FactsFile, reg *icons.Registry) *skeleton {
 	foldedChildrenByRep := groupFoldedChildren(foldTargetURI, resolveRep, resByURI)
 
 	primaryCandidates := collectPrimaryCandidates(sortedRes, transversalCatByURI, structuralByURI, foldTargetURI)
-	cb := newContainerBuilder(facts, resByURI)
+	pureNetwork := false
+	if len(primaryCandidates) == 0 {
+		primaryCandidates = promotePureNetworkCandidates(sortedRes, transversalCatByURI, structuralByURI)
+		pureNetwork = len(primaryCandidates) > 0
+	}
+	cb := newContainerBuilder(facts, structuralByURI, resByURI)
 	candContainerID, candExposure := placePrimaryCandidates(cb, primaryCandidates, reg)
 
 	cohorts, nonCohorts := buildHomogeneousCohorts(primaryCandidates, sortedEdges, candContainerID, resByURI)
@@ -106,6 +111,7 @@ func buildSkeleton(facts *extract.FactsFile, reg *icons.Registry) *skeleton {
 		cb:                  cb,
 		resByURI:            resByURI,
 		resolveRep:          resolveRep,
+		pureNetwork:         pureNetwork,
 	}
 	edges, structuralEdges := eb.buildSkeletonEdges(sortedEdges, structuralEdges)
 	edges = eb.connectOrphanSkeletonNodes(edges, sortedEdges)
@@ -223,6 +229,51 @@ func collectPrimaryCandidates(
 		candidates = append(candidates, r)
 	}
 	return candidates
+}
+
+func promotePureNetworkCandidates(
+	sortedRes []extract.FactResource,
+	transversalCatByURI map[string]string,
+	structuralByURI map[string]extract.FactResource,
+) []extract.FactResource {
+	var routers, subnets, networks []extract.FactResource
+	for _, r := range sortedRes {
+		if r.IsExternal {
+			continue
+		}
+		switch r.AssetType {
+		case "compute.googleapis.com/Router":
+			routers = append(routers, r)
+		case "compute.googleapis.com/Subnetwork":
+			subnets = append(subnets, r)
+		case assetComputeNetwork:
+			networks = append(networks, r)
+		}
+	}
+
+	var promoted []extract.FactResource
+	switch {
+	case len(routers) > 0 && len(subnets) > 0:
+		promoted = append(promoted, routers...)
+		promoted = append(promoted, subnets...)
+	case len(subnets) > 0:
+		promoted = append(promoted, subnets...)
+		promoted = append(promoted, networks...)
+	case len(routers) > 0:
+		promoted = append(promoted, routers...)
+		promoted = append(promoted, networks...)
+	default:
+		promoted = append(promoted, networks...)
+	}
+
+	for _, r := range promoted {
+		delete(transversalCatByURI, r.URI)
+		delete(structuralByURI, r.URI)
+	}
+	slices.SortFunc(promoted, func(a, b extract.FactResource) int {
+		return cmp.Or(cmp.Compare(a.URI, b.URI), cmp.Compare(a.AssetType, b.AssetType))
+	})
+	return promoted
 }
 
 func placePrimaryCandidates(cb *containerBuilder, candidates []extract.FactResource, reg *icons.Registry) (map[string]string, map[string]string) {
@@ -354,31 +405,23 @@ func (nm *nodeMaterializer) buildSingleNode(r extract.FactResource) (skeletonNod
 	exposure := nm.candExposure[r.URI]
 
 	spec := classifyAssetSpec(r, nm.reg)
-	nid := nm.nextNodeID("n", r.ProjectID, r.DisplayName)
+	title := r.DisplayName
+	if isTriggerlessCloudBuildProject(r) {
+		title = "Cloud Build (Ad-hoc)"
+	}
+	nid := nm.nextNodeID("n", r.ProjectID, title)
 
 	backed := []manifest.BackedResource{{URI: r.URI, AssetType: r.AssetType, ProjectID: r.ProjectID}}
 	memberNames := []string{r.DisplayName}
 	nm.uriToNodeID[r.URI] = nid
 
-	var badges []manifest.ComponentBadge
-	if r.IsExternal {
-		badges = append(badges, manifest.ComponentBadge{Kind: "exposure", Label: "EXTERNAL"})
-	} else if exposure == "PUBLIC" || exposure == "INTERNAL" {
-		badges = append(badges, manifest.ComponentBadge{Kind: "exposure", Label: exposure})
-	}
-
 	svcProj := nm.cb.serviceProjectID(r.ProjectID)
-	if svcProj != "" {
-		badges = append(badges, manifest.ComponentBadge{Kind: "project", Label: svcProj})
-	}
+	badges := buildNodeBadges(r, exposure, svcProj, foldedChildren)
 
 	for _, child := range foldedChildren {
 		backed = append(backed, manifest.BackedResource{URI: child.URI, AssetType: child.AssetType, ProjectID: child.ProjectID})
 		memberNames = append(memberNames, child.DisplayName)
 		nm.uriToNodeID[child.URI] = nid
-		if badge, ok := foldedChildBadge(child); ok {
-			badges = append(badges, badge)
-		}
 	}
 
 	var foldedEdgeIDs []string
@@ -400,7 +443,7 @@ func (nm *nodeMaterializer) buildSingleNode(r extract.FactResource) (skeletonNod
 
 	return skeletonNode{
 		ID:               nid,
-		Title:            r.DisplayName,
+		Title:            title,
 		Subtitle:         buildNodeSubtitle(r, foldedChildren),
 		IconKey:          spec.iconKey,
 		ComponentKind:    spec.componentKind,
@@ -420,6 +463,28 @@ func (nm *nodeMaterializer) buildSingleNode(r extract.FactResource) (skeletonNod
 	}, structEdges
 }
 
+func buildNodeBadges(
+	r extract.FactResource,
+	exposure, svcProj string,
+	foldedChildren []extract.FactResource,
+) []manifest.ComponentBadge {
+	var badges []manifest.ComponentBadge
+	if r.IsExternal {
+		appendUniqueBadge(&badges, manifest.ComponentBadge{Kind: "exposure", Label: "EXTERNAL"})
+	} else if exposure == "PUBLIC" || exposure == "INTERNAL" {
+		appendUniqueBadge(&badges, manifest.ComponentBadge{Kind: "exposure", Label: exposure})
+	}
+	if svcProj != "" {
+		appendUniqueBadge(&badges, manifest.ComponentBadge{Kind: "project", Label: svcProj})
+	}
+	for _, child := range foldedChildren {
+		if badge, ok := foldedChildBadge(child); ok {
+			appendUniqueBadge(&badges, badge)
+		}
+	}
+	return badges
+}
+
 func foldedChildBadge(child extract.FactResource) (manifest.ComponentBadge, bool) {
 	switch child.AssetType {
 	case "k8s.io/Service":
@@ -430,7 +495,7 @@ func foldedChildBadge(child extract.FactResource) (manifest.ComponentBadge, bool
 		return manifest.ComponentBadge{Kind: "backend", Label: "be: " + child.DisplayName}, true
 	case "pubsub.googleapis.com/Subscription":
 		return manifest.ComponentBadge{Kind: "sub", Label: "sub: " + child.DisplayName}, true
-	case "compute.googleapis.com/VpnGateway":
+	case "compute.googleapis.com/VpnGateway", "compute.googleapis.com/TargetVpnGateway":
 		return manifest.ComponentBadge{Kind: "vpn", Label: "gw: " + child.DisplayName}, true
 	default:
 		return manifest.ComponentBadge{}, false
@@ -487,8 +552,8 @@ func attachResourceBadges(nodes []skeletonNode, resByURI map[string]extract.Fact
 			continue
 		}
 		if r, ok := resByURI[n.BackedBy[0].URI]; ok {
-			if sa := attrStr(r.Attributes, "service_account"); sa != "" {
-				addUniqueBadge(n, manifest.ComponentBadge{Kind: "sa", Label: "SA: " + shortSA(sa)})
+			if sa := shortSA(attrStr(r.Attributes, "service_account")); sa != "" {
+				addUniqueBadge(n, manifest.ComponentBadge{Kind: "sa", Label: "SA: " + sa})
 			}
 			if kms := attrStr(r.Attributes, "kms_key_uri"); kms != "" {
 				addUniqueBadge(n, manifest.ComponentBadge{Kind: "kms", Label: "KMS: " + path.Base(kms)})
@@ -649,7 +714,7 @@ func foldVpnGatewaysToTunnels(
 		if r.AssetType != "compute.googleapis.com/VpnTunnel" || r.ParentURI == "" {
 			continue
 		}
-		if pr, ok := resByURI[r.ParentURI]; ok && pr.AssetType == "compute.googleapis.com/VpnGateway" {
+		if pr, ok := resByURI[r.ParentURI]; ok && (pr.AssetType == "compute.googleapis.com/VpnGateway" || pr.AssetType == "compute.googleapis.com/TargetVpnGateway") {
 			tunnelsByGW[pr.URI] = append(tunnelsByGW[pr.URI], r)
 		}
 	}
@@ -785,8 +850,10 @@ func isCohortEligibleResource(r extract.FactResource) bool {
 		assetK8sDeployment,
 		"run.googleapis.com/Service",
 		"run.googleapis.com/Job",
+		"run.googleapis.com/WorkerPool",
 		"cloudfunctions.googleapis.com/CloudFunction",
-		"batch.k8s.io/CronJob":
+		"batch.k8s.io/CronJob",
+		"geminidataanalytics.googleapis.com/DataAgent":
 		return true
 	default:
 		return false
@@ -870,6 +937,9 @@ func commonPrefixName(members []extract.FactResource) string {
 }
 
 func buildNodeSubtitle(r extract.FactResource, folded []extract.FactResource) string {
+	if isTriggerlessCloudBuildProject(r) {
+		return fmt.Sprintf("Ad-hoc builds · %s", r.ProjectID)
+	}
 	parts := []string{shortAssetType(r.AssetType)}
 	if r.Location != "" && r.Location != "global" {
 		parts = append(parts, r.Location)
@@ -888,10 +958,22 @@ func extractInlineMeta(r extract.FactResource, folded []extract.FactResource) []
 			meta = append(meta, manifest.InlineMeta{Label: k, Value: v})
 		}
 	}
+	if isTriggerlessCloudBuildProject(r) {
+		if runs := attrStr(r.Attributes, "triggerless_builds"); runs != "true" {
+			add("Builds", runs)
+		}
+		return meta
+	}
 	switch r.AssetType {
 	case "compute.googleapis.com/GlobalForwardingRule", "compute.googleapis.com/ForwardingRule":
 		add("VIP", forwardingRuleVIP(r.Attributes))
 		add("Scheme", attrStr(r.Attributes, "load_balancing_scheme"))
+	case "compute.googleapis.com/Subnetwork":
+		add("CIDR", attrStr(r.Attributes, "cidr"))
+	case assetComputeNetwork:
+		add("Routing Mode", attrStr(r.Attributes, "routing_mode"))
+	case "compute.googleapis.com/Router":
+		add("NATs", attrStr(r.Attributes, "nat_count"))
 	case assetK8sDeployment:
 		add("Namespace", attrStr(r.Attributes, "namespace"))
 	case "run.googleapis.com/Service":
@@ -976,11 +1058,15 @@ func shortAssetType(at string) string {
 	return at
 }
 
-func shortSA(email string) string {
-	if idx := strings.IndexByte(email, '@'); idx > 0 {
-		return email[:idx]
+func shortSA(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if idx := strings.LastIndexByte(raw, '/'); idx >= 0 {
+		raw = raw[idx+1:]
 	}
-	return email
+	if idx := strings.IndexByte(raw, '@'); idx > 0 {
+		return raw[:idx]
+	}
+	return raw
 }
 
 func sanitizeID(s string) string {
@@ -1004,12 +1090,16 @@ func sanitizeID(s string) string {
 }
 
 func addUniqueBadge(n *skeletonNode, b manifest.ComponentBadge) {
-	for _, ex := range n.Badges {
-		if ex.Kind == b.Kind && ex.Label == b.Label {
+	appendUniqueBadge(&n.Badges, b)
+}
+
+func appendUniqueBadge(dst *[]manifest.ComponentBadge, b manifest.ComponentBadge) {
+	for _, ex := range *dst {
+		if strings.EqualFold(ex.Kind, b.Kind) && strings.EqualFold(ex.Label, b.Label) {
 			return
 		}
 	}
-	n.Badges = append(n.Badges, b)
+	*dst = append(*dst, b)
 }
 
 func appendUniqueStr(dst *[]string, val string) {

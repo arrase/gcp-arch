@@ -737,7 +737,7 @@ func TestCat2DLQReplayOrderAndEventarcIngestBucket(t *testing.T) {
 }
 
 func TestContainerBuilderRetainsSlicesAfterManyAppends(t *testing.T) {
-	cb := newContainerBuilder(&extract.FactsFile{}, map[string]extract.FactResource{})
+	cb := newContainerBuilder(&extract.FactsFile{}, map[string]extract.FactResource{}, map[string]extract.FactResource{})
 	vpc := cb.addContainer(manifest.Container{
 		ID:    "vpc_test",
 		Kind:  manifest.ContainerVPC,

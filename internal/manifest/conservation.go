@@ -31,13 +31,17 @@ var structuralContainerAssetTypes = map[string]bool{
 }
 
 var transversalEligiblePrimaryAssetTypes = map[string]bool{
-	"compute.googleapis.com/Router":         true,
-	"vpcaccess.googleapis.com/Connector":    true,
-	"compute.googleapis.com/Firewall":       true,
-	"compute.googleapis.com/Policy":         true,
-	"compute.googleapis.com/SecurityPolicy": true,
-	"compute.googleapis.com/Route":          true,
-	"logging.googleapis.com/LogBucket":      true,
+	"compute.googleapis.com/Router":                   true,
+	"vpcaccess.googleapis.com/Connector":              true,
+	"compute.googleapis.com/Firewall":                 true,
+	"compute.googleapis.com/Policy":                   true,
+	"compute.googleapis.com/SecurityPolicy":           true,
+	"compute.googleapis.com/Route":                    true,
+	"logging.googleapis.com/LogBucket":                true,
+	"iam.googleapis.com/WorkloadIdentityPool":         true,
+	"iam.googleapis.com/WorkloadIdentityPoolProvider": true,
+	"monitoring.googleapis.com/NotificationChannel":   true,
+	"monitoring.googleapis.com/UptimeCheckConfig":     true,
 }
 
 var validStructuralEdgeReasons = map[string]bool{
@@ -206,7 +210,7 @@ func verifyConservationWithIndex(m *Manifest, facts *extract.FactsFile, evIdx *E
 	accountedTransEdges := collectAccountedTransEdges(m, fi.factEdgeByID, mi.compOwnerByURI, accountedStructural)
 
 	missingEdgeIDs := collectMissingFunctionalEdges(fi, mi.compOwnerByURI, accountedView0, accountedStructural)
-	missingTransEdgeIDs := sortedMissingEdgeIDs(fi.expectedTransEdges, accountedTransEdges, accountedView0)
+	missingTransEdgeIDs := collectMissingTransEdges(fi, accountedTransEdges, accountedView0, accountedStructural)
 	view0Missing := collectView0MissingNodes(m)
 
 	view0Coverage := 1.0
@@ -548,12 +552,20 @@ func collectMissingFunctionalEdges(
 	return missing
 }
 
-func sortedMissingEdgeIDs(expected, a, b map[string]bool) []string {
+func collectMissingTransEdges(
+	fi conservationFactsIndex,
+	accountedTrans, accountedView0, accountedStructural map[string]bool,
+) []string {
 	missing := make([]string, 0)
-	for eid := range expected {
-		if !a[eid] && !b[eid] {
-			missing = append(missing, eid)
+	for eid := range fi.expectedTransEdges {
+		if accountedTrans[eid] || accountedView0[eid] {
+			continue
 		}
+		fe := fi.factEdgeByID[eid]
+		if !fi.transversalURIs[fe.FromURI] && !fi.transversalURIs[fe.ToURI] && accountedStructural[eid] {
+			continue
+		}
+		missing = append(missing, eid)
 	}
 	slices.Sort(missing)
 	return missing

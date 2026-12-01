@@ -155,7 +155,7 @@ var documentTemplate = template.Must(template.New("architecture").Funcs(template
     {{- if .Subtitle}}<span class="box-subtitle">{{.Subtitle}}</span>{{end}}
     {{- range .Badges}}<span class="box-badge">{{.}}</span>{{end}}
   </div>
-  <div class="arch-box-body{{if .StackVertical}} stack-vertical{{end}}">
+  <div class="arch-box-body{{if .StackVertical}} stack-vertical{{else if gt .WrapLaneCols 0}} wrap-lanes{{end}}"{{if gt .WrapLaneCols 0}} data-lane-cols="{{.WrapLaneCols}}"{{end}}>
     {{- range .DirectLanes}}{{template "lane" .}}{{end}}
     {{- if .SplitTwoColumn}}
       {{- range .PrimaryChildren}}{{template "box" .}}{{end}}

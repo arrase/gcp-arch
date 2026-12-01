@@ -441,3 +441,31 @@ func TestConservationReportIssuesAndIsLayeredFlow(t *testing.T) {
 		t.Fatalf("expected fallback CONSERVATION_FAILED issue, got %+v", fallback)
 	}
 }
+
+func TestVerifyConservationStructuralContainerIAMBinding(t *testing.T) {
+	f := newViolationBaseFacts()
+	uSub := "//compute.googleapis.com/projects/p1/regions/europe-west1/subnetworks/snet-shared"
+	eIAM := extract.EdgeID(extract.EdgeIAMResourceBinding, f.Resources[0].URI, uSub, "roles/compute.networkUser")
+	f.Resources = append(f.Resources, extract.FactResource{
+		URI: uSub, AssetType: "compute.googleapis.com/Subnetwork", ProjectID: "p1", DisplayName: "snet-shared",
+	})
+	f.Edges = append(f.Edges, extract.FactEdge{
+		ID: eIAM, Kind: extract.EdgeIAMResourceBinding, FromURI: f.Resources[0].URI, ToURI: uSub, Detail: "roles/compute.networkUser",
+	})
+	m := newViolationBaseManifest(f)
+	m.Containers = append(m.Containers, Container{
+		ID:            "sub_shared",
+		Title:         "snet-shared",
+		Kind:          ContainerSubnet,
+		BackedBy:      []BackedResource{{URI: uSub, AssetType: "compute.googleapis.com/Subnetwork", ProjectID: "p1"}},
+		FoldedEdgeIDs: []string{eIAM},
+	})
+	m.StructuralEdges = append(m.StructuralEdges, StructuralEdge{
+		EdgeID: eIAM, Kind: string(extract.EdgeIAMResourceBinding), FromURI: f.Resources[0].URI, ToURI: uSub, Reason: "container_attachment", TargetID: "sub_shared",
+	})
+
+	rep := VerifyConservation(m, f)
+	if rep.Status != "PASS" {
+		t.Fatalf("expected PASS for IAM_RESOURCE_BINDING folded onto structural Subnetwork container, got %+v", rep)
+	}
+}

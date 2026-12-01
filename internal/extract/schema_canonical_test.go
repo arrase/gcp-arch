@@ -400,6 +400,27 @@ func TestCanonicalizeAIP122(t *testing.T) {
 		{name: "relative dataplex", raw: "projects/111222333/locations/europe-west1/lakes/l1", want: "//dataplex.googleapis.com/projects/acme-cicd/locations/europe-west1/lakes/l1"},
 		{name: "relative bqconn", raw: "projects/111222333/locations/europe-west1/connections/c1", want: "//bigqueryconnection.googleapis.com/projects/acme-cicd/locations/europe-west1/connections/c1"},
 		{name: "relative cloud run", raw: "projects/111222333/locations/europe-west1/services/webhook", want: "//run.googleapis.com/projects/acme-cicd/locations/europe-west1/services/webhook"},
+		{name: "relative cloud run workerpool", raw: "projects/111222333/locations/europe-west1/workerPools/slack-agent", want: "//run.googleapis.com/projects/acme-cicd/locations/europe-west1/workerPools/slack-agent"},
+		// AIP-136 custom method suffixes & non-regressions
+		{name: "aip136 relative project testIamPermissions", raw: "projects/roiback-shared-vpn:testIamPermissions", want: "//cloudresourcemanager.googleapis.com/projects/roiback-shared-vpn"},
+		{name: "aip136 numeric project testIamPermissions", raw: "projects/111222333:testIamPermissions", want: "//cloudresourcemanager.googleapis.com/projects/acme-cicd"},
+		{name: "aip136 organization getIamPolicy", raw: "organizations/999:getIamPolicy", want: "//cloudresourcemanager.googleapis.com/organizations/999"},
+		{name: "aip136 folder setIamPolicy", raw: "folders/444:setIamPolicy", want: "//cloudresourcemanager.googleapis.com/folders/444"},
+		{name: "aip136 http crm testIamPermissions", raw: "https://cloudresourcemanager.googleapis.com/v1/projects/roiback-shared-vpn:testIamPermissions", want: "//cloudresourcemanager.googleapis.com/projects/roiback-shared-vpn"},
+		{name: "aip136 double slash crm testIamPermissions", raw: "//cloudresourcemanager.googleapis.com/projects/roiback-shared-vpn:testIamPermissions", want: "//cloudresourcemanager.googleapis.com/projects/roiback-shared-vpn"},
+		{name: "aip136 vertex generateContent", raw: "https://europe-west1-aiplatform.googleapis.com/v1/projects/111222333/locations/europe-west1/publishers/google/models/gemini-2.5-flash:streamGenerateContent", want: "//aiplatform.googleapis.com/projects/acme-cicd/locations/europe-west1/publishers/google/models/gemini-2.5-flash"},
+		{name: "aip136 vertex rawPredict", raw: "https://us-central1-aiplatform.googleapis.com/v1/projects/111222333/locations/us-central1/endpoints/42:rawPredict", want: "//aiplatform.googleapis.com/projects/acme-cicd/locations/us-central1/endpoints/42"},
+		{name: "preserve bare cloud sql ref", raw: "acme-cicd:europe-west1:sonarqube", want: "acme-cicd:europe-west1:sonarqube"},
+		{name: "preserve bq colon dataset uri", raw: "bq://acme-cicd:analytics.events", want: "bq://acme-cicd:analytics.events"},
+		{name: "preserve non-googleapis host port and colon path", raw: "https://api.internal:8443/v1/items:search?q=1", want: "https://api.internal:8443/v1/items:search"},
+		{name: "preserve docker sha256 digest", raw: "//artifactregistry.googleapis.com/projects/111222333/locations/europe-west1/repositories/apps/dockerImages/img@sha256:abcdef012345", want: "//artifactregistry.googleapis.com/projects/acme-cicd/locations/europe-west1/repositories/apps/dockerImages/img@sha256:abcdef012345"},
+		// Workflow Executions & Cloud Run Job trigger URLs
+		{name: "workflowexecutions create url", raw: "https://workflowexecutions.googleapis.com/v1/projects/111222333/locations/europe-west1/workflows/wf-ingest/executions", want: "//workflows.googleapis.com/projects/acme-cicd/locations/europe-west1/workflows/wf-ingest"},
+		{name: "workflowexecutions specific execution cancel", raw: "https://workflowexecutions.googleapis.com/v1beta/projects/111222333/locations/europe-west1/workflows/wf-ingest/executions/exec-99:cancel", want: "//workflows.googleapis.com/projects/acme-cicd/locations/europe-west1/workflows/wf-ingest"},
+		{name: "cloud run v1 regional job run url", raw: "https://europe-west1-run.googleapis.com/apis/run.googleapis.com/v1/namespaces/111222333/jobs/crj-elastic:run", want: "//run.googleapis.com/projects/acme-cicd/locations/europe-west1/jobs/crj-elastic"},
+		{name: "cloud run v1 regionless job run url", raw: "https://run.googleapis.com/apis/run.googleapis.com/v1/namespaces/111222333/jobs/crj-elastic:run", want: "//run.googleapis.com/apis/run.googleapis.com/v1/namespaces/acme-cicd/jobs/crj-elastic"},
+		{name: "cloud run v2 regional job run url", raw: "https://europe-west1-run.googleapis.com/v2/projects/111222333/locations/europe-west1/jobs/crj-elastic:run", want: "//run.googleapis.com/projects/acme-cicd/locations/europe-west1/jobs/crj-elastic"},
+		{name: "dataform workflowInvocations collection url", raw: "https://dataform.googleapis.com/v1beta1/projects/111222333/locations/europe-west1/repositories/dwh-repo/workflowInvocations", want: "//dataform.googleapis.com/projects/acme-cicd/locations/europe-west1/repositories/dwh-repo"},
 	}
 
 	for _, tc := range tests {

@@ -3,6 +3,7 @@ package render
 import (
 	"cmp"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -58,6 +59,7 @@ type PreparedContainerNode struct {
 	BackedAnchor      bool
 	Badges            []string
 	StackVertical     bool
+	WrapLaneCols      int
 	SplitTwoColumn    bool
 	SplitTopBottom    bool
 	SplitSideStack    bool
@@ -194,15 +196,16 @@ func (dp *docPreparer) prepareView(index int, v manifest.View) PreparedView {
 
 	placedSet, activeContainers, directCardsByCont, uncontainedCards := dp.collectViewPlacements(v, viewParent)
 	activateEdgeContainers(v.Edges, dp.contByID, viewParent, activeContainers)
+	routingEdges, footnotes := buildPreparedEdges(v.Edges, placedSet, activeContainers, dp.compByID)
+	connectedIDs := collectConnectedIDs(routingEdges)
 
 	maxCardsPerLane := 4
 	if len(v.Placements) > 28 {
 		maxCardsPerLane = 6
 	}
 
-	rootContainers := buildContainerTree(v.ContainerIDs, activeContainers, viewParent, dp.contByID, directCardsByCont, maxCardsPerLane)
+	rootContainers := buildContainerTree(v.ContainerIDs, activeContainers, viewParent, dp.contByID, directCardsByCont, connectedIDs, maxCardsPerLane)
 	leftLanes, rightLanes := splitUncontainedLanes(uncontainedCards, maxCardsPerLane)
-	routingEdges, footnotes := buildPreparedEdges(v.Edges, placedSet, activeContainers, dp.compByID)
 	banners := buildStageBanners(v.Archetype, v.Placements, dp.compByID)
 
 	includePanel := v.IncludeTransversalPanel || (isOverview && (len(dp.m.TransversalItems) > 0 || len(dp.m.SuppressedPlumbingCounts) > 0))
@@ -340,6 +343,7 @@ func buildContainerTree(
 	viewParent map[string]string,
 	contByID map[string]manifest.Container,
 	directCards map[string][]PreparedCard,
+	connectedIDs map[string]bool,
 	maxCardsPerLane int,
 ) []PreparedContainerNode {
 	rootsRaw, childRaw := collectContainerHierarchy(containerIDs, active, viewParent, contByID)
@@ -351,7 +355,7 @@ func buildContainerTree(
 
 	roots := make([]PreparedContainerNode, 0, len(rootsRaw))
 	for _, r := range rootsRaw {
-		roots = append(roots, buildPreparedContainerNode(r, childRaw, viewParent, directCards, maxCardsPerLane, vpcCache))
+		roots = append(roots, buildPreparedContainerNode(r, childRaw, viewParent, directCards, connectedIDs, maxCardsPerLane, vpcCache))
 	}
 	return roots
 }
@@ -400,19 +404,27 @@ func buildPreparedContainerNode(
 	childRaw map[string][]manifest.Container,
 	viewParent map[string]string,
 	directCards map[string][]PreparedCard,
+	connectedIDs map[string]bool,
 	maxCardsPerLane int,
 	vpcCache map[string]bool,
 ) PreparedContainerNode {
 	rawKids := childRaw[ct.ID]
 	kids := make([]PreparedContainerNode, 0, len(rawKids))
 	for _, ch := range rawKids {
-		kids = append(kids, buildPreparedContainerNode(ch, childRaw, viewParent, directCards, maxCardsPerLane, vpcCache))
+		kids = append(kids, buildPreparedContainerNode(ch, childRaw, viewParent, directCards, connectedIDs, maxCardsPerLane, vpcCache))
 	}
 
 	expLower := strings.ToLower(strings.TrimSpace(ct.Exposure))
 	pill := strings.ReplaceAll(string(ct.Kind), "_", " ")
 	if ct.Kind == manifest.ContainerExposureZone && expLower != "" {
 		pill = strings.ToUpper(strings.ReplaceAll(expLower, "_", " "))
+	}
+
+	var lanes []PreparedLane
+	if len(kids) == 0 {
+		lanes = groupLeafContainerLanes(directCards[ct.ID], maxCardsPerLane, connectedIDs)
+	} else {
+		lanes = groupCardsIntoLanes(directCards[ct.ID], maxCardsPerLane)
 	}
 
 	node := PreparedContainerNode{
@@ -425,7 +437,7 @@ func buildPreparedContainerNode(
 		Depth:         structuralDepth(ct.ID, viewParent),
 		BackedAnchor:  len(ct.BackedBy) > 0,
 		Badges:        slices.Clone(ct.Badges),
-		DirectLanes:   groupCardsIntoLanes(directCards[ct.ID], maxCardsPerLane),
+		DirectLanes:   lanes,
 		Children:      kids,
 	}
 	configureContainerLayoutMode(&node, ct, kids, childRaw, vpcCache)
@@ -439,6 +451,12 @@ func configureContainerLayoutMode(
 	childRaw map[string][]manifest.Container,
 	vpcCache map[string]bool,
 ) {
+	if len(kids) == 0 {
+		node.WrapLaneCols = wrapLaneColumnCount(len(node.DirectLanes))
+		if len(node.DirectLanes) > 2 {
+			return
+		}
+	}
 	switch ct.Kind {
 	case manifest.ContainerVPC:
 		configureVPCContainerLayout(node, kids)
@@ -626,20 +644,39 @@ func splitFolderProjectChildren(children []PreparedContainerNode, childRaw map[s
 	return vpcBearing, nonVPC
 }
 
-func groupCardsIntoLanes(cards []PreparedCard, maxCardsPerLane int) []PreparedLane {
-	if len(cards) == 0 {
-		return nil
+func collectConnectedIDs(edges []RoutingEdge) map[string]bool {
+	connected := make(map[string]bool, len(edges)*2)
+	for _, e := range edges {
+		connected[e.From] = true
+		connected[e.To] = true
 	}
-	sorted := slices.Clone(cards)
-	slices.SortStableFunc(sorted, func(a, b PreparedCard) int {
-		return cmp.Or(
-			cmp.Compare(a.TopoRank, b.TopoRank),
-			cmp.Compare(a.SubRank, b.SubRank),
-			cmp.Compare(a.Title, b.Title),
-			cmp.Compare(a.ComponentID, b.ComponentID),
-		)
-	})
+	return connected
+}
 
+func wrapLaneColumnCount(laneCount int) int {
+	if laneCount <= 6 {
+		return 0
+	}
+	return max(3, int(math.Ceil(math.Sqrt(float64(laneCount)*1.5))))
+}
+
+func disconnectedOrder(id string, connectedIDs map[string]bool) int {
+	if connectedIDs[id] {
+		return 0
+	}
+	return 1
+}
+
+func laneHasConnectedCard(lane PreparedLane, connectedIDs map[string]bool) bool {
+	for i := range lane.Cards {
+		if connectedIDs[lane.Cards[i].ComponentID] {
+			return true
+		}
+	}
+	return false
+}
+
+func chunkSortedCardsByRank(sorted []PreparedCard, maxCardsPerLane int) []PreparedLane {
 	var lanes []PreparedLane
 	for i := 0; i < len(sorted); {
 		rank := sorted[i].TopoRank
@@ -657,6 +694,49 @@ func groupCardsIntoLanes(cards []PreparedCard, maxCardsPerLane int) []PreparedLa
 		i = j
 	}
 	return lanes
+}
+
+func groupLeafContainerLanes(cards []PreparedCard, maxCardsPerLane int, connectedIDs map[string]bool) []PreparedLane {
+	if len(cards) == 0 {
+		return nil
+	}
+	sorted := slices.Clone(cards)
+	slices.SortStableFunc(sorted, func(a, b PreparedCard) int {
+		return cmp.Or(
+			cmp.Compare(a.TopoRank, b.TopoRank),
+			cmp.Compare(disconnectedOrder(a.ComponentID, connectedIDs), disconnectedOrder(b.ComponentID, connectedIDs)),
+			cmp.Compare(a.SubRank, b.SubRank),
+			cmp.Compare(a.Title, b.Title),
+			cmp.Compare(a.ComponentID, b.ComponentID),
+		)
+	})
+	rawLanes := chunkSortedCardsByRank(sorted, maxCardsPerLane)
+	connectedLanes := make([]PreparedLane, 0, len(rawLanes))
+	disconnectedLanes := make([]PreparedLane, 0, len(rawLanes))
+	for _, lane := range rawLanes {
+		if laneHasConnectedCard(lane, connectedIDs) {
+			connectedLanes = append(connectedLanes, lane)
+		} else {
+			disconnectedLanes = append(disconnectedLanes, lane)
+		}
+	}
+	return append(connectedLanes, disconnectedLanes...)
+}
+
+func groupCardsIntoLanes(cards []PreparedCard, maxCardsPerLane int) []PreparedLane {
+	if len(cards) == 0 {
+		return nil
+	}
+	sorted := slices.Clone(cards)
+	slices.SortStableFunc(sorted, func(a, b PreparedCard) int {
+		return cmp.Or(
+			cmp.Compare(a.TopoRank, b.TopoRank),
+			cmp.Compare(a.SubRank, b.SubRank),
+			cmp.Compare(a.Title, b.Title),
+			cmp.Compare(a.ComponentID, b.ComponentID),
+		)
+	})
+	return chunkSortedCardsByRank(sorted, maxCardsPerLane)
 }
 
 func (dp *docPreparer) resolveCard(viewID string, p manifest.Placement, placementIdx int) PreparedCard {

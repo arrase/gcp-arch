@@ -1,6 +1,6 @@
 schema_version: v1
 metadata:
-  generated_at: "2026-11-27T19:16:02Z"
+  generated_at: "2026-12-01T01:08:36Z"
   scopes:
     - folders/510100
 components:
@@ -38,7 +38,7 @@ components:
         label: EXTERNAL
   - id: n_nova_ai_prod_gemini_4_carbon
     title: gemini-4-carbon
-    subtitle: Vertex AI Gemini generative model
+    subtitle: Vertex AI Gemini generative foundation model
     icon_key: foundation_model
     component_kind: DATASTORE
     project_id: nova-ai-prod
@@ -56,7 +56,7 @@ components:
         label: nova-ai-prod
   - id: n_nova_ai_prod_novaretail_looker_bi
     title: novaretail-looker-bi
-    subtitle: Looker business intelligence analytics
+    subtitle: Managed Looker enterprise BI instance
     icon_key: looker
     component_kind: WORKLOAD
     project_id: nova-ai-prod
@@ -74,7 +74,7 @@ components:
         label: nova-ai-prod
   - id: n_nova_ai_prod_recs_ranker_v4
     title: recs-ranker-v4
-    subtitle: Private Vertex AI recommendation endpoint
+    subtitle: Private Vertex AI ranking model endpoint
     icon_key: vertexai
     component_kind: WORKLOAD
     project_id: nova-ai-prod
@@ -119,7 +119,7 @@ components:
         value: EU
   - id: n_nova_data_prod_nova_data_raw_events
     title: nova-data-raw-events
-    subtitle: Cloud Storage raw order events archive
+    subtitle: Private GCS raw order event lake bucket
     icon_key: cloud_storage
     component_kind: DATASTORE
     project_id: nova-data-prod
@@ -164,7 +164,7 @@ components:
         label: 'SA: dataflow-etl-sa'
   - id: n_nova_data_prod_retail_dw
     title: retail_dw
-    subtitle: Core BigQuery enterprise data warehouse
+    subtitle: Core enterprise BigQuery data warehouse
     icon_key: bigquery
     component_kind: DATASTORE
     project_id: nova-data-prod
@@ -189,7 +189,7 @@ components:
         value: EU
   - id: n_nova_retail_prod_checkout_service
     title: checkout-service
-    subtitle: Private Cloud Run order checkout service
+    subtitle: Private Cloud Run order checkout API
     icon_key: cloud_run
     component_kind: WORKLOAD
     project_id: nova-retail-prod
@@ -220,7 +220,7 @@ components:
         value: INTERNAL_LOAD_BALANCER
   - id: n_nova_retail_prod_nova_orders_dlq_archive
     title: nova-orders-dlq-archive
-    subtitle: Cloud Storage dead-letter payload bucket
+    subtitle: GCS archive bucket for unrecoverable DLQ
     icon_key: cloud_storage
     component_kind: DATASTORE
     project_id: nova-retail-prod
@@ -270,7 +270,7 @@ components:
         value: 10.60.0.10
   - id: n_nova_retail_prod_orders_dlq_replay_fn
     title: orders-dlq-replay-fn
-    subtitle: Cloud Function for DLQ archive and replay
+    subtitle: Cloud Function for DLQ retry and archival
     icon_key: cloud_functions
     component_kind: WORKLOAD
     project_id: nova-retail-prod
@@ -293,7 +293,7 @@ components:
         value: go122
   - id: n_nova_retail_prod_retail_orders_dlq
     title: retail-orders-dlq
-    subtitle: Pub/Sub dead-letter topic for failed orders
+    subtitle: Dead-letter Pub/Sub topic for failed orders
     icon_key: pubsub
     component_kind: MESSAGING
     project_id: nova-retail-prod
@@ -405,7 +405,7 @@ components:
         value: EXTERNAL_MANAGED
   - id: n_nova_retail_prod_storefront_api
     title: storefront-api
-    subtitle: Private Cloud Run catalog and storefront API
+    subtitle: Private Cloud Run catalog & storefront API
     icon_key: cloud_run
     component_kind: WORKLOAD
     project_id: nova-retail-prod
@@ -851,7 +851,7 @@ views:
   - id: view_0_system_index
     title: System Architecture Overview
     subtitle: 18 components · 20 flows · 14 governance items
-    focus_summary: Cloud-native retail commerce platform combining serverless Cloud Run APIs, AlloyDB/Redis state, Pub/Sub and Dataflow event streaming, BigQuery analytics, and Vertex AI personalization.
+    focus_summary: Multi-project retail commerce platform combining Cloud Run storefront and checkout microservices, AlloyDB, Memorystore, and Vertex AI personalization with Pub/Sub, Dataflow, and BigQuery real-time analytics.
     include_transversal_panel: true
     archetype: layered_flow
     accent_mode: RUNTIME
@@ -950,7 +950,7 @@ views:
           - 7df21962db0a557b
       - from: n_nova_data_prod_merchandising_mart
         to: n_nova_ai_prod_recs_ranker_v4
-        verb: Feeds features
+        verb: Syncs features
         flow_kind: RUNTIME
         semantic_tag: data
         provenance: VERIFIED
@@ -974,7 +974,7 @@ views:
           - 21bf2e1015be1d0a
       - from: n_nova_data_prod_retail_dw
         to: n_nova_data_prod_merchandising_mart
-        verb: SQL transform
+        verb: Transforms SQL
         flow_kind: RUNTIME
         semantic_tag: data
         provenance: VERIFIED
@@ -984,7 +984,7 @@ views:
         to: n_external_payment_psp_gateway
         verb: mTLS charge
         flow_kind: RUNTIME
-        semantic_tag: hybrid
+        semantic_tag: traffic
         provenance: VERIFIED
         evidence_edge_ids:
           - 4f8b4c9576e4b44d
@@ -1006,7 +1006,7 @@ views:
           - fc054ae831a32bd4
       - from: n_nova_retail_prod_orders_dlq_replay_fn
         to: n_nova_retail_prod_nova_orders_dlq_archive
-        verb: Archives DLQ
+        verb: Archives GCS
         flow_kind: RUNTIME
         semantic_tag: data
         provenance: VERIFIED
@@ -1031,7 +1031,7 @@ views:
           - bfea35ddb2a4f2d7
       - from: n_nova_retail_prod_retail_orders_v1
         to: n_nova_data_prod_orders_stream_enrich_v2
-        verb: Pulls events
+        verb: Pulls stream
         flow_kind: RUNTIME
         semantic_tag: async
         provenance: VERIFIED
@@ -1072,7 +1072,7 @@ views:
           - 62347d9149b081aa
       - from: n_nova_retail_prod_storefront_api
         to: n_nova_ai_prod_recs_ranker_v4
-        verb: Ranks recs
+        verb: Predicts recs
         flow_kind: RUNTIME
         semantic_tag: traffic
         provenance: VERIFIED
@@ -1095,22 +1095,29 @@ views:
         evidence_edge_ids:
           - 5b38f0072dc1aef7
   - id: view_1
-    title: Edge Ingress & Storefront Compute
-    subtitle: External shoppers, HTTPS load balancer, and Cloud Run APIs
-    focus_summary: Global HTTPS load balancing routes web and mobile shopper traffic to private Cloud Run checkout and storefront microservices.
+    title: Storefront, AI Serving & Checkout
+    subtitle: Shopper ingress, Cloud Run APIs, transactional DB & AI
+    focus_summary: End-to-end shopper traffic routed via global HTTPS load balancing to Cloud Run storefront and checkout services backed by Redis, AlloyDB, Vertex AI, external PSP, and order event publishing.
     include_transversal_panel: true
     archetype: layered_flow
     accent_mode: RUNTIME
     container_ids:
       - ext_sources
+      - ext_targets
       - folder_510100
       - org_910000101
+      - proj_nova_ai_prod
+      - proj_nova_retail_prod
       - proj_nova_shared_net
       - reg_vpc_nova_shared_net_nova_shared_europe_west1
       - sub_nova_shared_net_europe_west1_retail_run_egress
       - vpc_nova_shared_net_nova_shared
+      - zone_exposure_zone_private_proj_nova_ai_prod
+      - zone_exposure_zone_private_proj_nova_retail_prod
+      - zone_exposure_zone_private_reg_vpc_nova_shared_net_nova_shared_europe_west1
       - zone_exposure_zone_private_sub_nova_shared_net_europe_west1_retail_run_egress
       - zone_exposure_zone_public_vpc_nova_shared_net_nova_shared_external_managed
+      - zone_psa_zone_private_reg_vpc_nova_shared_net_nova_shared_europe_west1_p9876543210fedcba_tp
     placements:
       - component_id: n_external_web_mobile_shoppers
         container_id: ext_sources
@@ -1121,17 +1128,38 @@ views:
       - component_id: n_nova_retail_prod_checkout_service
         container_id: zone_exposure_zone_private_sub_nova_shared_net_europe_west1_retail_run_egress
         column: 2
-        off_page_refs:
-          - target_view_id: view_2
-            label: orders-alloydb (+2 in view_2)
-            direction: OUT
       - component_id: n_nova_retail_prod_storefront_api
         container_id: zone_exposure_zone_private_sub_nova_shared_net_europe_west1_retail_run_egress
         column: 2
+      - component_id: n_nova_retail_prod_retail_orders_v1
+        container_id: zone_exposure_zone_private_proj_nova_retail_prod
+        column: 3
         off_page_refs:
           - target_view_id: view_2
-            label: gemini-4-carbon (+3 in view_2)
+            label: orders-dlq-replay-fn (view_2)
+            direction: IN
+          - target_view_id: view_2
+            label: orders-stream-enrich-v2 (+1 in view_2)
             direction: OUT
+      - component_id: n_nova_ai_prod_gemini_4_carbon
+        container_id: zone_exposure_zone_private_proj_nova_ai_prod
+        column: 5
+      - component_id: n_nova_retail_prod_orders_alloydb
+        container_id: zone_psa_zone_private_reg_vpc_nova_shared_net_nova_shared_europe_west1_p9876543210fedcba_tp
+        column: 5
+      - component_id: n_nova_retail_prod_retail_session_redis
+        container_id: zone_psa_zone_private_reg_vpc_nova_shared_net_nova_shared_europe_west1_p9876543210fedcba_tp
+        column: 5
+      - component_id: n_external_payment_psp_gateway
+        container_id: ext_targets
+        column: 6
+      - component_id: n_nova_ai_prod_recs_ranker_v4
+        container_id: zone_exposure_zone_private_reg_vpc_nova_shared_net_nova_shared_europe_west1
+        column: 7
+        off_page_refs:
+          - target_view_id: view_2
+            label: merchandising_mart (view_2)
+            direction: IN
     edges:
       - from: n_external_web_mobile_shoppers
         to: n_nova_retail_prod_shop_edge_https_lb
@@ -1141,6 +1169,30 @@ views:
         provenance: VERIFIED
         evidence_edge_ids:
           - da176aa0f235fad6
+      - from: n_nova_retail_prod_checkout_service
+        to: n_external_payment_psp_gateway
+        verb: mTLS charge
+        flow_kind: RUNTIME
+        semantic_tag: traffic
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - 4f8b4c9576e4b44d
+      - from: n_nova_retail_prod_checkout_service
+        to: n_nova_retail_prod_orders_alloydb
+        verb: Writes SQL
+        flow_kind: RUNTIME
+        semantic_tag: data
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - 62df008561128068
+      - from: n_nova_retail_prod_checkout_service
+        to: n_nova_retail_prod_retail_orders_v1
+        verb: Publishes
+        flow_kind: RUNTIME
+        semantic_tag: async
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - fc054ae831a32bd4
       - from: n_nova_retail_prod_shop_edge_https_lb
         to: n_nova_retail_prod_checkout_service
         verb: HTTPS /orders
@@ -1157,15 +1209,46 @@ views:
         provenance: VERIFIED
         evidence_edge_ids:
           - 28a9febcfebb48ae
+      - from: n_nova_retail_prod_storefront_api
+        to: n_nova_ai_prod_gemini_4_carbon
+        verb: Generates AI
+        flow_kind: RUNTIME
+        semantic_tag: traffic
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - 62347d9149b081aa
+      - from: n_nova_retail_prod_storefront_api
+        to: n_nova_ai_prod_recs_ranker_v4
+        verb: Predicts recs
+        flow_kind: RUNTIME
+        semantic_tag: traffic
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - d31168056ed028d2
+      - from: n_nova_retail_prod_storefront_api
+        to: n_nova_retail_prod_orders_alloydb
+        verb: Reads SQL
+        flow_kind: RUNTIME
+        semantic_tag: data
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - 9342e208487a3730
+      - from: n_nova_retail_prod_storefront_api
+        to: n_nova_retail_prod_retail_session_redis
+        verb: Reads session
+        flow_kind: RUNTIME
+        semantic_tag: data
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - 5b38f0072dc1aef7
   - id: view_2
-    title: Async Messaging, Data Platform & AI
-    subtitle: Order streaming, AlloyDB/Redis, BigQuery, Vertex AI & PSP
-    focus_summary: Downstream transactional datastores, Pub/Sub order pipelines with DLQ replay, BigQuery marts, Looker BI, Vertex AI endpoints, and PSP gateway.
+    title: Order Streaming, DLQ & BI Analytics
+    subtitle: Event ingestion, DLQ replay, Dataflow ETL, BigQuery & ML
+    focus_summary: Asynchronous order event pipeline from checkout publishing through Pub/Sub with automated DLQ replay and archival, streaming via Dataflow into Cloud Storage and BigQuery to power Looker BI and Vertex AI features.
     include_transversal_panel: true
     archetype: layered_flow
     accent_mode: RUNTIME
     container_ids:
-      - ext_targets
       - folder_510100
       - org_910000101
       - proj_nova_ai_prod
@@ -1182,28 +1265,26 @@ views:
       - zone_exposure_zone_private_reg_vpc_nova_shared_net_nova_shared_europe_west1
       - zone_exposure_zone_private_sub_nova_shared_net_europe_west1_dataflow_stream_subnet
       - zone_exposure_zone_private_sub_nova_shared_net_europe_west1_retail_run_egress
-      - zone_psa_zone_private_reg_vpc_nova_shared_net_nova_shared_europe_west1_p9876543210fedcba_tp
     placements:
+      - component_id: n_nova_retail_prod_checkout_service
+        container_id: zone_exposure_zone_private_sub_nova_shared_net_europe_west1_retail_run_egress
+        column: 2
+        off_page_refs:
+          - target_view_id: view_1
+            label: shop-edge-https-lb (view_1)
+            direction: IN
+          - target_view_id: view_1
+            label: orders-alloydb (+1 in view_1)
+            direction: OUT
       - component_id: n_nova_retail_prod_retail_orders_v1
         container_id: zone_exposure_zone_private_proj_nova_retail_prod
         column: 3
-        off_page_refs:
-          - target_view_id: view_1
-            label: checkout-service (view_1)
-            direction: IN
       - component_id: n_nova_retail_prod_retail_orders_dlq
         container_id: zone_exposure_zone_private_proj_nova_retail_prod
         column: 4
       - component_id: n_nova_data_prod_orders_stream_enrich_v2
         container_id: zone_exposure_zone_private_sub_nova_shared_net_europe_west1_dataflow_stream_subnet
         column: 4
-      - component_id: n_nova_ai_prod_gemini_4_carbon
-        container_id: zone_exposure_zone_private_proj_nova_ai_prod
-        column: 5
-        off_page_refs:
-          - target_view_id: view_1
-            label: storefront-api (view_1)
-            direction: IN
       - component_id: n_nova_data_prod_nova_data_raw_events
         container_id: zone_exposure_zone_private_proj_nova_data_prod
         column: 5
@@ -1213,27 +1294,6 @@ views:
       - component_id: n_nova_retail_prod_orders_dlq_replay_fn
         container_id: zone_exposure_zone_private_sub_nova_shared_net_europe_west1_retail_run_egress
         column: 5
-      - component_id: n_nova_retail_prod_orders_alloydb
-        container_id: zone_psa_zone_private_reg_vpc_nova_shared_net_nova_shared_europe_west1_p9876543210fedcba_tp
-        column: 5
-        off_page_refs:
-          - target_view_id: view_1
-            label: checkout-service (+1 in view_1)
-            direction: IN
-      - component_id: n_nova_retail_prod_retail_session_redis
-        container_id: zone_psa_zone_private_reg_vpc_nova_shared_net_nova_shared_europe_west1_p9876543210fedcba_tp
-        column: 5
-        off_page_refs:
-          - target_view_id: view_1
-            label: storefront-api (view_1)
-            direction: IN
-      - component_id: n_external_payment_psp_gateway
-        container_id: ext_targets
-        column: 6
-        off_page_refs:
-          - target_view_id: view_1
-            label: checkout-service (view_1)
-            direction: IN
       - component_id: n_nova_data_prod_merchandising_mart
         container_id: zone_exposure_zone_private_proj_nova_data_prod
         column: 6
@@ -1261,7 +1321,7 @@ views:
           - 7df21962db0a557b
       - from: n_nova_data_prod_merchandising_mart
         to: n_nova_ai_prod_recs_ranker_v4
-        verb: Feeds features
+        verb: Syncs features
         flow_kind: RUNTIME
         semantic_tag: data
         provenance: VERIFIED
@@ -1285,15 +1345,23 @@ views:
           - 21bf2e1015be1d0a
       - from: n_nova_data_prod_retail_dw
         to: n_nova_data_prod_merchandising_mart
-        verb: SQL transform
+        verb: Transforms SQL
         flow_kind: RUNTIME
         semantic_tag: data
         provenance: VERIFIED
         evidence_edge_ids:
           - ddfa28ec2eaf622a
+      - from: n_nova_retail_prod_checkout_service
+        to: n_nova_retail_prod_retail_orders_v1
+        verb: Publishes
+        flow_kind: RUNTIME
+        semantic_tag: async
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - fc054ae831a32bd4
       - from: n_nova_retail_prod_orders_dlq_replay_fn
         to: n_nova_retail_prod_nova_orders_dlq_archive
-        verb: Archives DLQ
+        verb: Archives GCS
         flow_kind: RUNTIME
         semantic_tag: data
         provenance: VERIFIED
@@ -1318,7 +1386,7 @@ views:
           - bfea35ddb2a4f2d7
       - from: n_nova_retail_prod_retail_orders_v1
         to: n_nova_data_prod_orders_stream_enrich_v2
-        verb: Pulls events
+        verb: Pulls stream
         flow_kind: RUNTIME
         semantic_tag: async
         provenance: VERIFIED

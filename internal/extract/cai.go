@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -43,6 +44,8 @@ var iamPolicyAssetTypes = []string{
 	"pubsub.googleapis.com/Subscription",
 	"secretmanager.googleapis.com/Secret",
 	assetTypeRunService,
+	assetTypeRunJob,
+	assetTypeRunWorkerPool,
 	"cloudfunctions.googleapis.com/CloudFunction",
 	"aiplatform.googleapis.com/Endpoint",
 	"aiplatform.googleapis.com/ReasoningEngine",
@@ -50,9 +53,23 @@ var iamPolicyAssetTypes = []string{
 	"bigtableadmin.googleapis.com/Instance",
 	"cloudtasks.googleapis.com/Queue",
 	"workflows.googleapis.com/Workflow",
+	"dataform.googleapis.com/Repository",
 	"cloudkms.googleapis.com/CryptoKey",
 	"artifactregistry.googleapis.com/Repository",
 }
+
+var (
+	wfRunJobPathRe       = regexp.MustCompile(`/jobs/([a-zA-Z0-9][a-zA-Z0-9_-]*)`)
+	wfRunJobFieldRe      = regexp.MustCompile(`(?im)(?:^|[\s,{])["']?job_?id["']?\s*:\s*["']?([a-zA-Z0-9][a-zA-Z0-9_-]*)["']?(?:\s|$|[,}#])`)
+	wfRunSvcPathRe       = regexp.MustCompile(`/services/([a-zA-Z0-9][a-zA-Z0-9_-]*)`)
+	wfDataformPathRe     = regexp.MustCompile(`/repositories/([a-zA-Z0-9][a-zA-Z0-9._-]*)`)
+	wfDataformFieldRe    = regexp.MustCompile(`(?im)(?:^|[\s,{])["']?repository(?:_?id)?["']?\s*:\s*["']?([a-zA-Z0-9][a-zA-Z0-9._-]*)["']?(?:\s|$|[,}#])`)
+	wfBQDatasetFieldRe   = regexp.MustCompile(`(?im)(?:^|[\s,{])["']?dataset_?id["']?\s*:\s*["']?([a-zA-Z_][a-zA-Z0-9_]*)["']?(?:\s|$|[,}#])`)
+	wfBQBacktick3PartRe  = regexp.MustCompile("`([a-z0-9][a-z0-9-]*)[.:]([a-zA-Z_][a-zA-Z0-9_]*)\\.[a-zA-Z0-9_$-]+`")
+	wfBQBacktickColonRe  = regexp.MustCompile("`([a-z0-9][a-z0-9-]*):([a-zA-Z_][a-zA-Z0-9_]*)`")
+	wfBQBacktick2PartRe  = regexp.MustCompile("`([a-zA-Z_][a-zA-Z0-9_]*)\\.([a-zA-Z_][a-zA-Z0-9_$-]*)`")
+	wfBQProjDatasetTblRe = regexp.MustCompile(`\b([a-z0-9][a-z0-9-]*[a-z0-9])\.([a-zA-Z_][a-zA-Z0-9_]*)\.[a-zA-Z0-9_]+\b`)
+)
 
 type structuralRef struct {
 	targetURI  string
@@ -138,6 +155,7 @@ type absorbedRecord struct {
 	location            string
 	router              string
 	vpnGateway          string
+	peerVpnGateway      string
 	hub                 string
 	linkedVPC           string
 	linkedVPNs          []string
@@ -239,6 +257,7 @@ type extractState struct {
 	gke             *gkeState
 	cbHeaps         map[cbHeapKey]*cbBuildMinHeap
 	cbTriggers      map[cbHeapKey]string
+	cbTriggerless   map[string]int
 	gkeResolvedNEGs map[string]bool
 
 	vpcPeers         map[string]map[string]bool
@@ -292,6 +311,7 @@ func newExtractState(scopes []string, aliases map[string]string, cbRuns int) *ex
 		gke:                newGKEState(),
 		cbHeaps:            make(map[cbHeapKey]*cbBuildMinHeap),
 		cbTriggers:         make(map[cbHeapKey]string),
+		cbTriggerless:      make(map[string]int),
 		gkeResolvedNEGs:    make(map[string]bool),
 		vpcPeers:           make(map[string]map[string]bool),
 		psaTenants:         make(map[string]string),
@@ -1106,6 +1126,7 @@ func (st *extractState) extractCloudRunRevisionMeta(rev *revisionSummary, canonU
 		rev.parentURI = buildCloudRunServiceURI(projID, loc, svcName)
 	}
 	st.extractCloudRunRevisionAnnotations(rev, getStructField(meta, "annotations"))
+	st.extractCloudRunRevisionAnnotations(rev, getStructField(data, "annotations"))
 	if rev.parentURI != "" {
 		return
 	}
@@ -1127,6 +1148,13 @@ func (st *extractState) extractCloudRunRevisionAnnotations(rev *revisionSummary,
 	if conn := getStringField(ann, "run.googleapis.com/vpc-access-connector"); conn != "" {
 		rev.vpcConnector = CanonicalizeAIP122WithService(conn, svcVPCAccess, st.projIdx)
 	}
+	netRaw, subRaw := parseRunNetworkInterfacesAnnotation(getStringField(ann, "run.googleapis.com/network-interfaces"))
+	if rev.networkURI == "" && netRaw != "" {
+		rev.networkURI = canonicalizeComputePathIfSlash(netRaw, st.projIdx)
+	}
+	if rev.subnetURI == "" && subRaw != "" {
+		rev.subnetURI = canonicalizeComputePathIfSlash(subRaw, st.projIdx)
+	}
 	for _, inst := range strings.Split(getStringField(ann, "run.googleapis.com/cloudsql-instances"), ",") {
 		appendUnique(&rev.cloudSQLInstances, cloudSQLConnNameToURI(inst, st.projIdx))
 	}
@@ -1145,13 +1173,21 @@ func (st *extractState) extractCloudRunRevisionVPC(rev *revisionSummary, vpc *st
 			continue
 		}
 		if n := getStringField(nic, "network"); n != "" {
-			rev.networkURI = CanonicalizeAIP122WithService(n, svcCompute, st.projIdx)
+			rev.networkURI = canonicalizeComputePathIfSlash(n, st.projIdx)
 		}
 		if s := getStringField(nic, "subnetwork"); s != "" {
-			rev.subnetURI = CanonicalizeAIP122WithService(s, svcCompute, st.projIdx)
+			rev.subnetURI = canonicalizeComputePathIfSlash(s, st.projIdx)
 		}
 		break
 	}
+}
+
+func canonicalizeComputePathIfSlash(raw string, projIdx map[string]string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || !strings.Contains(s, "/") {
+		return s
+	}
+	return CanonicalizeAIP122WithService(s, svcCompute, projIdx)
 }
 
 func (st *extractState) foldAppEngineVersion(canonURI string, data *structpb.Struct) {
@@ -1285,6 +1321,7 @@ func (st *extractState) ingestAbsorbedRecord(canonURI, assetType, projID, locati
 			gw = getStringField(data, "targetVpnGateway")
 		}
 		rec.vpnGateway = CanonicalizeAIP122WithService(gw, svcCompute, st.projIdx)
+		rec.peerVpnGateway = CanonicalizeAIP122WithService(getStringField(data, "peerGcpGateway"), svcCompute, st.projIdx)
 	case "networkconnectivity.googleapis.com/Spoke":
 		st.populateNCCSpokeRecord(rec, data)
 	case "datastream.googleapis.com/ConnectionProfile":
@@ -1368,6 +1405,8 @@ var retainedMetadataExtractors = map[string]metadataExtractor{
 	"compute.googleapis.com/ForwardingRule":              extractForwardingRuleMetadata,
 	"compute.googleapis.com/GlobalForwardingRule":        extractForwardingRuleMetadata,
 	"compute.googleapis.com/Router":                      extractRouterMetadata,
+	"compute.googleapis.com/VpnGateway":                  extractVPCParentMetadata,
+	"compute.googleapis.com/TargetVpnGateway":            extractTargetVpnGatewayMetadata,
 	"compute.googleapis.com/InterconnectAttachment":      extractInterconnectMetadata,
 	"compute.googleapis.com/ServiceAttachment":           extractServiceAttachmentMetadata,
 	"container.googleapis.com/Cluster":                   extractGKEClusterMetadata,
@@ -1379,13 +1418,15 @@ var retainedMetadataExtractors = map[string]metadataExtractor{
 	"file.googleapis.com/Instance":                       extractFilestoreMetadata,
 	"cloudbuild.googleapis.com/BuildTrigger":             extractBuildTriggerMetadata,
 	assetTypeRunService:                                  extractCloudRunServiceMetadata,
-	"run.googleapis.com/Job":                             extractCloudRunJobMetadata,
+	assetTypeRunJob:                                      extractCloudRunJobMetadata,
+	assetTypeRunWorkerPool:                               extractCloudRunWorkerPoolMetadata,
 	"cloudfunctions.googleapis.com/CloudFunction":        extractCloudFunctionMetadata,
 	"appengine.googleapis.com/Service":                   extractAppEngineServiceMetadata,
 	"pubsub.googleapis.com/Subscription":                 extractPubSubSubMetadata,
 	"eventarc.googleapis.com/Trigger":                    extractEventarcTriggerMetadata,
 	"cloudtasks.googleapis.com/Queue":                    extractCloudTasksQueueMetadata,
 	"cloudscheduler.googleapis.com/Job":                  extractSchedulerJobMetadata,
+	"workflows.googleapis.com/Workflow":                  extractWorkflowMetadata,
 	"storagetransfer.googleapis.com/TransferJob":         extractStorageTransferMetadata,
 	"bigquerydatatransfer.googleapis.com/TransferConfig": extractBQDTMetadata,
 	"bigqueryconnection.googleapis.com/Connection":       extractBQConnectionMetadata,
@@ -1394,6 +1435,7 @@ var retainedMetadataExtractors = map[string]metadataExtractor{
 	"dataproc.googleapis.com/Batch":                      extractDataprocBatchMetadata,
 	"metastore.googleapis.com/Service":                   extractMetastoreMetadata,
 	"composer.googleapis.com/Environment":                extractComposerMetadata,
+	"dataform.googleapis.com/Repository":                 extractDataformMetadata,
 	"discoveryengine.googleapis.com/Engine":              extractDiscoveryEngineMetadata,
 	"discoveryengine.googleapis.com/DataStore":           extractDiscoveryDataStoreMetadata,
 	"dialogflow.googleapis.com/Agent":                    extractDialogflowMetadata,
@@ -1428,6 +1470,26 @@ func extractNetworkMetadata(_ *extractState, rec *ingestedAsset, data *structpb.
 
 func extractVPCParentMetadata(_ *extractState, rec *ingestedAsset, _ *structpb.Struct) {
 	if vpc := getAttrString(rec.attrs, "vpc"); vpc != "" {
+		rec.parentURI = vpc
+	}
+}
+
+func extractTargetVpnGatewayMetadata(st *extractState, rec *ingestedAsset, data *structpb.Struct) {
+	extractVPCParentMetadata(st, rec, data)
+	for _, fr := range getStringListField(data, "forwardingRules") {
+		rec.addInRef(fr, svcCompute, "vpn.forwarding_rule", "")
+	}
+}
+
+func setNetworkParentURI(rec *ingestedAsset) {
+	if rec.parentURI != "" &&
+		!strings.HasPrefix(rec.parentURI, prefixCRMProjects) &&
+		!strings.HasPrefix(rec.parentURI, prefixProjects) {
+		return
+	}
+	if sub := getAttrString(rec.attrs, "subnet"); strings.HasPrefix(sub, "//") {
+		rec.parentURI = sub
+	} else if vpc := getAttrString(rec.attrs, "vpc"); strings.HasPrefix(vpc, "//") {
 		rec.parentURI = vpc
 	}
 }
@@ -1598,7 +1660,8 @@ func extractCloudRunServiceMetadata(st *extractState, rec *ingestedAsset, data *
 		rec.runLatestReady = getStringField(data, "latestReadyRevision")
 	}
 	rec.runTraffic = extractCloudRunTraffic(data)
-	extractCloudRunServiceRefs(rec, data, st.projIdx)
+	extractCloudRunTemplateRefs(rec, getStructField(data, "template"), getStructField(getStructField(data, "spec"), "template"), st.projIdx)
+	setNetworkParentURI(rec)
 }
 
 func extractCloudRunTraffic(data *structpb.Struct) []runTrafficEntry {
@@ -1628,19 +1691,13 @@ func extractCloudRunTraffic(data *structpb.Struct) []runTrafficEntry {
 	return out
 }
 
-func extractCloudRunServiceRefs(rec *ingestedAsset, data *structpb.Struct, projIdx map[string]string) {
+func extractCloudRunTemplateRefs(rec *ingestedAsset, v2Tpl, v1SpecTpl *structpb.Struct, projIdx map[string]string) {
 	var csql []string
-	extractContainerAndInitRefs(getStructField(data, "template"), rec.projectID, projIdx, &rec.envRefs, &rec.secretRefs, &csql, nil)
-	if specTpl := getStructField(getStructField(data, "spec"), "template"); specTpl != nil {
-		extractContainerAndInitRefs(getStructField(specTpl, "spec"), rec.projectID, projIdx, &rec.envRefs, &rec.secretRefs, &csql, nil)
-		if ann := getStructField(getStructField(specTpl, "metadata"), "annotations"); ann != nil {
-			for _, inst := range strings.Split(getStringField(ann, "run.googleapis.com/cloudsql-instances"), ",") {
-				if uri := cloudSQLConnNameToURI(inst, projIdx); uri != "" {
-					appendUnique(&csql, uri)
-				}
-			}
-			rec.addOutRef(getStringField(ann, "run.googleapis.com/vpc-access-connector"), svcVPCAccess, "vpc_connector", "")
-		}
+	extractContainerAndInitRefs(v2Tpl, rec.projectID, projIdx, &rec.envRefs, &rec.secretRefs, &csql, nil)
+	collectRunAnnotationRefs(rec, getStructField(v2Tpl, "annotations"), projIdx, &csql)
+	if v1SpecTpl != nil {
+		extractContainerAndInitRefs(getStructField(v1SpecTpl, "spec"), rec.projectID, projIdx, &rec.envRefs, &rec.secretRefs, &csql, nil)
+		collectRunAnnotationRefs(rec, getStructField(getStructField(v1SpecTpl, "metadata"), "annotations"), projIdx, &csql)
 	}
 	for _, u := range csql {
 		appendUnique(&rec.envRefs, u)
@@ -1648,13 +1705,43 @@ func extractCloudRunServiceRefs(rec *ingestedAsset, data *structpb.Struct, projI
 	rec.addOutRef(getAttrString(rec.attrs, "vpc_connector"), svcVPCAccess, "vpc_connector", "")
 }
 
+func collectRunAnnotationRefs(rec *ingestedAsset, ann *structpb.Struct, projIdx map[string]string, csql *[]string) {
+	if ann == nil {
+		return
+	}
+	for _, inst := range strings.Split(getStringField(ann, "run.googleapis.com/cloudsql-instances"), ",") {
+		if uri := cloudSQLConnNameToURI(inst, projIdx); uri != "" {
+			appendUnique(csql, uri)
+		}
+	}
+	rec.addOutRef(getStringField(ann, "run.googleapis.com/vpc-access-connector"), svcVPCAccess, "vpc_connector", "")
+}
+
 func extractCloudRunJobMetadata(st *extractState, rec *ingestedAsset, data *structpb.Struct) {
+	outer := getStructField(data, "template")
+	inner := getStructField(outer, "template")
+	execTpl := getStructField(getStructField(data, "spec"), "template")
+	taskTpl := getStructField(getStructField(execTpl, "spec"), "template")
 	var csql []string
-	extractContainerAndInitRefs(getStructField(getStructField(data, "template"), "template"), rec.projectID, st.projIdx, &rec.envRefs, &rec.secretRefs, &csql, nil)
+	extractContainerAndInitRefs(inner, rec.projectID, st.projIdx, &rec.envRefs, &rec.secretRefs, &csql, nil)
+	collectRunAnnotationRefs(rec, getStructField(outer, "annotations"), st.projIdx, &csql)
+	if execTpl != nil {
+		collectRunAnnotationRefs(rec, getStructField(getStructField(execTpl, "metadata"), "annotations"), st.projIdx, &csql)
+	}
+	if taskTpl != nil {
+		extractContainerAndInitRefs(getStructField(taskTpl, "spec"), rec.projectID, st.projIdx, &rec.envRefs, &rec.secretRefs, &csql, nil)
+		collectRunAnnotationRefs(rec, getStructField(getStructField(taskTpl, "metadata"), "annotations"), st.projIdx, &csql)
+	}
 	for _, u := range csql {
 		appendUnique(&rec.envRefs, u)
 	}
 	rec.addOutRef(getAttrString(rec.attrs, "vpc_connector"), svcVPCAccess, "vpc_connector", "")
+	setNetworkParentURI(rec)
+}
+
+func extractCloudRunWorkerPoolMetadata(st *extractState, rec *ingestedAsset, data *structpb.Struct) {
+	extractCloudRunTemplateRefs(rec, getStructField(data, "template"), getStructField(getStructField(data, "spec"), "template"), st.projIdx)
+	setNetworkParentURI(rec)
 }
 
 func extractCloudFunctionMetadata(st *extractState, rec *ingestedAsset, data *structpb.Struct) {
@@ -1762,6 +1849,128 @@ func buildCloudTasksHTTPTargetURI(uo *structpb.Struct) string {
 func extractSchedulerJobMetadata(_ *extractState, rec *ingestedAsset, data *structpb.Struct) {
 	rec.addOutRef(getStringField(getStructField(data, "pubsubTarget"), "topicName"), svcPubSub, "scheduler.pubsub", "")
 	rec.addOutRef(SanitizeURL(getStringField(getStructField(data, "httpTarget"), "uri")), "", "scheduler.http", "http")
+}
+
+func extractWorkflowMetadata(st *extractState, rec *ingestedAsset, data *structpb.Struct) {
+	sc := getStringField(data, "sourceContents")
+	if sc == "" {
+		sc = getStringField(data, "source_contents")
+	}
+	if strings.TrimSpace(sc) == "" {
+		return
+	}
+	addExtractedRefs(sc, st.projIdx, &rec.envRefs, &rec.secretRefs)
+	extractWorkflowRunRefs(rec, sc)
+	extractWorkflowDataformRefs(rec, sc)
+	extractWorkflowBQRefs(rec, sc, st.projIdx)
+}
+
+func extractWorkflowRunRefs(rec *ingestedAsset, sc string) {
+	seenJobs := make(map[string]bool)
+	for _, m := range wfRunJobPathRe.FindAllStringSubmatch(sc, -1) {
+		addWorkflowNamedTarget(rec, seenJobs, m[1], "/jobs/", svcRun, "workflow.run_job", "run_job")
+	}
+	if strings.Contains(sc, "googleapis.run.") || strings.Contains(sc, svcRun) || strings.Contains(strings.ToLower(sc), "job_id") {
+		for _, m := range wfRunJobFieldRe.FindAllStringSubmatch(sc, -1) {
+			addWorkflowNamedTarget(rec, seenJobs, m[1], "/jobs/", svcRun, "workflow.run_job", "run_job")
+		}
+	}
+	seenSvcs := make(map[string]bool)
+	for _, m := range wfRunSvcPathRe.FindAllStringSubmatch(sc, -1) {
+		addWorkflowNamedTarget(rec, seenSvcs, m[1], segServices, svcRun, "workflow.run_service", "run_service")
+	}
+}
+
+func extractWorkflowDataformRefs(rec *ingestedAsset, sc string) {
+	if !strings.Contains(strings.ToLower(sc), "dataform") && !strings.Contains(sc, segRepositories) {
+		return
+	}
+	seen := make(map[string]bool)
+	for _, m := range wfDataformPathRe.FindAllStringSubmatch(sc, -1) {
+		addWorkflowNamedTarget(rec, seen, m[1], segRepositories, svcDataform, "workflow.dataform", "dataform_repo")
+	}
+	for _, m := range wfDataformFieldRe.FindAllStringSubmatch(sc, -1) {
+		addWorkflowNamedTarget(rec, seen, m[1], segRepositories, svcDataform, "workflow.dataform", "dataform_repo")
+	}
+}
+
+func addWorkflowNamedTarget(rec *ingestedAsset, seen map[string]bool, name, uriMarker, svc, detail, kind string) {
+	if name == "" || seen[name] {
+		return
+	}
+	seen[name] = true
+	suffix := uriMarker + name
+	if slices.ContainsFunc(rec.envRefs, func(r string) bool { return strings.HasSuffix(r, suffix) }) {
+		return
+	}
+	rec.addOutRef(name, svc, detail, kind)
+}
+
+func extractWorkflowBQRefs(rec *ingestedAsset, sc string, projIdx map[string]string) {
+	seen := make(map[string]bool)
+	addDS := func(target string) {
+		if target == "" || seen[target] {
+			return
+		}
+		seen[target] = true
+		rec.addOutRef(target, svcBigQuery, "workflow.bigquery", "bq_dataset")
+	}
+	addEnv := func(target string) { appendUnique(&rec.envRefs, target) }
+
+	addBQProjDatasetMatches(wfBQBacktick3PartRe, sc, projIdx, addDS)
+	addBQProjDatasetMatches(wfBQBacktickColonRe, sc, projIdx, addDS)
+	addBQProjDatasetMatches(wfBQProjDatasetTblRe, sc, projIdx, addEnv)
+	extractWorkflowBQ2PartAndFieldRefs(sc, projIdx, addDS, addEnv)
+}
+
+func addBQProjDatasetMatches(re *regexp.Regexp, sc string, projIdx map[string]string, add func(string)) {
+	for _, m := range re.FindAllStringSubmatch(sc, -1) {
+		if isValidExtractedBQDataset(m[1], m[2]) {
+			add(mapProject(m[1], projIdx) + "." + m[2])
+		}
+	}
+}
+
+func extractWorkflowBQ2PartAndFieldRefs(sc string, projIdx map[string]string, addDS, addEnv func(string)) {
+	for _, m := range wfBQBacktick2PartRe.FindAllStringSubmatch(sc, -1) {
+		if isValidExtractedBQDataset("", m[1]) {
+			addDS(m[1])
+		}
+		if !strings.ContainsAny(m[2], "$-") && isValidExtractedBQDataset(m[1], m[2]) {
+			addEnv(mapProject(m[1], projIdx) + "." + m[2])
+		}
+	}
+	for _, m := range wfBQDatasetFieldRe.FindAllStringSubmatch(sc, -1) {
+		if isValidExtractedBQDataset("", m[1]) {
+			addDS(m[1])
+		}
+	}
+}
+
+func isValidExtractedBQDataset(proj, ds string) bool {
+	return proj != "googleapis" && ds != "" && !excludedDatasetSuffixes[strings.ToLower(ds)]
+}
+
+func extractDataformMetadata(st *extractState, rec *ingestedAsset, data *structpb.Struct) {
+	if grs := getStructField(data, "gitRemoteSettings"); grs != nil {
+		if sec := getStringField(grs, "authenticationTokenSecretVersion"); sec != "" {
+			appendUnique(&rec.secretRefs, normalizeSecretRef(sec, rec.projectID, st.projIdx))
+		}
+		if sshSec := getStringField(getStructField(grs, "sshAuthenticationConfig"), "userPrivateKeySecretVersion"); sshSec != "" {
+			appendUnique(&rec.secretRefs, normalizeSecretRef(sshSec, rec.projectID, st.projIdx))
+		}
+	}
+	defDB := getAttrString(rec.attrs, "default_database")
+	defSchema := getAttrString(rec.attrs, "default_schema")
+	if defSchema != "" {
+		dsRef := defSchema
+		if defDB != "" {
+			dsRef = defDB + "." + defSchema
+		}
+		rec.addOutRef(dsRef, svcBigQuery, "dataform.default_schema", "bq_dataset")
+	} else if defDB != "" {
+		appendUnique(&rec.envRefs, flagProjectPrefix+defDB)
+	}
 }
 
 func extractStorageTransferMetadata(_ *extractState, rec *ingestedAsset, data *structpb.Struct) {
@@ -1937,6 +2146,11 @@ func extractDisplayName(canonURI, assetType string, data *structpb.Struct) strin
 		}
 		return n
 	}
+	if assetType == assetTypeServiceAccount {
+		if em := strings.TrimSpace(getStringField(data, "email")); em != "" {
+			return em
+		}
+	}
 	return shortResourceName(canonURI)
 }
 
@@ -1975,10 +2189,34 @@ func (st *extractState) reconcilePostCAI() {
 		switch a.assetType {
 		case assetTypeRunService:
 			st.reconcileCloudRunService(a)
+			st.finalizeCloudRunNetworking(a)
+		case assetTypeRunJob, assetTypeRunWorkerPool:
+			st.finalizeCloudRunNetworking(a)
 		case "appengine.googleapis.com/Service":
 			st.reconcileAppEngineService(a)
+			st.normalizeAssetServiceAccount(a)
 		}
 	}
+}
+
+func (st *extractState) finalizeCloudRunNetworking(a *ingestedAsset) {
+	st.normalizeAssetServiceAccount(a)
+	if vpc := getAttrString(a.attrs, "vpc"); vpc != "" {
+		a.attrs["vpc"] = normalizeComputeNetworkURI(vpc, a.projectID, st.projIdx)
+	}
+	st.expandBareSubnetAttr(a)
+	setNetworkParentURI(a)
+}
+
+func (st *extractState) normalizeAssetServiceAccount(a *ingestedAsset) {
+	sa := getAttrString(a.attrs, "service_account")
+	if sa == "" {
+		return
+	}
+	if strings.Contains(sa, "/serviceAccounts/") {
+		sa = mapProjectSegments(sa, st.projIdx)
+	}
+	a.attrs["service_account"] = normalizeServiceAccountEmail(sa, a.projectID)
 }
 
 func (st *extractState) rekeyProjectsAndServices() {
@@ -2083,6 +2321,7 @@ func (st *extractState) rekeyIntermediates() {
 		ab.projectID = mapProject(ab.projectID, st.projIdx)
 		ab.router = CanonicalizeAIP122WithService(ab.router, svcCompute, st.projIdx)
 		ab.vpnGateway = CanonicalizeAIP122WithService(ab.vpnGateway, svcCompute, st.projIdx)
+		ab.peerVpnGateway = CanonicalizeAIP122WithService(ab.peerVpnGateway, svcCompute, st.projIdx)
 		ab.hub = CanonicalizeAIP122WithService(ab.hub, "networkconnectivity.googleapis.com", st.projIdx)
 		ab.linkedVPC = CanonicalizeAIP122WithService(ab.linkedVPC, svcCompute, st.projIdx)
 		for i := range ab.linkedVPNs {
@@ -2103,8 +2342,8 @@ func (st *extractState) rekeyIntermediates() {
 		rev.uri = CanonicalizeAIP122(rev.uri, st.projIdx)
 		rev.parentURI = CanonicalizeAIP122(rev.parentURI, st.projIdx)
 		rev.vpcConnector = CanonicalizeAIP122WithService(rev.vpcConnector, svcVPCAccess, st.projIdx)
-		rev.networkURI = CanonicalizeAIP122WithService(rev.networkURI, svcCompute, st.projIdx)
-		rev.subnetURI = CanonicalizeAIP122WithService(rev.subnetURI, svcCompute, st.projIdx)
+		rev.networkURI = canonicalizeComputePathIfSlash(rev.networkURI, st.projIdx)
+		rev.subnetURI = canonicalizeComputePathIfSlash(rev.subnetURI, st.projIdx)
 		rev.envRefs = canonicalizeSlice(rev.envRefs, st.projIdx)
 		rev.secretRefs = canonicalizeSlice(rev.secretRefs, st.projIdx)
 		rev.cloudSQLInstances = canonicalizeSlice(rev.cloudSQLInstances, st.projIdx)
@@ -2160,6 +2399,8 @@ func (st *extractState) rekeyAssets() {
 		a.cbInlineRefs = canonicalizeSlice(a.cbInlineRefs, st.projIdx)
 		a.cbInlineSecs = canonicalizeSlice(a.cbInlineSecs, st.projIdx)
 		recanonicalizeAttrURIs(a.attrs, st.projIdx)
+		st.normalizeAssetServiceAccount(a)
+		st.expandBareSubnetAttr(a)
 		st.assetsByURI[a.uri] = a
 	}
 }
@@ -2328,7 +2569,8 @@ func (st *extractState) flushCloudBuildHeap(k cbHeapKey, h *cbBuildMinHeap) {
 		sourceURI = st.cbTriggers[k]
 	}
 	if sourceURI == "" && k.projectID != "" {
-		sourceURI = "//cloudresourcemanager.googleapis.com/projects/" + k.projectID
+		sourceURI = prefixCRMProjects + k.projectID
+		st.cbTriggerless[k.projectID] += h.Len()
 	}
 	if sourceURI == "" {
 		return
@@ -2340,10 +2582,7 @@ func (st *extractState) flushCloudBuildHeap(k cbHeapKey, h *cbBuildMinHeap) {
 	for _, item := range items {
 		st.resolveCloudBuildRefList(sourceURI, k.projectID, item.refs, item.secretRefs)
 		if item.serviceAccount != "" && st.assetsByURI[sourceURI] != nil {
-			sa := item.serviceAccount
-			if strings.Contains(sa, "/") {
-				sa = shortResourceName(sa)
-			}
+			sa := normalizeServiceAccountEmail(mapProjectSegments(item.serviceAccount, st.projIdx), k.projectID)
 			st.markServiceAccountRef(sourceURI, k.projectID, sa)
 		}
 	}
@@ -2351,37 +2590,98 @@ func (st *extractState) flushCloudBuildHeap(k cbHeapKey, h *cbBuildMinHeap) {
 
 func (st *extractState) pruneDefaultSandboxAssets() {
 	used := make(map[string]bool, len(st.referencedURIs)+len(st.edges)*2)
+	functionalUsed := make(map[string]bool, len(st.edges)*2)
 	for u := range st.referencedURIs {
 		used[u] = true
 	}
 	for _, e := range st.edges {
 		used[e.FromURI] = true
 		used[e.ToURI] = true
-	}
-
-	isCandidateDefault := func(a *ingestedAsset) bool {
-		return isDefaultSandboxAsset(
-			a.assetType,
-			a.uri,
-			a.displayName,
-			getAttrString(a.attrs, "vpc"),
-			getAttrString(a.attrs, "email"),
-		)
+		if isFunctionalFactEdge(e) {
+			functionalUsed[e.FromURI] = true
+			functionalUsed[e.ToURI] = true
+		}
 	}
 
 	for _, a := range st.assets {
-		if !a.suppressed && !isCandidateDefault(a) {
+		if !a.suppressed && !isCandidateDefaultAsset(a) {
 			st.markAssetRefsUsed(a, used)
 		}
 	}
 
+	prunedURIs := make(map[string]bool)
 	for _, a := range st.assets {
-		if a.suppressed || !isCandidateDefault(a) {
+		if a.suppressed || !isCandidateDefaultAsset(a) {
 			continue
 		}
-		if a.assetType == "logging.googleapis.com/LogBucket" || !used[a.uri] {
+		if shouldPruneDefaultAsset(a, used, functionalUsed) {
 			a.suppressed = true
 			st.suppressed[a.assetType]++
+			prunedURIs[a.uri] = true
+		}
+	}
+	st.dropEdgesTouching(prunedURIs)
+}
+
+func isCandidateDefaultAsset(a *ingestedAsset) bool {
+	return isDefaultSandboxAsset(
+		a.assetType,
+		a.uri,
+		a.displayName,
+		getAttrString(a.attrs, "vpc"),
+		getAttrString(a.attrs, "email"),
+	)
+}
+
+func shouldPruneDefaultAsset(a *ingestedAsset, used, functionalUsed map[string]bool) bool {
+	switch a.assetType {
+	case assetTypeLogBucket:
+		return true
+	case assetTypeLogSink, assetTypeBucket:
+		return !functionalUsed[a.uri]
+	default:
+		return !used[a.uri]
+	}
+}
+
+func isFunctionalFactEdge(e FactEdge) bool {
+	if e.Heuristic {
+		return false
+	}
+	switch e.Kind {
+	case EdgeIAMResourceBinding, EdgeWorkloadIdentity, EdgeMonitoringTraffic:
+		return false
+	default:
+		return true
+	}
+}
+
+func (st *extractState) dropEdgesTouching(prunedURIs map[string]bool) {
+	if len(prunedURIs) == 0 {
+		return
+	}
+	kept := st.edges[:0]
+	usedStubs := make(map[string]bool)
+	for _, e := range st.edges {
+		if !prunedURIs[e.FromURI] && !prunedURIs[e.ToURI] {
+			kept = append(kept, e)
+			usedStubs[e.FromURI] = true
+			usedStubs[e.ToURI] = true
+		}
+	}
+	st.edges = kept
+
+	for k, hint := range st.outOfScope {
+		refs := hint.ReferencedByURIs[:0]
+		for _, r := range hint.ReferencedByURIs {
+			if !prunedURIs[r] {
+				refs = append(refs, r)
+			}
+		}
+		hint.ReferencedByURIs = refs
+		if len(refs) == 0 && !usedStubs[hint.SyntheticURI] {
+			delete(st.outOfScope, k)
+			delete(st.externalResources, hint.SyntheticURI)
 		}
 	}
 }
@@ -2512,18 +2812,23 @@ func (st *extractState) filterFactEdges(resources *[]FactResource, validURIs map
 }
 
 func (st *extractState) maybeAddInScopeProjectResource(uri string, resources *[]FactResource, validURIs map[string]bool) {
-	if validURIs[uri] || !strings.HasPrefix(uri, "//cloudresourcemanager.googleapis.com/projects/") {
+	if validURIs[uri] || !strings.HasPrefix(uri, prefixCRMProjects) {
 		return
 	}
 	proj := shortResourceName(uri)
 	if !st.inScopeProjects[proj] {
 		return
 	}
+	var attrs map[string]any
+	if runs := st.cbTriggerless[proj]; runs > 0 {
+		attrs = map[string]any{"triggerless_builds": runs}
+	}
 	*resources = append(*resources, FactResource{
 		URI:         uri,
 		AssetType:   assetTypeProject,
 		ProjectID:   proj,
 		DisplayName: proj,
+		Attributes:  attrs,
 	})
 	validURIs[uri] = true
 }
@@ -2539,6 +2844,9 @@ func recanonicalizeAttrURIs(attrs map[string]any, projIdx map[string]string) {
 	}
 	if v, ok := attrs["subnet_project"].(string); ok && v != "" {
 		attrs["subnet_project"] = mapProject(v, projIdx)
+	}
+	if v, ok := attrs["default_database"].(string); ok && v != "" {
+		attrs["default_database"] = mapProject(v, projIdx)
 	}
 }
 
