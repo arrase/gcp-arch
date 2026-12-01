@@ -707,7 +707,11 @@ func extractDataflowEnvironment(link *dataflowJobLink, env *dataflow.Environment
 	if env == nil {
 		return
 	}
-	link.serviceAccount = env.ServiceAccountEmail
+	sa := env.ServiceAccountEmail
+	if strings.Contains(sa, "/serviceAccounts/") {
+		sa = mapProjectSegments(sa, projIdx)
+	}
+	link.serviceAccount = normalizeServiceAccountEmail(sa, link.projectID)
 	appendSanitizedRefs(refs, env.TempStoragePrefix, projIdx)
 	appendSanitizedRefs(refs, env.Dataset, projIdx)
 	for _, wp := range env.WorkerPools {
@@ -1155,7 +1159,7 @@ func (st *extractState) materializePublisherModels(models []*publisherModelStat)
 func (st *extractState) indexTargetsByProjType() map[projAssetTypeKey][]string {
 	targets := make(map[projAssetTypeKey][]string)
 	for _, a := range st.assets {
-		if a.suppressed {
+		if a.suppressed || isCandidateDefaultAsset(a) {
 			continue
 		}
 		k := projAssetTypeKey{project: a.projectID, assetType: a.assetType}
@@ -1270,7 +1274,17 @@ func (st *extractState) indexSAEmailToWorkloads() map[string][]string {
 		if a.suppressed || a.assetType == assetTypeServiceAccount {
 			continue
 		}
-		sa := strings.ToLower(strings.TrimSpace(getAttrString(a.attrs, "service_account")))
+		rawSA := getAttrString(a.attrs, "service_account")
+		if rawSA == "" {
+			continue
+		}
+		if strings.Contains(rawSA, "/serviceAccounts/") {
+			rawSA = mapProjectSegments(rawSA, st.projIdx)
+		}
+		sa := strings.ToLower(normalizeServiceAccountEmail(rawSA, a.projectID))
+		if isNumeric(sa) {
+			sa = strings.ToLower(st.saByUniqueID[sa])
+		}
 		if sa == "" {
 			continue
 		}

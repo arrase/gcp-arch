@@ -1,12 +1,12 @@
 schema_version: v1
 metadata:
-  generated_at: "2026-11-27T19:20:14Z"
+  generated_at: "2026-12-01T01:12:51Z"
   scopes:
     - organizations/940400001
 components:
   - id: cohort_aegis_delivery_sec_ci_build_triggers_4x
     title: CI Build Triggers (4x)
-    subtitle: Cloud Build CI trigger cohort (4 pipelines)
+    subtitle: Cloud Build CI trigger cohort (4x)
     icon_key: cloud_build
     component_kind: COHORT
     project_id: aegis-delivery-sec
@@ -38,7 +38,7 @@ components:
         value: 4 homogeneous resources
   - id: n_aegis_commerce_prod_aegis_admin_portal
     title: aegis-admin-portal
-    subtitle: App Engine back-office admin portal
+    subtitle: App Engine internal operations portal
     icon_key: app_engine
     component_kind: WORKLOAD
     project_id: aegis-commerce-prod
@@ -56,7 +56,7 @@ components:
         label: aegis-commerce-prod
   - id: n_aegis_commerce_prod_aegis_edge_waf_lb
     title: aegis-edge-waf-lb
-    subtitle: Public global HTTPS WAF load balancer
+    subtitle: Public Global HTTPS WAF Load Balancer
     icon_key: cloud_load_balancing
     component_kind: INGRESS
     project_id: aegis-commerce-prod
@@ -81,7 +81,7 @@ components:
         value: EXTERNAL_MANAGED
   - id: n_aegis_commerce_prod_commerce_audit_dw
     title: commerce_audit_dw
-    subtitle: BigQuery PCI and commerce audit dataset
+    subtitle: BigQuery PCI & commerce audit dataset
     icon_key: bigquery
     component_kind: DATASTORE
     project_id: aegis-commerce-prod
@@ -143,7 +143,7 @@ components:
         value: commerce
   - id: n_aegis_commerce_prod_commerce_orders_sql
     title: commerce-orders-sql
-    subtitle: Private PSA Cloud SQL orders instance
+    subtitle: Private Cloud SQL transactional DB
     icon_key: cloud_sql
     component_kind: DATASTORE
     project_id: aegis-commerce-prod
@@ -170,7 +170,7 @@ components:
         value: 10.92.0.5
   - id: n_aegis_commerce_prod_domain_events_bus
     title: domain-events-bus
-    subtitle: Pub/Sub topic for commerce domain events
+    subtitle: Pub/Sub primary domain events topic
     icon_key: pubsub
     component_kind: MESSAGING
     project_id: aegis-commerce-prod
@@ -201,7 +201,7 @@ components:
         value: "1"
   - id: n_aegis_commerce_prod_domain_events_dlq
     title: domain-events-dlq
-    subtitle: Pub/Sub dead-letter topic for failed events
+    subtitle: Pub/Sub dead-letter topic for events
     icon_key: pubsub
     component_kind: MESSAGING
     project_id: aegis-commerce-prod
@@ -232,7 +232,7 @@ components:
         value: "1"
   - id: n_aegis_commerce_prod_inventory_allocator_svc
     title: inventory-allocator-svc
-    subtitle: GKE stock reservation microservice
+    subtitle: GKE stock allocation microservice
     icon_key: k8s_workload
     component_kind: WORKLOAD
     project_id: aegis-commerce-prod
@@ -264,7 +264,7 @@ components:
         value: commerce
   - id: n_aegis_commerce_prod_order_orchestrator_svc
     title: order-orchestrator-svc
-    subtitle: GKE order workflow orchestrator service
+    subtitle: GKE order workflow orchestrator
     icon_key: k8s_workload
     component_kind: WORKLOAD
     project_id: aegis-commerce-prod
@@ -296,7 +296,7 @@ components:
         value: commerce
   - id: n_aegis_commerce_prod_pci_compliance_auditor
     title: pci-compliance-auditor
-    subtitle: GKE CronJob for PCI SQL compliance audits
+    subtitle: GKE CronJob for PCI SQL audit export
     icon_key: batch
     component_kind: WORKLOAD
     project_id: aegis-commerce-prod
@@ -314,7 +314,7 @@ components:
         label: aegis-commerce-prod
   - id: n_aegis_commerce_prod_shared_session_redis
     title: shared-session-redis
-    subtitle: Memorystore Redis cluster for session/stock
+    subtitle: Memorystore Redis session & stock cache
     icon_key: memorystore
     component_kind: DATASTORE
     project_id: aegis-commerce-prod
@@ -335,7 +335,7 @@ components:
         value: REDIS_7_2
   - id: n_aegis_commerce_prod_tax_enrichment_fn
     title: tax-enrichment-fn
-    subtitle: Private Cloud Function for tax calculation
+    subtitle: Private Cloud Function tax calculator
     icon_key: cloud_functions
     component_kind: WORKLOAD
     project_id: aegis-commerce-prod
@@ -362,7 +362,7 @@ components:
         value: go122
   - id: n_aegis_delivery_sec_aegis_build_attestations
     title: aegis-build-attestations
-    subtitle: GCS bucket for build provenance artifacts
+    subtitle: Cloud Storage build attestation bucket
     icon_key: cloud_storage
     component_kind: DATASTORE
     project_id: aegis-delivery-sec
@@ -382,7 +382,7 @@ components:
         value: STANDARD
   - id: n_aegis_delivery_sec_aegis_progressive_deploy
     title: aegis-progressive-deploy
-    subtitle: Cloud Deploy progressive release pipeline
+    subtitle: Cloud Deploy progressive pipeline
     icon_key: cloud_deploy
     component_kind: PIPELINE
     project_id: aegis-delivery-sec
@@ -399,7 +399,7 @@ components:
         label: 'SA: clouddeploy-rollout-sa'
   - id: n_aegis_delivery_sec_aegis_signed_containers
     title: aegis-signed-containers
-    subtitle: Artifact Registry for signed OCI images
+    subtitle: Artifact Registry signed image repo
     icon_key: artifact_registry
     component_kind: DATASTORE
     project_id: aegis-delivery-sec
@@ -438,7 +438,7 @@ components:
         label: 'DNS: aegis-zero-trust-vpc'
   - id: n_aegis_risk_prod_fraud_alert_dispatcher
     title: fraud-alert-dispatcher
-    subtitle: Cloud Run fraud alert consumer service
+    subtitle: Cloud Run async fraud incident worker
     icon_key: cloud_run
     component_kind: WORKLOAD
     project_id: aegis-risk-prod
@@ -463,7 +463,7 @@ components:
         value: INTERNAL_ONLY
   - id: n_aegis_risk_prod_gemini_4_carbon
     title: gemini-4-carbon
-    subtitle: Vertex AI Gemini publisher model endpoint
+    subtitle: Vertex AI Gemini publisher model
     icon_key: foundation_model
     component_kind: DATASTORE
     project_id: aegis-risk-prod
@@ -481,7 +481,7 @@ components:
         label: aegis-risk-prod
   - id: n_aegis_risk_prod_montecarlo_risk_batch
     title: montecarlo-risk-batch
-    subtitle: Cloud Batch Monte Carlo risk simulation
+    subtitle: Cloud Batch Monte Carlo risk simulator
     icon_key: batch
     component_kind: WORKLOAD
     project_id: aegis-risk-prod
@@ -501,7 +501,7 @@ components:
         label: 'SA: montecarlo-batch-sa'
   - id: n_aegis_risk_prod_risk_compliance_mart
     title: risk_compliance_mart
-    subtitle: BigQuery enterprise risk compliance mart
+    subtitle: BigQuery risk & compliance data mart
     icon_key: bigquery
     component_kind: DATASTORE
     project_id: aegis-risk-prod
@@ -526,7 +526,7 @@ components:
         value: EU
   - id: n_aegis_risk_prod_risk_features_alloydb
     title: risk-features-alloydb
-    subtitle: Private PSA AlloyDB risk feature store
+    subtitle: Private AlloyDB risk feature store
     icon_key: alloydb
     component_kind: DATASTORE
     project_id: aegis-risk-prod
@@ -555,7 +555,7 @@ components:
         value: 10.93.0.10
   - id: n_aegis_risk_prod_risk_internal_ilb
     title: risk-internal-ilb
-    subtitle: Internal regional load balancer for risk
+    subtitle: Internal regional Envoy load balancer
     icon_key: cloud_load_balancing
     component_kind: INGRESS
     project_id: aegis-risk-prod
@@ -580,7 +580,7 @@ components:
         value: INTERNAL_MANAGED
   - id: n_aegis_risk_prod_risk_policy_engine
     title: risk-policy-engine
-    subtitle: Cloud Run real-time risk scoring engine
+    subtitle: Cloud Run real-time risk scoring API
     icon_key: cloud_run
     component_kind: WORKLOAD
     project_id: aegis-risk-prod
@@ -620,7 +620,7 @@ components:
         label: EXTERNAL
   - id: n_external_global_enterprise_clients
     title: global-enterprise-clients
-    subtitle: External enterprise web and API callers
+    subtitle: External enterprise web & admin users
     icon_key: external_client
     component_kind: EXTERNAL_CALLER
     project_id: external
@@ -1281,7 +1281,7 @@ views:
   - id: view_0_system_index
     title: System Architecture Overview
     subtitle: 26 components · 32 flows · 23 governance items
-    focus_summary: Zero-trust multi-project commerce and AI-driven risk evaluation platform with attested CI/CD delivery, GKE microservices, event-driven fraud alerting, and governed analytics.
+    focus_summary: Zero-trust enterprise commerce and AI-driven risk platform on GKE and Cloud Run with attested CI/CD delivery, synchronous risk scoring, event-driven fraud alerting, and BigQuery compliance lineage.
     include_transversal_panel: true
     archetype: layered_flow
     accent_mode: MIXED
@@ -1394,7 +1394,7 @@ views:
     edges:
       - from: cohort_aegis_delivery_sec_ci_build_triggers_4x
         to: n_aegis_delivery_sec_aegis_build_attestations
-        verb: Stores attest
+        verb: Writes attest
         flow_kind: CICD
         semantic_tag: cicd
         provenance: VERIFIED
@@ -1424,7 +1424,7 @@ views:
           - 8716fac03a2d3fc1
       - from: n_aegis_commerce_prod_aegis_edge_waf_lb
         to: n_aegis_commerce_prod_commerce_gateway_api
-        verb: Routes NEG
+        verb: NEG traffic
         flow_kind: RUNTIME
         semantic_tag: ingress
         provenance: VERIFIED
@@ -1456,7 +1456,7 @@ views:
           - cf41cb495f14e463
       - from: n_aegis_commerce_prod_commerce_gateway_api
         to: n_aegis_commerce_prod_shared_session_redis
-        verb: Caches session
+        verb: Reads session
         flow_kind: RUNTIME
         semantic_tag: data
         provenance: VERIFIED
@@ -1529,7 +1529,7 @@ views:
           - 381a68834771dd32
       - from: n_aegis_commerce_prod_order_orchestrator_svc
         to: n_aegis_risk_prod_risk_internal_ilb
-        verb: gRPC risk eval
+        verb: gRPC risk chk
         flow_kind: RUNTIME
         semantic_tag: traffic
         provenance: VERIFIED
@@ -1538,7 +1538,7 @@ views:
       - from: n_aegis_commerce_prod_pci_compliance_auditor
         to: n_aegis_commerce_prod_commerce_audit_dw
         verb: Exports audit
-        flow_kind: ADMIN
+        flow_kind: RUNTIME
         semantic_tag: data
         provenance: VERIFIED
         evidence_edge_ids:
@@ -1546,7 +1546,7 @@ views:
       - from: n_aegis_commerce_prod_pci_compliance_auditor
         to: n_aegis_commerce_prod_commerce_orders_sql
         verb: Audits SQL
-        flow_kind: ADMIN
+        flow_kind: RUNTIME
         semantic_tag: data
         provenance: VERIFIED
         evidence_edge_ids:
@@ -1569,7 +1569,7 @@ views:
           - 1581f6d5dda107c0
       - from: n_aegis_delivery_sec_aegis_signed_containers
         to: n_aegis_delivery_sec_aegis_progressive_deploy
-        verb: Supplies image
+        verb: Pulls image
         flow_kind: CICD
         semantic_tag: cicd
         provenance: VERIFIED
@@ -1584,7 +1584,7 @@ views:
         inference_rationale: Private DNS zone aegis-internal-dns attached to VPC aegis-zero-trust-vpc
       - from: n_aegis_risk_prod_fraud_alert_dispatcher
         to: n_aegis_risk_prod_risk_compliance_mart
-        verb: Logs incidents
+        verb: Logs incident
         flow_kind: RUNTIME
         semantic_tag: data
         provenance: VERIFIED
@@ -1592,7 +1592,7 @@ views:
           - 8014da3af01db8e5
       - from: n_aegis_risk_prod_montecarlo_risk_batch
         to: n_aegis_risk_prod_risk_compliance_mart
-        verb: Writes metrics
+        verb: Writes scores
         flow_kind: RUNTIME
         semantic_tag: data
         provenance: VERIFIED
@@ -1600,7 +1600,7 @@ views:
           - a716254fbde0c273
       - from: n_aegis_risk_prod_montecarlo_risk_batch
         to: n_aegis_risk_prod_risk_features_alloydb
-        verb: Batch reads
+        verb: Batch read
         flow_kind: RUNTIME
         semantic_tag: data
         provenance: VERIFIED
@@ -1608,7 +1608,7 @@ views:
           - 0d25c3f9912c3fa8
       - from: n_aegis_risk_prod_risk_internal_ilb
         to: n_aegis_risk_prod_risk_policy_engine
-        verb: Routes ILB
+        verb: ILB route
         flow_kind: RUNTIME
         semantic_tag: traffic
         provenance: VERIFIED
@@ -1616,7 +1616,7 @@ views:
           - a25f8e97b666fe91
       - from: n_aegis_risk_prod_risk_policy_engine
         to: n_aegis_risk_prod_gemini_4_carbon
-        verb: Infers AI risk
+        verb: AI inference
         flow_kind: RUNTIME
         semantic_tag: traffic
         provenance: VERIFIED
@@ -1658,9 +1658,9 @@ views:
         evidence_edge_ids:
           - 689c850c78559a9f
   - id: view_1
-    title: Edge Ingress, CI Triggers & Scheduled Batch
-    subtitle: External callers, WAF ingress, DNS, admin, CI & batch jobs
-    focus_summary: External client traffic, monorepo build triggers, internal DNS resolution, administrative portal, and scheduled compliance/risk batch jobs.
+    title: Commerce Platform & Attested CI/CD
+    subtitle: Client ingress, GKE order microservices, and supply chain
+    focus_summary: Enterprise traffic enters via WAF load balancing to GKE commerce services backed by Redis, Cloud SQL, and Cloud Functions, deployed from GitHub via attested Cloud Build and Cloud Deploy pipelines.
     include_transversal_panel: true
     archetype: layered_flow
     accent_mode: MIXED
@@ -1674,15 +1674,15 @@ views:
       - proj_aegis_delivery_sec
       - proj_aegis_net_host
       - reg_vpc_aegis_net_host_aegis_zero_trust_vpc_europe_west1
-      - reg_vpc_aegis_net_host_aegis_zero_trust_vpc_europe_west4
       - sub_aegis_net_host_europe_west1_ew1_gke_commerce_subnet
-      - sub_aegis_net_host_europe_west4_ew4_risk_compute_subnet
       - vpc_aegis_net_host_aegis_zero_trust_vpc
       - zone_exposure_zone_private_proj_aegis_commerce_prod
       - zone_exposure_zone_private_proj_aegis_delivery_sec
       - zone_exposure_zone_private_proj_aegis_net_host
-      - zone_exposure_zone_private_sub_aegis_net_host_europe_west4_ew4_risk_compute_subnet
+      - zone_exposure_zone_private_reg_vpc_aegis_net_host_aegis_zero_trust_vpc_europe_west1
+      - zone_exposure_zone_private_sub_aegis_net_host_europe_west1_ew1_gke_commerce_subnet
       - zone_exposure_zone_public_vpc_aegis_net_host_aegis_zero_trust_vpc_external_managed
+      - zone_psa_zone_private_reg_vpc_aegis_net_host_aegis_zero_trust_vpc_europe_west1_p940400abcdef12_tp
     placements:
       - component_id: n_external_github_aegis_monorepo
         container_id: ext_sources
@@ -1693,153 +1693,48 @@ views:
       - component_id: cohort_aegis_delivery_sec_ci_build_triggers_4x
         container_id: zone_exposure_zone_private_proj_aegis_delivery_sec
         column: 1
-        off_page_refs:
-          - target_view_id: view_2
-            label: aegis-build-attestations (+1 in view_2)
-            direction: OUT
       - component_id: n_aegis_net_host_aegis_internal_dns
         container_id: zone_exposure_zone_private_proj_aegis_net_host
         column: 1
-      - component_id: n_aegis_commerce_prod_pci_compliance_auditor
-        container_id: gke_aegis_commerce_prod_europe_west1_gke_commerce_ew1
-        column: 2
-        off_page_refs:
-          - target_view_id: view_2
-            label: commerce-orders-sql (+1 in view_2)
-            direction: OUT
       - component_id: n_aegis_commerce_prod_aegis_admin_portal
         container_id: zone_exposure_zone_private_proj_aegis_commerce_prod
         column: 2
-        off_page_refs:
-          - target_view_id: view_2
-            label: commerce-orders-sql (view_2)
-            direction: OUT
-      - component_id: n_aegis_risk_prod_montecarlo_risk_batch
-        container_id: zone_exposure_zone_private_sub_aegis_net_host_europe_west4_ew4_risk_compute_subnet
-        column: 2
-        off_page_refs:
-          - target_view_id: view_2
-            label: risk-features-alloydb (+1 in view_2)
-            direction: OUT
       - component_id: n_aegis_commerce_prod_aegis_edge_waf_lb
         container_id: zone_exposure_zone_public_vpc_aegis_net_host_aegis_zero_trust_vpc_external_managed
         column: 2
-        off_page_refs:
-          - target_view_id: view_2
-            label: commerce-gateway-api (view_2)
-            direction: OUT
-    edges:
-      - from: n_aegis_net_host_aegis_internal_dns
-        to: n_aegis_commerce_prod_aegis_edge_waf_lb
-        verb: Resolves VIP
-        flow_kind: RUNTIME
-        semantic_tag: traffic
-        provenance: INFERRED
-        inference_rationale: Private DNS zone aegis-internal-dns attached to VPC aegis-zero-trust-vpc
-      - from: n_external_github_aegis_monorepo
-        to: cohort_aegis_delivery_sec_ci_build_triggers_4x
-        verb: Git push main
-        flow_kind: CICD
-        semantic_tag: cicd
-        provenance: VERIFIED
-        evidence_edge_ids:
-          - bfa15b2a73d6f334
-          - fd06d99e2562c7e0
-          - e3059c88a816294a
-          - 9714caa9640452d2
-      - from: n_external_global_enterprise_clients
-        to: n_aegis_commerce_prod_aegis_admin_portal
-        verb: HTTPS admin
-        flow_kind: ADMIN
-        semantic_tag: ingress
-        provenance: VERIFIED
-        evidence_edge_ids:
-          - 5571f207dea4ba0d
-      - from: n_external_global_enterprise_clients
-        to: n_aegis_commerce_prod_aegis_edge_waf_lb
-        verb: HTTPS :443
-        flow_kind: RUNTIME
-        semantic_tag: ingress
-        provenance: VERIFIED
-        evidence_edge_ids:
-          - 689c850c78559a9f
-  - id: view_2
-    title: Commerce Runtime, AI Risk Engine & Datastores
-    subtitle: Progressive CD, GKE services, Pub/Sub, Cloud Run, DBs & AI
-    focus_summary: Attested progressive delivery into GKE commerce microservices and Cloud Run risk services backed by Cloud SQL, Redis, AlloyDB, BigQuery, and Vertex AI.
-    include_transversal_panel: true
-    archetype: layered_flow
-    accent_mode: MIXED
-    container_ids:
-      - folder_550100
-      - folder_550200
-      - gke_aegis_commerce_prod_europe_west1_gke_commerce_ew1
-      - org_940400001
-      - proj_aegis_commerce_prod
-      - proj_aegis_delivery_sec
-      - proj_aegis_net_host
-      - proj_aegis_risk_prod
-      - reg_vpc_aegis_net_host_aegis_zero_trust_vpc_europe_west1
-      - reg_vpc_aegis_net_host_aegis_zero_trust_vpc_europe_west4
-      - sub_aegis_net_host_europe_west1_ew1_gke_commerce_subnet
-      - sub_aegis_net_host_europe_west4_ew4_risk_compute_subnet
-      - vpc_aegis_net_host_aegis_zero_trust_vpc
-      - zone_exposure_zone_internal_sub_aegis_net_host_europe_west4_ew4_risk_compute_subnet
-      - zone_exposure_zone_private_proj_aegis_commerce_prod
-      - zone_exposure_zone_private_proj_aegis_delivery_sec
-      - zone_exposure_zone_private_proj_aegis_risk_prod
-      - zone_exposure_zone_private_reg_vpc_aegis_net_host_aegis_zero_trust_vpc_europe_west1
-      - zone_exposure_zone_private_sub_aegis_net_host_europe_west1_ew1_gke_commerce_subnet
-      - zone_exposure_zone_private_sub_aegis_net_host_europe_west4_ew4_risk_compute_subnet
-      - zone_psa_zone_private_reg_vpc_aegis_net_host_aegis_zero_trust_vpc_europe_west1_p940400abcdef12_tp
-      - zone_psa_zone_private_reg_vpc_aegis_net_host_aegis_zero_trust_vpc_europe_west4_p940400abcdef12_tp
-    placements:
       - component_id: n_aegis_delivery_sec_aegis_signed_containers
         container_id: zone_exposure_zone_private_proj_aegis_delivery_sec
         column: 3
-        off_page_refs:
-          - target_view_id: view_1
-            label: CI Build Triggers (4x) (view_1)
-            direction: IN
-      - component_id: n_aegis_commerce_prod_domain_events_dlq
-        container_id: zone_exposure_zone_private_proj_aegis_commerce_prod
-        column: 4
       - component_id: n_aegis_delivery_sec_aegis_progressive_deploy
         container_id: zone_exposure_zone_private_proj_aegis_delivery_sec
         column: 4
+        off_page_refs:
+          - target_view_id: view_2
+            label: risk-policy-engine (view_2)
+            direction: OUT
       - component_id: n_aegis_commerce_prod_commerce_gateway_api
         container_id: gke_aegis_commerce_prod_europe_west1_gke_commerce_ew1
         column: 5
-        off_page_refs:
-          - target_view_id: view_1
-            label: aegis-edge-waf-lb (view_1)
-            direction: IN
-      - component_id: n_aegis_commerce_prod_commerce_audit_dw
-        container_id: zone_exposure_zone_private_proj_aegis_commerce_prod
-        column: 5
-        off_page_refs:
-          - target_view_id: view_1
-            label: pci-compliance-auditor (view_1)
-            direction: IN
       - component_id: n_aegis_delivery_sec_aegis_build_attestations
         container_id: zone_exposure_zone_private_proj_aegis_delivery_sec
         column: 5
-        off_page_refs:
-          - target_view_id: view_1
-            label: CI Build Triggers (4x) (view_1)
-            direction: IN
       - component_id: n_aegis_commerce_prod_inventory_allocator_svc
         container_id: gke_aegis_commerce_prod_europe_west1_gke_commerce_ew1
         column: 6
       - component_id: n_aegis_commerce_prod_order_orchestrator_svc
         container_id: gke_aegis_commerce_prod_europe_west1_gke_commerce_ew1
         column: 6
-      - component_id: n_aegis_risk_prod_risk_internal_ilb
-        container_id: zone_exposure_zone_internal_sub_aegis_net_host_europe_west4_ew4_risk_compute_subnet
-        column: 7
+        off_page_refs:
+          - target_view_id: view_2
+            label: risk-internal-ilb (view_2)
+            direction: OUT
       - component_id: n_aegis_commerce_prod_domain_events_bus
         container_id: zone_exposure_zone_private_proj_aegis_commerce_prod
         column: 7
+        off_page_refs:
+          - target_view_id: view_2
+            label: domain-events-dlq (+1 in view_2)
+            direction: OUT
       - component_id: n_aegis_commerce_prod_shared_session_redis
         container_id: zone_exposure_zone_private_reg_vpc_aegis_net_host_aegis_zero_trust_vpc_europe_west1
         column: 7
@@ -1850,41 +1745,48 @@ views:
         container_id: zone_psa_zone_private_reg_vpc_aegis_net_host_aegis_zero_trust_vpc_europe_west1_p940400abcdef12_tp
         column: 7
         off_page_refs:
-          - target_view_id: view_1
-            label: aegis-admin-portal (+1 in view_1)
-            direction: IN
-      - component_id: n_aegis_risk_prod_fraud_alert_dispatcher
-        container_id: zone_exposure_zone_private_sub_aegis_net_host_europe_west4_ew4_risk_compute_subnet
-        column: 8
-      - component_id: n_aegis_risk_prod_risk_policy_engine
-        container_id: zone_exposure_zone_private_sub_aegis_net_host_europe_west4_ew4_risk_compute_subnet
-        column: 8
-      - component_id: n_aegis_risk_prod_risk_compliance_mart
-        container_id: zone_exposure_zone_private_proj_aegis_risk_prod
-        column: 9
-        off_page_refs:
-          - target_view_id: view_1
-            label: montecarlo-risk-batch (view_1)
-            direction: IN
-      - component_id: n_aegis_risk_prod_gemini_4_carbon
-        container_id: zone_exposure_zone_private_proj_aegis_risk_prod
-        column: 9
-      - component_id: n_aegis_risk_prod_risk_features_alloydb
-        container_id: zone_psa_zone_private_reg_vpc_aegis_net_host_aegis_zero_trust_vpc_europe_west4_p940400abcdef12_tp
-        column: 9
-        off_page_refs:
-          - target_view_id: view_1
-            label: montecarlo-risk-batch (view_1)
+          - target_view_id: view_2
+            label: pci-compliance-auditor (view_2)
             direction: IN
     edges:
-      - from: n_aegis_commerce_prod_commerce_audit_dw
-        to: n_aegis_risk_prod_risk_compliance_mart
-        verb: BQ lineage
-        flow_kind: RUNTIME
+      - from: cohort_aegis_delivery_sec_ci_build_triggers_4x
+        to: n_aegis_delivery_sec_aegis_build_attestations
+        verb: Writes attest
+        flow_kind: CICD
+        semantic_tag: cicd
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - 8bf125e75912cef5
+          - 00186d82fa3e1b7c
+          - 8883b76f6baf2afd
+          - e1865d9a45516610
+      - from: cohort_aegis_delivery_sec_ci_build_triggers_4x
+        to: n_aegis_delivery_sec_aegis_signed_containers
+        verb: Pushes image
+        flow_kind: CICD
+        semantic_tag: cicd
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - 6ebeb25cf80e02b9
+          - f06e9ec02aa74e84
+          - 7998ca81b3ff9eaf
+          - 841f4e2a014aa3c3
+      - from: n_aegis_commerce_prod_aegis_admin_portal
+        to: n_aegis_commerce_prod_commerce_orders_sql
+        verb: Admin SQL
+        flow_kind: ADMIN
         semantic_tag: data
         provenance: VERIFIED
         evidence_edge_ids:
-          - 47d31fd3c674d0a6
+          - 8716fac03a2d3fc1
+      - from: n_aegis_commerce_prod_aegis_edge_waf_lb
+        to: n_aegis_commerce_prod_commerce_gateway_api
+        verb: NEG traffic
+        flow_kind: RUNTIME
+        semantic_tag: ingress
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - 8cd1e921027cece9
       - from: n_aegis_commerce_prod_commerce_gateway_api
         to: n_aegis_commerce_prod_inventory_allocator_svc
         verb: gRPC stock
@@ -1903,37 +1805,12 @@ views:
           - cf41cb495f14e463
       - from: n_aegis_commerce_prod_commerce_gateway_api
         to: n_aegis_commerce_prod_shared_session_redis
-        verb: Caches session
+        verb: Reads session
         flow_kind: RUNTIME
         semantic_tag: data
         provenance: VERIFIED
         evidence_edge_ids:
           - 94788057e7c6cb72
-      - from: n_aegis_commerce_prod_domain_events_bus
-        to: n_aegis_commerce_prod_domain_events_dlq
-        verb: Dead-letter
-        flow_kind: RUNTIME
-        semantic_tag: dlq
-        is_retry_or_dlq: true
-        provenance: VERIFIED
-        evidence_edge_ids:
-          - 719cf6bc54d6e8d2
-      - from: n_aegis_commerce_prod_domain_events_bus
-        to: n_aegis_risk_prod_fraud_alert_dispatcher
-        verb: Pub/Sub push
-        flow_kind: RUNTIME
-        semantic_tag: async
-        provenance: VERIFIED
-        evidence_edge_ids:
-          - ce410a0a762e06fb
-      - from: n_aegis_commerce_prod_domain_events_dlq
-        to: n_aegis_risk_prod_fraud_alert_dispatcher
-        verb: DLQ alert push
-        flow_kind: RUNTIME
-        semantic_tag: dlq
-        provenance: VERIFIED
-        evidence_edge_ids:
-          - d0dd4c3e6d68bd76
       - from: n_aegis_commerce_prod_inventory_allocator_svc
         to: n_aegis_commerce_prod_commerce_orders_sql
         verb: Queries SQL
@@ -1974,14 +1851,6 @@ views:
         provenance: VERIFIED
         evidence_edge_ids:
           - 381a68834771dd32
-      - from: n_aegis_commerce_prod_order_orchestrator_svc
-        to: n_aegis_risk_prod_risk_internal_ilb
-        verb: gRPC risk eval
-        flow_kind: RUNTIME
-        semantic_tag: traffic
-        provenance: VERIFIED
-        evidence_edge_ids:
-          - fa225e5b45452ab2
       - from: n_aegis_delivery_sec_aegis_progressive_deploy
         to: n_aegis_commerce_prod_commerce_gateway_api
         verb: Deploys GKE
@@ -1990,6 +1859,211 @@ views:
         provenance: VERIFIED
         evidence_edge_ids:
           - bddfbb53e117710b
+      - from: n_aegis_delivery_sec_aegis_signed_containers
+        to: n_aegis_delivery_sec_aegis_progressive_deploy
+        verb: Pulls image
+        flow_kind: CICD
+        semantic_tag: cicd
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - cf74ba3b9a41f393
+      - from: n_aegis_net_host_aegis_internal_dns
+        to: n_aegis_commerce_prod_aegis_edge_waf_lb
+        verb: Resolves VIP
+        flow_kind: RUNTIME
+        semantic_tag: traffic
+        provenance: INFERRED
+        inference_rationale: Private DNS zone aegis-internal-dns attached to VPC aegis-zero-trust-vpc
+      - from: n_external_github_aegis_monorepo
+        to: cohort_aegis_delivery_sec_ci_build_triggers_4x
+        verb: Git push main
+        flow_kind: CICD
+        semantic_tag: cicd
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - bfa15b2a73d6f334
+          - fd06d99e2562c7e0
+          - e3059c88a816294a
+          - 9714caa9640452d2
+      - from: n_external_global_enterprise_clients
+        to: n_aegis_commerce_prod_aegis_admin_portal
+        verb: HTTPS admin
+        flow_kind: ADMIN
+        semantic_tag: ingress
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - 5571f207dea4ba0d
+      - from: n_external_global_enterprise_clients
+        to: n_aegis_commerce_prod_aegis_edge_waf_lb
+        verb: HTTPS :443
+        flow_kind: RUNTIME
+        semantic_tag: ingress
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - 689c850c78559a9f
+  - id: view_2
+    title: AI Risk Scoring, Fraud & Compliance
+    subtitle: Real-time policy engine, async fraud dispatch, and audit DW
+    focus_summary: Synchronous order risk checks and domain events feed Cloud Run policy and fraud services backed by Vertex AI Gemini, AlloyDB, Monte Carlo batch jobs, and BigQuery compliance marts.
+    include_transversal_panel: true
+    archetype: layered_flow
+    accent_mode: MIXED
+    container_ids:
+      - folder_550100
+      - folder_550200
+      - gke_aegis_commerce_prod_europe_west1_gke_commerce_ew1
+      - org_940400001
+      - proj_aegis_commerce_prod
+      - proj_aegis_delivery_sec
+      - proj_aegis_net_host
+      - proj_aegis_risk_prod
+      - reg_vpc_aegis_net_host_aegis_zero_trust_vpc_europe_west1
+      - reg_vpc_aegis_net_host_aegis_zero_trust_vpc_europe_west4
+      - sub_aegis_net_host_europe_west1_ew1_gke_commerce_subnet
+      - sub_aegis_net_host_europe_west4_ew4_risk_compute_subnet
+      - vpc_aegis_net_host_aegis_zero_trust_vpc
+      - zone_exposure_zone_internal_sub_aegis_net_host_europe_west4_ew4_risk_compute_subnet
+      - zone_exposure_zone_private_proj_aegis_commerce_prod
+      - zone_exposure_zone_private_proj_aegis_delivery_sec
+      - zone_exposure_zone_private_proj_aegis_risk_prod
+      - zone_exposure_zone_private_sub_aegis_net_host_europe_west4_ew4_risk_compute_subnet
+      - zone_psa_zone_private_reg_vpc_aegis_net_host_aegis_zero_trust_vpc_europe_west1_p940400abcdef12_tp
+      - zone_psa_zone_private_reg_vpc_aegis_net_host_aegis_zero_trust_vpc_europe_west4_p940400abcdef12_tp
+    placements:
+      - component_id: n_aegis_commerce_prod_pci_compliance_auditor
+        container_id: gke_aegis_commerce_prod_europe_west1_gke_commerce_ew1
+        column: 2
+      - component_id: n_aegis_risk_prod_montecarlo_risk_batch
+        container_id: zone_exposure_zone_private_sub_aegis_net_host_europe_west4_ew4_risk_compute_subnet
+        column: 2
+      - component_id: n_aegis_commerce_prod_domain_events_dlq
+        container_id: zone_exposure_zone_private_proj_aegis_commerce_prod
+        column: 4
+      - component_id: n_aegis_delivery_sec_aegis_progressive_deploy
+        container_id: zone_exposure_zone_private_proj_aegis_delivery_sec
+        column: 4
+        off_page_refs:
+          - target_view_id: view_1
+            label: aegis-signed-containers (view_1)
+            direction: IN
+          - target_view_id: view_1
+            label: commerce-gateway-api (view_1)
+            direction: OUT
+      - component_id: n_aegis_commerce_prod_commerce_audit_dw
+        container_id: zone_exposure_zone_private_proj_aegis_commerce_prod
+        column: 5
+      - component_id: n_aegis_commerce_prod_order_orchestrator_svc
+        container_id: gke_aegis_commerce_prod_europe_west1_gke_commerce_ew1
+        column: 6
+        off_page_refs:
+          - target_view_id: view_1
+            label: commerce-gateway-api (view_1)
+            direction: IN
+          - target_view_id: view_1
+            label: tax-enrichment-fn (view_1)
+            direction: OUT
+      - component_id: n_aegis_risk_prod_risk_internal_ilb
+        container_id: zone_exposure_zone_internal_sub_aegis_net_host_europe_west4_ew4_risk_compute_subnet
+        column: 7
+      - component_id: n_aegis_commerce_prod_domain_events_bus
+        container_id: zone_exposure_zone_private_proj_aegis_commerce_prod
+        column: 7
+      - component_id: n_aegis_commerce_prod_commerce_orders_sql
+        container_id: zone_psa_zone_private_reg_vpc_aegis_net_host_aegis_zero_trust_vpc_europe_west1_p940400abcdef12_tp
+        column: 7
+        off_page_refs:
+          - target_view_id: view_1
+            label: aegis-admin-portal (+1 in view_1)
+            direction: IN
+      - component_id: n_aegis_risk_prod_fraud_alert_dispatcher
+        container_id: zone_exposure_zone_private_sub_aegis_net_host_europe_west4_ew4_risk_compute_subnet
+        column: 8
+      - component_id: n_aegis_risk_prod_risk_policy_engine
+        container_id: zone_exposure_zone_private_sub_aegis_net_host_europe_west4_ew4_risk_compute_subnet
+        column: 8
+      - component_id: n_aegis_risk_prod_risk_compliance_mart
+        container_id: zone_exposure_zone_private_proj_aegis_risk_prod
+        column: 9
+      - component_id: n_aegis_risk_prod_gemini_4_carbon
+        container_id: zone_exposure_zone_private_proj_aegis_risk_prod
+        column: 9
+      - component_id: n_aegis_risk_prod_risk_features_alloydb
+        container_id: zone_psa_zone_private_reg_vpc_aegis_net_host_aegis_zero_trust_vpc_europe_west4_p940400abcdef12_tp
+        column: 9
+    edges:
+      - from: n_aegis_commerce_prod_commerce_audit_dw
+        to: n_aegis_risk_prod_risk_compliance_mart
+        verb: BQ lineage
+        flow_kind: RUNTIME
+        semantic_tag: data
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - 47d31fd3c674d0a6
+      - from: n_aegis_commerce_prod_domain_events_bus
+        to: n_aegis_commerce_prod_domain_events_dlq
+        verb: Dead-letter
+        flow_kind: RUNTIME
+        semantic_tag: dlq
+        is_retry_or_dlq: true
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - 719cf6bc54d6e8d2
+      - from: n_aegis_commerce_prod_domain_events_bus
+        to: n_aegis_risk_prod_fraud_alert_dispatcher
+        verb: Pub/Sub push
+        flow_kind: RUNTIME
+        semantic_tag: async
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - ce410a0a762e06fb
+      - from: n_aegis_commerce_prod_domain_events_dlq
+        to: n_aegis_risk_prod_fraud_alert_dispatcher
+        verb: DLQ alert push
+        flow_kind: RUNTIME
+        semantic_tag: dlq
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - d0dd4c3e6d68bd76
+      - from: n_aegis_commerce_prod_order_orchestrator_svc
+        to: n_aegis_commerce_prod_commerce_orders_sql
+        verb: Writes orders
+        flow_kind: RUNTIME
+        semantic_tag: data
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - 74dbfe49861bdaa7
+      - from: n_aegis_commerce_prod_order_orchestrator_svc
+        to: n_aegis_commerce_prod_domain_events_bus
+        verb: Publishes
+        flow_kind: RUNTIME
+        semantic_tag: async
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - c04024bc376acc1f
+      - from: n_aegis_commerce_prod_order_orchestrator_svc
+        to: n_aegis_risk_prod_risk_internal_ilb
+        verb: gRPC risk chk
+        flow_kind: RUNTIME
+        semantic_tag: traffic
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - fa225e5b45452ab2
+      - from: n_aegis_commerce_prod_pci_compliance_auditor
+        to: n_aegis_commerce_prod_commerce_audit_dw
+        verb: Exports audit
+        flow_kind: RUNTIME
+        semantic_tag: data
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - 09b86fc857cf6681
+      - from: n_aegis_commerce_prod_pci_compliance_auditor
+        to: n_aegis_commerce_prod_commerce_orders_sql
+        verb: Audits SQL
+        flow_kind: RUNTIME
+        semantic_tag: data
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - 7af93fc1108dbc59
       - from: n_aegis_delivery_sec_aegis_progressive_deploy
         to: n_aegis_risk_prod_risk_policy_engine
         verb: Deploys Run
@@ -1998,25 +2072,33 @@ views:
         provenance: VERIFIED
         evidence_edge_ids:
           - 1581f6d5dda107c0
-      - from: n_aegis_delivery_sec_aegis_signed_containers
-        to: n_aegis_delivery_sec_aegis_progressive_deploy
-        verb: Supplies image
-        flow_kind: CICD
-        semantic_tag: cicd
-        provenance: VERIFIED
-        evidence_edge_ids:
-          - cf74ba3b9a41f393
       - from: n_aegis_risk_prod_fraud_alert_dispatcher
         to: n_aegis_risk_prod_risk_compliance_mart
-        verb: Logs incidents
+        verb: Logs incident
         flow_kind: RUNTIME
         semantic_tag: data
         provenance: VERIFIED
         evidence_edge_ids:
           - 8014da3af01db8e5
+      - from: n_aegis_risk_prod_montecarlo_risk_batch
+        to: n_aegis_risk_prod_risk_compliance_mart
+        verb: Writes scores
+        flow_kind: RUNTIME
+        semantic_tag: data
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - a716254fbde0c273
+      - from: n_aegis_risk_prod_montecarlo_risk_batch
+        to: n_aegis_risk_prod_risk_features_alloydb
+        verb: Batch read
+        flow_kind: RUNTIME
+        semantic_tag: data
+        provenance: VERIFIED
+        evidence_edge_ids:
+          - 0d25c3f9912c3fa8
       - from: n_aegis_risk_prod_risk_internal_ilb
         to: n_aegis_risk_prod_risk_policy_engine
-        verb: Routes ILB
+        verb: ILB route
         flow_kind: RUNTIME
         semantic_tag: traffic
         provenance: VERIFIED
@@ -2024,7 +2106,7 @@ views:
           - a25f8e97b666fe91
       - from: n_aegis_risk_prod_risk_policy_engine
         to: n_aegis_risk_prod_gemini_4_carbon
-        verb: Infers AI risk
+        verb: AI inference
         flow_kind: RUNTIME
         semantic_tag: traffic
         provenance: VERIFIED

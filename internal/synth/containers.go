@@ -24,19 +24,21 @@ type containerBuilder struct {
 	containerByBackedURI map[string]string
 	projectByID          map[string]extract.ProjectNode
 	vpcURIByProj         map[string]string
+	vpcByURI             map[string]extract.FactResource
 	subnetByURI          map[string]extract.FactResource
 	clusterByURI         map[string]extract.FactResource
 	connectorByURI       map[string]extract.FactResource
 	subExposureByURI     map[string]string
 }
 
-func newContainerBuilder(facts *extract.FactsFile, resByURI map[string]extract.FactResource) *containerBuilder {
+func newContainerBuilder(facts *extract.FactsFile, structuralByURI, resByURI map[string]extract.FactResource) *containerBuilder {
 	cb := &containerBuilder{
 		resByURI:             resByURI,
 		byID:                 make(map[string]*manifest.Container),
 		containerByBackedURI: make(map[string]string),
 		projectByID:          make(map[string]extract.ProjectNode),
 		vpcURIByProj:         make(map[string]string),
+		vpcByURI:             make(map[string]extract.FactResource),
 		subnetByURI:          make(map[string]extract.FactResource),
 		clusterByURI:         make(map[string]extract.FactResource),
 		connectorByURI:       make(map[string]extract.FactResource),
@@ -44,7 +46,7 @@ func newContainerBuilder(facts *extract.FactsFile, resByURI map[string]extract.F
 	}
 
 	serviceProjectsByHost := cb.indexHierarchy(facts.Hierarchy)
-	vpcs, subnets, clusters := cb.indexStructuralAssets(resByURI)
+	vpcs, subnets, clusters := cb.indexStructuralAssets(structuralByURI, resByURI)
 
 	cb.addHierarchyContainers(facts.Hierarchy, serviceProjectsByHost)
 	for _, r := range vpcs {
@@ -74,14 +76,20 @@ func (cb *containerBuilder) indexHierarchy(h extract.Hierarchy) map[string][]str
 	return serviceProjectsByHost
 }
 
-func (cb *containerBuilder) indexStructuralAssets(resByURI map[string]extract.FactResource) (vpcs, subnets, clusters []extract.FactResource) {
+func (cb *containerBuilder) indexStructuralAssets(structuralByURI, resByURI map[string]extract.FactResource) (vpcs, subnets, clusters []extract.FactResource) {
 	for _, r := range resByURI {
+		if !r.IsExternal && r.AssetType == "vpcaccess.googleapis.com/Connector" {
+			cb.connectorByURI[r.URI] = r
+		}
+	}
+	for _, r := range structuralByURI {
 		if r.IsExternal {
 			continue
 		}
 		switch r.AssetType {
 		case assetComputeNetwork:
 			vpcs = append(vpcs, r)
+			cb.vpcByURI[r.URI] = r
 			if cb.vpcURIByProj[r.ProjectID] == "" || r.URI < cb.vpcURIByProj[r.ProjectID] {
 				cb.vpcURIByProj[r.ProjectID] = r.URI
 			}
@@ -91,8 +99,6 @@ func (cb *containerBuilder) indexStructuralAssets(resByURI map[string]extract.Fa
 		case "container.googleapis.com/Cluster":
 			clusters = append(clusters, r)
 			cb.clusterByURI[r.URI] = r
-		case "vpcaccess.googleapis.com/Connector":
-			cb.connectorByURI[r.URI] = r
 		}
 	}
 	byURI := func(a, b extract.FactResource) int { return cmp.Compare(a.URI, b.URI) }
@@ -255,13 +261,7 @@ func (cb *containerBuilder) ensureSubnet(r extract.FactResource) string {
 		return cid
 	}
 	vpcURI := cmp.Or(r.ParentURI, attrStr(r.Attributes, "vpc"))
-	var parentCID string
-	if vpcRes, ok := cb.resByURI[vpcURI]; ok {
-		vpcCID := cb.ensureVPC(vpcRes, nil)
-		parentCID = cb.ensureRegion(vpcCID, region)
-	} else {
-		parentCID = cb.ensureProject(r.ProjectID)
-	}
+	parentCID := cb.ensureVPCRegionOrProject(vpcURI, r.ProjectID, region)
 
 	exp := "PRIVATE"
 	purpose := attrStr(r.Attributes, "purpose")
@@ -305,12 +305,7 @@ func (cb *containerBuilder) ensureCluster(r extract.FactResource) string {
 		return cid
 	}
 	subnetURI := cmp.Or(r.ParentURI, attrStr(r.Attributes, "subnet"))
-	var parentCID string
-	if subRes, ok := cb.resByURI[subnetURI]; ok {
-		parentCID = cb.ensureSubnet(subRes)
-	} else {
-		parentCID = cb.ensureProject(r.ProjectID)
-	}
+	parentCID := cb.resolveClusterParentContainer(r, subnetURI)
 
 	var badges []string
 	if priv, ok := r.Attributes["private_nodes"].(bool); ok && priv {
@@ -332,6 +327,16 @@ func (cb *containerBuilder) ensureCluster(r extract.FactResource) string {
 		}},
 	})
 	return cid
+}
+
+func (cb *containerBuilder) resolveClusterParentContainer(r extract.FactResource, subnetURI string) string {
+	if subRes, ok := cb.subnetByURI[subnetURI]; ok {
+		return cb.ensureSubnet(subRes)
+	}
+	if stubSubCID, ok := cb.ensureStubSubnetFromURI(r.ProjectID, subnetURI, attrStr(r.Attributes, "vpc")); ok {
+		return stubSubCID
+	}
+	return cb.ensureProject(r.ProjectID)
 }
 
 func (cb *containerBuilder) ensureZone(parentCID string, kind manifest.ContainerKind, exp, qualifier, title, subtitle string, order int) string {
@@ -400,17 +405,26 @@ func (cb *containerBuilder) placePrimaryResource(r extract.FactResource, reg *ic
 	if cid, exp, ok := cb.placeVPCScopedResource(r); ok {
 		return cid, exp
 	}
+	if cid, exp, ok := cb.placeByResourceNetworkAttrs(r); ok {
+		return cid, exp
+	}
 	projCID := cb.ensureProject(r.ProjectID)
 	return cb.ensureZone(projCID, manifest.ContainerExposureZone, "PRIVATE", "", "Managed Services & Messaging", "", 80), "PRIVATE"
 }
 
 func (cb *containerBuilder) placeHybridGatewayOrHub(r extract.FactResource) (string, string, bool) {
 	if r.AssetType == "compute.googleapis.com/VpnGateway" ||
+		r.AssetType == "compute.googleapis.com/TargetVpnGateway" ||
 		r.AssetType == "compute.googleapis.com/VpnTunnel" ||
 		r.AssetType == "compute.googleapis.com/InterconnectAttachment" {
 		vpcURI := cmp.Or(attrStr(r.Attributes, "vpc"), r.ParentURI)
-		if vpcRes, ok := cb.resByURI[vpcURI]; ok && vpcRes.AssetType == assetComputeNetwork {
+		if vpcRes, ok := cb.vpcByURI[vpcURI]; ok {
 			vpcCID := cb.ensureVPC(vpcRes, nil)
+			regCID := cb.ensureRegion(vpcCID, regionFromLocation(r.Location))
+			return cb.ensureZone(regCID, manifest.ContainerHybridZone, "PRIVATE", "", "Hybrid Connectivity (VPN / Interconnect)", "", 58), "PRIVATE", true
+		}
+		if hostProj, vpcName, ok := parseNetworkURI(vpcURI); ok && cb.resByURI[vpcURI].URI == "" {
+			vpcCID := cb.ensureStubVPC(r.ProjectID, hostProj, vpcName)
 			regCID := cb.ensureRegion(vpcCID, regionFromLocation(r.Location))
 			return cb.ensureZone(regCID, manifest.ContainerHybridZone, "PRIVATE", "", "Hybrid Connectivity (VPN / Interconnect)", "", 58), "PRIVATE", true
 		}
@@ -439,7 +453,11 @@ func (cb *containerBuilder) placeSubnetOrConnectorResource(r extract.FactResourc
 		return "", "", false
 	}
 	subCID := cb.ensureSubnet(subRes)
-	exp := classifyResourceExposure(r, cb.subExposureByURI[subnetURI])
+	return cb.placeInSubnetZone(subCID, r, cb.subExposureByURI[subnetURI])
+}
+
+func (cb *containerBuilder) placeInSubnetZone(subCID string, r extract.FactResource, defaultExposure string) (string, string, bool) {
+	exp := classifyResourceExposure(r, defaultExposure)
 	zoneTitle, order := "Private Workloads", 64
 	switch exp {
 	case "PUBLIC":
@@ -478,7 +496,7 @@ func (cb *containerBuilder) placeLoadBalancerResource(r extract.FactResource) (s
 		exp, zoneTitle = "PUBLIC", "Public Edge Ingress"
 	}
 	if vpcURI := cb.findProjectVPC(r.ProjectID); vpcURI != "" {
-		if vpcRes, okV := cb.resByURI[vpcURI]; okV {
+		if vpcRes, okV := cb.vpcByURI[vpcURI]; okV {
 			vpcCID := cb.ensureVPC(vpcRes, nil)
 			return cb.ensureZone(vpcCID, manifest.ContainerExposureZone, exp, lbScheme, zoneTitle, lbScheme, 45), exp, true
 		}
@@ -489,11 +507,132 @@ func (cb *containerBuilder) placeLoadBalancerResource(r extract.FactResource) (s
 
 func (cb *containerBuilder) placeVPCScopedResource(r extract.FactResource) (string, string, bool) {
 	vpcURI := cmp.Or(attrStr(r.Attributes, "vpc"), r.ParentURI)
-	if vpcRes, ok := cb.resByURI[vpcURI]; ok && vpcRes.AssetType == assetComputeNetwork {
+	if vpcRes, ok := cb.vpcByURI[vpcURI]; ok {
 		parentCID := cb.ensureVPCRegionOrProject(vpcURI, vpcRes.ProjectID, regionFromLocation(r.Location))
 		return cb.ensureZone(parentCID, manifest.ContainerExposureZone, "PRIVATE", "", "Private VPC Services", "", 72), "PRIVATE", true
 	}
 	return "", "", false
+}
+
+func (cb *containerBuilder) placeByResourceNetworkAttrs(r extract.FactResource) (string, string, bool) {
+	if r.AssetType == assetComputeNetwork || r.AssetType == "compute.googleapis.com/Subnetwork" {
+		return "", "", false
+	}
+	rawSubnet, rawVPC := cb.extractRawNetworkURIs(r)
+	if subCID, ok := cb.ensureStubSubnetFromURI(r.ProjectID, rawSubnet, rawVPC); ok {
+		return cb.placeInSubnetZone(subCID, r, "PRIVATE")
+	}
+	if hostProj, vpcName, ok := parseNetworkURI(rawVPC); ok && cb.resByURI[rawVPC].URI == "" {
+		vpcCID := cb.ensureStubVPC(r.ProjectID, hostProj, vpcName)
+		regCID := cb.ensureRegion(vpcCID, regionFromLocation(r.Location))
+		return cb.ensureZone(regCID, manifest.ContainerExposureZone, "PRIVATE", "", "Private VPC Services", "", 72), "PRIVATE", true
+	}
+	return "", "", false
+}
+
+func (cb *containerBuilder) extractRawNetworkURIs(r extract.FactResource) (subnetURI, vpcURI string) {
+	subnetURI = attrStr(r.Attributes, "subnet")
+	if subnetURI == "" {
+		if _, _, _, ok := parseSubnetURI(r.ParentURI); ok {
+			subnetURI = r.ParentURI
+		} else if conn, okC := cb.connectorByURI[r.ParentURI]; okC {
+			subnetURI = cmp.Or(attrStr(conn.Attributes, "subnet"), conn.ParentURI)
+		}
+	}
+	vpcURI = attrStr(r.Attributes, "vpc")
+	if vpcURI == "" {
+		if _, _, ok := parseNetworkURI(r.ParentURI); ok {
+			vpcURI = r.ParentURI
+		} else if conn, okC := cb.connectorByURI[r.ParentURI]; okC {
+			vpcURI = attrStr(conn.Attributes, "vpc")
+		}
+	}
+	return subnetURI, vpcURI
+}
+
+func (cb *containerBuilder) ensureStubSubnetFromURI(projID, subnetURI, vpcURI string) (string, bool) {
+	hostProj, region, subnetName, ok := parseSubnetURI(subnetURI)
+	if !ok || cb.resByURI[subnetURI].URI != "" {
+		return "", false
+	}
+	vpcName := ""
+	if vpProj, vpName, okV := parseNetworkURI(vpcURI); okV && vpProj == hostProj && cb.resByURI[vpcURI].URI == "" {
+		vpcName = vpName
+	}
+	vpcCID := cb.ensureStubVPC(projID, hostProj, vpcName)
+	regCID := cb.ensureRegion(vpcCID, region)
+	subCID := fmt.Sprintf("sub_stub_%s_%s_%s", sanitizeID(vpcCID), sanitizeID(region), sanitizeID(subnetName))
+	cb.addContainer(manifest.Container{
+		ID:                subCID,
+		Kind:              manifest.ContainerSubnet,
+		Exposure:          "PRIVATE",
+		Title:             "Subnet: " + subnetName,
+		ParentContainerID: regCID,
+		Badges:            []string{"PRIVATE"},
+		OrderHint:         62,
+	})
+	return subCID, true
+}
+
+func (cb *containerBuilder) ensureStubVPC(projID, hostProj, vpcName string) string {
+	projCID := cb.ensureProject(projID)
+	cid := fmt.Sprintf("vpc_stub_%s_%s", sanitizeID(projID), sanitizeID(hostProj))
+	title := fmt.Sprintf("Shared VPC (%s)", hostProj)
+	if vpcName != "" {
+		cid += "_" + sanitizeID(vpcName)
+		title = "VPC: " + vpcName
+	}
+	var subtitle string
+	var badges []string
+	if hostProj != "" && hostProj != projID {
+		subtitle = "Host: " + hostProj
+		badges = []string{fmt.Sprintf("Shared VPC (%s)", hostProj)}
+	}
+	cb.addContainer(manifest.Container{
+		ID:                cid,
+		Kind:              manifest.ContainerVPC,
+		Title:             title,
+		Subtitle:          subtitle,
+		ParentContainerID: projCID,
+		Badges:            badges,
+		OrderHint:         40,
+	})
+	return cid
+}
+
+func parseSubnetURI(uri string) (proj, region, name string, ok bool) {
+	rest, ok := cutAfterProjectsSegment(uri)
+	if !ok {
+		return "", "", "", false
+	}
+	proj, rest, ok = strings.Cut(rest, "/regions/")
+	if !ok || proj == "" {
+		return "", "", "", false
+	}
+	region, name, ok = strings.Cut(rest, "/subnetworks/")
+	if !ok || region == "" || name == "" || strings.Contains(name, "/") {
+		return "", "", "", false
+	}
+	return proj, region, name, true
+}
+
+func parseNetworkURI(uri string) (proj, name string, ok bool) {
+	rest, ok := cutAfterProjectsSegment(uri)
+	if !ok {
+		return "", "", false
+	}
+	proj, name, ok = strings.Cut(rest, "/global/networks/")
+	if !ok || proj == "" || name == "" || strings.Contains(name, "/") {
+		return "", "", false
+	}
+	return proj, name, true
+}
+
+func cutAfterProjectsSegment(uri string) (string, bool) {
+	if _, rest, ok := strings.Cut(uri, "/projects/"); ok {
+		return rest, true
+	}
+	return strings.CutPrefix(uri, "projects/")
 }
 
 // classifyResourceExposure applies exact enum matching (never strings.Contains(ing, "ALL")).
@@ -529,8 +668,12 @@ func (cb *containerBuilder) findProjectVPC(projectID string) string {
 }
 
 func (cb *containerBuilder) ensureVPCRegionOrProject(vpcURI, projectID, region string) string {
-	if vpcRes, ok := cb.resByURI[vpcURI]; ok && vpcRes.AssetType == assetComputeNetwork {
+	if vpcRes, ok := cb.vpcByURI[vpcURI]; ok {
 		vpcCID := cb.ensureVPC(vpcRes, nil)
+		return cb.ensureRegion(vpcCID, region)
+	}
+	if hostProj, vpcName, ok := parseNetworkURI(vpcURI); ok && cb.resByURI[vpcURI].URI == "" {
+		vpcCID := cb.ensureStubVPC(projectID, hostProj, vpcName)
 		return cb.ensureRegion(vpcCID, region)
 	}
 	return cb.ensureProject(projectID)

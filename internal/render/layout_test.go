@@ -1109,3 +1109,280 @@ func TestHeadlessChromePillBorderClearanceAndAuditThreshold(t *testing.T) {
 		t.Fatalf("expected pill_border_collision when pill is < 6.0 CSS px from border, got %v", colErr)
 	}
 }
+
+func buildGenTestDenseAndFanOutManifest() *manifest.Manifest {
+	containers := []manifest.Container{
+		{ID: "proj", Title: "roiback-dwh-ai-prod", Kind: manifest.ContainerProject, OrderHint: 10},
+		{ID: "vpc", Title: "vpc-analytics", Kind: manifest.ContainerVPC, ParentContainerID: "proj", OrderHint: 20},
+		{ID: "sub_workloads", Title: "europe-west1 / sub-workloads", Kind: manifest.ContainerSubnet, Exposure: "PRIVATE", ParentContainerID: "vpc", OrderHint: 30},
+		{ID: "managed", Title: "Managed Services & Messaging", Kind: manifest.ContainerExposureZone, Exposure: "PRIVATE", ParentContainerID: "proj", OrderHint: 80},
+	}
+
+	comps := []manifest.Component{
+		{
+			ID: "ext_owner", Title: "External DWH Governance Principal", IconKey: "project_cohort",
+			ComponentKind: manifest.KindExternalCaller, ProjectID: "external",
+			BackedBy: []manifest.BackedResource{{URI: "//iam/ext_owner", AssetType: "iam.googleapis.com/ServiceAccount", ProjectID: "external"}},
+		},
+		layoutComp("ing_api"),
+		layoutComp("etl_worker"),
+		layoutComp("ml_scorer"),
+		layoutComp("sync_job"),
+	}
+
+	v0Placements := []manifest.Placement{
+		{ComponentID: "ing_api", ContainerID: "sub_workloads", Column: 1},
+		{ComponentID: "etl_worker", ContainerID: "sub_workloads", Column: 2},
+		{ComponentID: "ml_scorer", ContainerID: "sub_workloads", Column: 3},
+		{ComponentID: "sync_job", ContainerID: "sub_workloads", Column: 3},
+	}
+
+	// Add 65 cards to Managed Services & Messaging (12 BQ datasets + 53 zero-degree buckets/topics/datasets across columns 0..5).
+	for i := 1; i <= 12; i++ {
+		id := fmt.Sprintf("bq_ds_%02d", i)
+		comps = append(comps, manifest.Component{
+			ID: id, Title: fmt.Sprintf("analytics_mart_%02d", i), Subtitle: "BigQuery Dataset",
+			IconKey: "bigquery", ComponentKind: manifest.KindDatastore, ProjectID: "p",
+			BackedBy: []manifest.BackedResource{{URI: "//bq/" + id, AssetType: "bigquery.googleapis.com/Dataset", ProjectID: "p"}},
+		})
+		v0Placements = append(v0Placements, manifest.Placement{ComponentID: id, ContainerID: "managed", Column: 3 + (i % 3)})
+	}
+	for i := 1; i <= 53; i++ {
+		id := fmt.Sprintf("idle_svc_%02d", i)
+		comps = append(comps, manifest.Component{
+			ID: id, Title: fmt.Sprintf("archive_bucket_%02d", i), Subtitle: "Cloud Storage Bucket",
+			IconKey: "cloud_storage", ComponentKind: manifest.KindDatastore, ProjectID: "p",
+			BackedBy: []manifest.BackedResource{{URI: "//gcs/" + id, AssetType: "storage.googleapis.com/Bucket", ProjectID: "p"}},
+		})
+		v0Placements = append(v0Placements, manifest.Placement{ComponentID: id, ContainerID: "managed", Column: i % 6})
+	}
+
+	v0Edges := []manifest.Edge{
+		{From: "ing_api", To: "etl_worker", Verb: "Streams events", FlowKind: manifest.FlowRuntime, SemanticTag: "ingress", Provenance: manifest.ProvenanceVerified, EvidenceEdgeIDs: []string{"e1"}},
+		{From: "etl_worker", To: "ml_scorer", Verb: "Triggers score", FlowKind: manifest.FlowRuntime, SemanticTag: "async", Provenance: manifest.ProvenanceVerified, EvidenceEdgeIDs: []string{"e2"}},
+		{From: "etl_worker", To: "bq_ds_01", Verb: "Writes curated", FlowKind: manifest.FlowRuntime, SemanticTag: "data", Provenance: manifest.ProvenanceVerified, EvidenceEdgeIDs: []string{"e3"}},
+		{From: "ml_scorer", To: "bq_ds_02", Verb: "Writes scores", FlowKind: manifest.FlowRuntime, SemanticTag: "data", Provenance: manifest.ProvenanceVerified, EvidenceEdgeIDs: []string{"e4"}},
+		{From: "sync_job", To: "bq_ds_03", Verb: "Exports mart", FlowKind: manifest.FlowRuntime, SemanticTag: "data", Provenance: manifest.ProvenanceVerified, EvidenceEdgeIDs: []string{"e5"}},
+	}
+
+	v1Placements := []manifest.Placement{
+		{ComponentID: "ext_owner", Column: 0},
+		{ComponentID: "etl_worker", ContainerID: "sub_workloads", Column: 1},
+	}
+	v1Edges := []manifest.Edge{
+		{From: "etl_worker", To: "bq_ds_01", Verb: "Writes curated", FlowKind: manifest.FlowRuntime, SemanticTag: "data", Provenance: manifest.ProvenanceVerified, EvidenceEdgeIDs: []string{"e3"}},
+	}
+	for i := 1; i <= 12; i++ {
+		id := fmt.Sprintf("bq_ds_%02d", i)
+		v1Placements = append(v1Placements, manifest.Placement{ComponentID: id, ContainerID: "managed", Column: 2})
+		v1Edges = append(v1Edges, manifest.Edge{
+			From: "ext_owner", To: id, Verb: "Data owner", FlowKind: manifest.FlowRuntime,
+			SemanticTag: "data", Provenance: manifest.ProvenanceVerified, EvidenceEdgeIDs: []string{fmt.Sprintf("ev_bq_%d", i)},
+		})
+	}
+
+	v2Placements := []manifest.Placement{
+		{ComponentID: "ing_api", ContainerID: "sub_workloads", Column: 1},
+		{ComponentID: "etl_worker", ContainerID: "sub_workloads", Column: 2},
+		{ComponentID: "ml_scorer", ContainerID: "sub_workloads", Column: 3},
+		{ComponentID: "sync_job", ContainerID: "sub_workloads", Column: 3},
+	}
+	for i := 1; i <= 53; i++ {
+		id := fmt.Sprintf("idle_svc_%02d", i)
+		v2Placements = append(v2Placements, manifest.Placement{ComponentID: id, ContainerID: "managed", Column: i % 6})
+	}
+
+	var trans []manifest.TransversalItem
+	for i := 1; i <= 6; i++ {
+		trans = append(trans, manifest.TransversalItem{
+			ID: fmt.Sprintf("sa_%d", i), Category: "IAM_SA", AssetType: "iam.googleapis.com/ServiceAccount",
+			DisplayName: fmt.Sprintf("dwh-worker-%02d@roiback-dwh.iam.gserviceaccount.com", i), ProjectID: "p",
+		})
+	}
+	for i := 1; i <= 4; i++ {
+		trans = append(trans, manifest.TransversalItem{
+			ID: fmt.Sprintf("obs_%d", i), Category: "OBSERVABILITY", AssetType: "logging.googleapis.com/LogSink",
+			DisplayName: fmt.Sprintf("audit-sink-%02d", i), ProjectID: "p",
+		})
+	}
+	for i := 1; i <= 4; i++ {
+		trans = append(trans, manifest.TransversalItem{
+			ID: fmt.Sprintf("fw_%d", i), Category: "FIREWALL_ARMOR", AssetType: "compute.googleapis.com/Firewall",
+			DisplayName: fmt.Sprintf("allow-internal-analytics-%02d", i), ProjectID: "p",
+		})
+	}
+
+	return &manifest.Manifest{
+		SchemaVersion:            manifest.SchemaVersion,
+		Containers:               containers,
+		Components:               comps,
+		TransversalItems:         trans,
+		SuppressedPlumbingCounts: map[string]int{"compute.googleapis.com/Route": 12, "compute.googleapis.com/Subnetwork": 4},
+		Views: []manifest.View{
+			{
+				ID: manifest.SystemIndexViewID, Title: "DWH Overview", Archetype: manifest.ArchetypeLayeredFlow,
+				AccentMode: manifest.AccentRuntime, IncludeTransversalPanel: true,
+				ContainerIDs: []string{"proj", "vpc", "sub_workloads", "managed"},
+				Placements:   v0Placements, Edges: v0Edges,
+			},
+			{
+				ID: "bq_dataset_ownership", Title: "BigQuery Dataset Ownership", Archetype: manifest.ArchetypeLayeredFlow,
+				AccentMode:   manifest.AccentRuntime,
+				ContainerIDs: []string{"proj", "vpc", "sub_workloads", "managed"},
+				Placements:   v1Placements, Edges: v1Edges,
+			},
+			{
+				ID: "dwh_storage_catalog", Title: "DWH Storage & Runtime Catalog", Archetype: manifest.ArchetypeLayeredFlow,
+				AccentMode:   manifest.AccentRuntime,
+				ContainerIDs: []string{"proj", "vpc", "sub_workloads", "managed"},
+				Placements:   v2Placements,
+				Edges: []manifest.Edge{
+					{From: "ing_api", To: "etl_worker", Verb: "Streams events", FlowKind: manifest.FlowRuntime, SemanticTag: "ingress", Provenance: manifest.ProvenanceVerified, EvidenceEdgeIDs: []string{"e1"}},
+					{From: "etl_worker", To: "ml_scorer", Verb: "Triggers score", FlowKind: manifest.FlowRuntime, SemanticTag: "async", Provenance: manifest.ProvenanceVerified, EvidenceEdgeIDs: []string{"e2"}},
+				},
+			},
+		},
+	}
+}
+
+func findPreparedContainer(nodes []PreparedContainerNode, id string) *PreparedContainerNode {
+	for i := range nodes {
+		if nodes[i].ID == id {
+			return &nodes[i]
+		}
+		if got := findPreparedContainer(nodes[i].Children, id); got != nil {
+			return got
+		}
+	}
+	return nil
+}
+
+func TestHeadlessChromeGenTestDenseManagedWrappingAndSub20BusBundling(t *testing.T) {
+	chromePath := requireChromeForTest(t)
+	reg := loadTestIcons(t)
+	m := buildGenTestDenseAndFanOutManifest()
+
+	// Verify PrepareDocument orders connected lanes ahead of disconnected lanes and configures WrapLaneCols.
+	doc := mustPrepare(t, m, reg)
+	managedNode := findPreparedContainer(doc.Views[0].RootContainers, "managed")
+	if managedNode == nil || managedNode.WrapLaneCols < 3 || managedNode.StackVertical {
+		t.Fatalf("expected managed leaf container to wrap lanes (>=3 cols, StackVertical=false), got %+v", managedNode)
+	}
+	connectedSet := map[string]bool{"bq_ds_01": true, "bq_ds_02": true, "bq_ds_03": true}
+	seenDisconnectedLane := false
+	for idx, lane := range managedNode.DirectLanes {
+		hasConn := slices.ContainsFunc(lane.Cards, func(c PreparedCard) bool { return connectedSet[c.ComponentID] })
+		if !hasConn {
+			seenDisconnectedLane = true
+		} else if seenDisconnectedLane {
+			t.Fatalf("connected lane %d appeared after disconnected lane in leaf container", idx)
+		}
+	}
+
+	outDir := t.TempDir()
+	summary, err := Render(context.Background(), m, reg, RenderOptions{
+		Formats:    []Format{FormatPNG, FormatHTML},
+		OutputDir:  outDir,
+		ChromePath: chromePath,
+	})
+	if err != nil {
+		t.Fatalf("Render gen-test reproduction failed: %v", err)
+	}
+	if summary.GeometryReport == nil || !summary.GeometryReport.AllPass() {
+		t.Fatalf("expected GeometryReport.AllPass() == true, got %+v", summary.GeometryReport)
+	}
+
+	// View 0 assertions: 69 nodes (4 VPC workloads + 65 managed cards), zero collisions, balanced AR in [0.50, 2.45].
+	vr0 := summary.GeometryReport.Views[0]
+	if len(vr0.NodeBoxes) != 69 {
+		t.Fatalf("expected 69 NodeBoxes in View 0, got %d", len(vr0.NodeBoxes))
+	}
+	if vr0.AspectRatio < 0.50 || vr0.AspectRatio > 2.45 {
+		t.Fatalf("View 0 AspectRatio = %.3f, want inside [0.50, 2.45]", vr0.AspectRatio)
+	}
+
+	// View 1 assertions: 13 total edges (< 20) must bundle 12 "Data owner" edges into 1 bus pill + 1 singleton pill = 2 LabelBoxes.
+	vr1 := summary.GeometryReport.Views[1]
+	if len(vr1.UnplacedLabels) != 0 {
+		t.Fatalf("expected 0 unplaced_labels in View 1, got %v", vr1.UnplacedLabels)
+	}
+	if len(vr1.LabelBoxes) != 2 {
+		t.Fatalf("View 1 LabelBoxes count = %d, want 2 (bundled Data owner + Writes curated): %+v", len(vr1.LabelBoxes), vr1.LabelBoxes)
+	}
+	hasBundledOwner := slices.ContainsFunc(vr1.LabelBoxes, func(b Box) bool { return strings.Contains(b.ID, "Data owner (12×)") })
+	hasWorkloadVerb := slices.ContainsFunc(vr1.LabelBoxes, func(b Box) bool { return strings.Contains(b.ID, "Writes curated") })
+	if !hasBundledOwner || !hasWorkloadVerb {
+		t.Fatalf("expected bundled 'Data owner (12×)' and 'Writes curated' pills, got %+v", vr1.LabelBoxes)
+	}
+}
+
+func TestHeadlessChromeBottomGovernanceGridAndARPingPongGuards(t *testing.T) {
+	chromePath := requireChromeForTest(t)
+	reg := loadTestIcons(t)
+
+	// 6 lanes (<= 6 pre-wrap threshold) inside Managed Services on a wide diagram triggers:
+	// 1. shouldDockGovBottom (m.ar > 2.35) -> multi-column .dock-bottom > .governance-panel grid.
+	// 2. narrowWideStage stepping --lane-cols down (6 -> 5 -> 4...) instead of .stack-vertical.
+	containers := []manifest.Container{
+		{ID: "proj", Title: "wide-gov-proj", Kind: manifest.ContainerProject, OrderHint: 10},
+		{ID: "managed", Title: "Managed Services & Messaging", Kind: manifest.ContainerExposureZone, Exposure: "PRIVATE", ParentContainerID: "proj", OrderHint: 20},
+	}
+	var placements []manifest.Placement
+	for col := range 6 {
+		id := fmt.Sprintf("svc_col_%d", col)
+		placements = append(placements, manifest.Placement{ComponentID: id, ContainerID: "managed", Column: col})
+	}
+	m := layoutManifest(containers, manifest.View{
+		ID: manifest.SystemIndexViewID, Title: "Wide Governance & Lane Stepping",
+		Archetype: manifest.ArchetypeLayeredFlow, AccentMode: manifest.AccentRuntime,
+		IncludeTransversalPanel: true,
+		ContainerIDs:            []string{"proj", "managed"},
+		Placements:              placements,
+		Edges:                   []manifest.Edge{runtimeEdge("svc_col_0", "svc_col_1")},
+	})
+	m.TransversalItems = []manifest.TransversalItem{
+		{ID: "sa1", Category: "IAM_SA", AssetType: "iam.googleapis.com/ServiceAccount", DisplayName: "sa-runtime@wide.iam.gserviceaccount.com", ProjectID: "p"},
+		{ID: "obs1", Category: "OBSERVABILITY", AssetType: "logging.googleapis.com/LogSink", DisplayName: "central-audit-sink", ProjectID: "p"},
+		{ID: "fw1", Category: "FIREWALL_ARMOR", AssetType: "compute.googleapis.com/Firewall", DisplayName: "allow-health-checks", ProjectID: "p"},
+	}
+	m.SuppressedPlumbingCounts = map[string]int{"compute.googleapis.com/Route": 9}
+
+	raw, err := BuildHTML(m, reg)
+	if err != nil {
+		t.Fatalf("BuildHTML: %v", err)
+	}
+
+	type domCheck struct {
+		OK            bool    `json:"ok"`
+		DockedBottom  bool    `json:"dockedBottom"`
+		GovColXs      int     `json:"govColXs"`
+		StackVertical bool    `json:"stackVertical"`
+		WrapLanes     bool    `json:"wrapLanes"`
+		LaneCols      int     `json:"laneCols"`
+		AR            float64 `json:"ar"`
+	}
+	got := evalRoutedPage[domCheck](t, chromePath, raw, `window.__GCP_ARCH_RENDER_PROMISE__.then(r => {
+		const vb = document.querySelector('.view-body');
+		const body = document.querySelector('.arch-box[data-container-id="managed"] > .arch-box-body');
+		const cells = Array.from(document.querySelectorAll('.governance-panel .gov-group, .governance-panel .gov-footer'));
+		const xs = new Set(cells.map(el => Math.round(el.getBoundingClientRect().left / 20)));
+		return {
+			ok: r.ok,
+			dockedBottom: vb.classList.contains('dock-bottom'),
+			govColXs: xs.size,
+			stackVertical: body.classList.contains('stack-vertical'),
+			wrapLanes: body.classList.contains('wrap-lanes'),
+			laneCols: parseInt(body.style.getPropertyValue('--lane-cols') || '6', 10),
+			ar: r.viewReports[0].aspect_ratio
+		};
+	})`)
+	if !got.OK || !got.DockedBottom || got.GovColXs < 3 {
+		t.Fatalf("expected bottom-docked governance panel with >= 3 side-by-side grid columns, got %+v", got)
+	}
+	if got.StackVertical || !got.WrapLanes || got.LaneCols < 2 || got.LaneCols >= 6 {
+		t.Fatalf("expected narrowWideStage to wrap 6 lanes into 2..5 columns without stack-vertical, got %+v", got)
+	}
+	if got.AR < 0.45 || got.AR > 2.35 {
+		t.Fatalf("expected balanced aspect ratio in [0.45, 2.35], got %.3f", got.AR)
+	}
+}

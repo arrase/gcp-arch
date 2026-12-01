@@ -26,6 +26,7 @@ type edgeBuilder struct {
 	cb                  *containerBuilder
 	resByURI            map[string]extract.FactResource
 	resolveRep          func(string) string
+	pureNetwork         bool
 }
 
 func (eb *edgeBuilder) nodeAt(id string) *skeletonNode {
@@ -154,15 +155,26 @@ func (eb *edgeBuilder) attachTransversalEdge(
 	if cn == nil {
 		return
 	}
-	if badge, hasBadge := transversalBadge(ti); hasBadge {
+	if badge, hasBadge := eb.transversalBadge(ti); hasBadge {
 		addUniqueBadge(cn, badge)
 	}
 }
 
-func transversalBadge(ti *manifest.TransversalItem) (manifest.ComponentBadge, bool) {
+func (eb *edgeBuilder) transversalBadge(ti *manifest.TransversalItem) (manifest.ComponentBadge, bool) {
 	switch ti.Category {
 	case "IAM_SA":
-		return manifest.ComponentBadge{Kind: "sa", Label: "SA: " + shortSA(ti.DisplayName)}, true
+		if ti.AssetType == "iam.googleapis.com/WorkloadIdentityPool" || ti.AssetType == "iam.googleapis.com/WorkloadIdentityPoolProvider" {
+			return manifest.ComponentBadge{Kind: "sa", Label: "WIF: " + ti.DisplayName}, true
+		}
+		rawSA := ti.DisplayName
+		if len(ti.BackedBy) > 0 {
+			if em := attrStr(eb.resByURI[ti.BackedBy[0].URI].Attributes, "email"); em != "" {
+				rawSA = em
+			}
+		}
+		if sa := shortSA(rawSA); sa != "" {
+			return manifest.ComponentBadge{Kind: "sa", Label: "SA: " + sa}, true
+		}
 	case "KMS":
 		return manifest.ComponentBadge{Kind: "kms", Label: "KMS: " + ti.DisplayName}, true
 	case "SECRET":
@@ -379,6 +391,9 @@ func (eb *edgeBuilder) connectOrphanSkeletonNodes(
 	sortedEdges []extract.FactEdge,
 ) []skeletonEdge {
 	adder := newOrphanEdgeAdder(eb, edges)
+	if eb.pureNetwork && len(eb.nodes) >= 2 {
+		adder.connectPureNetworkNodes()
+	}
 	adder.connectContainerBridgedEdges(sortedEdges)
 	adder.connectSharedSAOrphans()
 	return adder.edges
@@ -496,9 +511,104 @@ func (a *orphanEdgeAdder) connectPrivateDNSZone(e extract.FactEdge) {
 		fmt.Sprintf("Private DNS zone %s attached to VPC %s", zoneNode.Title, a.eb.resByURI[e.ToURI].DisplayName))
 }
 
+func (a *orphanEdgeAdder) connectPureNetworkNodes() {
+	var routers, subnets, vpcs []skeletonNode
+	for _, n := range a.eb.nodes {
+		switch n.AssetType {
+		case "compute.googleapis.com/Router":
+			routers = append(routers, n)
+		case "compute.googleapis.com/Subnetwork":
+			subnets = append(subnets, n)
+		case assetComputeNetwork:
+			vpcs = append(vpcs, n)
+		}
+	}
+	a.connectPureNetworkRouters(routers, subnets, vpcs)
+	a.connectPureNetworkSubnetsToVPCs(subnets, vpcs)
+}
+
+func (a *orphanEdgeAdder) connectPureNetworkRouters(routers, subnets, vpcs []skeletonNode) {
+	if len(routers) == 0 {
+		return
+	}
+	for _, rtr := range routers {
+		if len(subnets) > 0 {
+			for _, sub := range a.matchingNetworkTargets(rtr, subnets, true) {
+				a.addInferred(rtr.ID, sub.ID, "Routes NAT", "traffic", manifest.FlowRuntime,
+					fmt.Sprintf("Cloud Router %s provides routing/NAT for subnet %s", rtr.Title, sub.Title))
+			}
+			continue
+		}
+		for _, vpc := range a.matchingNetworkTargets(rtr, vpcs, false) {
+			a.addInferred(rtr.ID, vpc.ID, "Cloud Router", "traffic", manifest.FlowRuntime,
+				fmt.Sprintf("Cloud Router %s attached to VPC %s", rtr.Title, vpc.Title))
+		}
+	}
+	for _, sub := range subnets {
+		if a.deg[sub.ID] == 0 {
+			peers := a.matchingNetworkTargets(sub, routers, false)
+			a.addInferred(peers[0].ID, sub.ID, "Routes NAT", "traffic", manifest.FlowRuntime,
+				fmt.Sprintf("Cloud Router %s provides routing for subnet %s", peers[0].Title, sub.Title))
+		}
+	}
+}
+
+func (a *orphanEdgeAdder) connectPureNetworkSubnetsToVPCs(subnets, vpcs []skeletonNode) {
+	if len(vpcs) == 0 {
+		return
+	}
+	for _, sub := range subnets {
+		for _, vpc := range a.matchingNetworkTargets(sub, vpcs, false) {
+			a.addInferred(sub.ID, vpc.ID, "In VPC", "traffic", manifest.FlowRuntime,
+				fmt.Sprintf("Subnetwork %s belongs to VPC %s", sub.Title, vpc.Title))
+		}
+	}
+}
+
+func (a *orphanEdgeAdder) matchingNetworkTargets(src skeletonNode, targets []skeletonNode, preferSameRegion bool) []skeletonNode {
+	srcVPC, srcReg := a.nodeVPCAndRegion(src)
+	var sameVPCReg, sameVPC, sameProj []skeletonNode
+	for _, t := range targets {
+		tVPC, tReg := a.nodeVPCAndRegion(t)
+		if srcVPC != "" && srcVPC == tVPC {
+			sameVPC = append(sameVPC, t)
+			if srcReg == tReg {
+				sameVPCReg = append(sameVPCReg, t)
+			}
+		}
+		if src.ProjectID == t.ProjectID {
+			sameProj = append(sameProj, t)
+		}
+	}
+	if preferSameRegion && len(sameVPCReg) > 0 {
+		return sameVPCReg
+	}
+	if len(sameVPC) > 0 {
+		return sameVPC
+	}
+	if len(sameProj) > 0 {
+		return sameProj
+	}
+	return targets[:1]
+}
+
+func (a *orphanEdgeAdder) nodeVPCAndRegion(n skeletonNode) (vpcURI, region string) {
+	if len(n.BackedBy) == 0 {
+		return "", ""
+	}
+	r := a.eb.resByURI[n.BackedBy[0].URI]
+	if r.AssetType == assetComputeNetwork {
+		return r.URI, regionFromLocation(r.Location)
+	}
+	return cmp.Or(attrStr(r.Attributes, "vpc"), r.ParentURI), regionFromLocation(r.Location)
+}
+
 func (a *orphanEdgeAdder) connectSharedSAOrphans() {
 	tiByNode := make(map[string][]manifest.TransversalItem)
 	for _, ti := range a.eb.transversalItems {
+		if ti.Category != "IAM_SA" {
+			continue
+		}
 		for _, nid := range ti.AttachedNodeIDs {
 			tiByNode[nid] = append(tiByNode[nid], ti)
 		}
@@ -511,21 +621,102 @@ func (a *orphanEdgeAdder) connectSharedSAOrphans() {
 	}
 }
 
+type sharedSACandidate struct {
+	peer skeletonNode
+	ti   manifest.TransversalItem
+}
+
 func (a *orphanEdgeAdder) connectOrphanViaSharedSA(n skeletonNode, items []manifest.TransversalItem) {
+	cand, ok := a.pickBestSharedSACandidate(n, items)
+	if !ok {
+		return
+	}
+	from, to := orientSharedSAPair(n, cand.peer)
+	fk, tag, verb := manifest.FlowRuntime, "traffic", "Shared SA"
+	if from.RoleTag == "cicd" {
+		fk, tag, verb = manifest.FlowCICD, "cicd", "Build staging"
+	}
+	a.addInferred(from.ID, to.ID, verb, tag, fk,
+		fmt.Sprintf("Shared service account %s connects %s to %s", cand.ti.DisplayName, from.Title, to.Title))
+}
+
+func (a *orphanEdgeAdder) pickBestSharedSACandidate(orphan skeletonNode, items []manifest.TransversalItem) (sharedSACandidate, bool) {
+	var best sharedSACandidate
+	hasBest := false
+	orphanActive := isActiveSharedSAActor(orphan.ComponentKind)
+
 	for _, ti := range items {
 		for _, peerID := range ti.AttachedNodeIDs {
 			peer := a.eb.nodeAt(peerID)
-			if peerID == n.ID || peer == nil {
+			if peer == nil || peerID == orphan.ID {
 				continue
 			}
-			fk, tag, verb := manifest.FlowRuntime, "traffic", "Shared SA"
-			if peer.RoleTag == "cicd" {
-				fk, tag, verb = manifest.FlowCICD, "cicd", "Build staging"
+			if !orphanActive && !isActiveSharedSAActor(peer.ComponentKind) {
+				continue
 			}
-			a.addInferred(peerID, n.ID, verb, tag, fk,
-				fmt.Sprintf("Shared service account %s connects %s to %s", ti.DisplayName, peer.Title, n.Title))
+			cand := sharedSACandidate{peer: *peer, ti: ti}
+			if !hasBest || a.betterSharedSACandidate(cand, best, orphan) {
+				best = cand
+				hasBest = true
+			}
 		}
 	}
+	return best, hasBest
+}
+
+func (a *orphanEdgeAdder) betterSharedSACandidate(cand, best sharedSACandidate, orphan skeletonNode) bool {
+	candSameProj := cand.peer.ProjectID == orphan.ProjectID
+	bestSameProj := best.peer.ProjectID == orphan.ProjectID
+	if candSameProj != bestSameProj {
+		return candSameProj
+	}
+	candRank := sharedSAActorRank(cand.peer)
+	bestRank := sharedSAActorRank(best.peer)
+	if candRank != bestRank {
+		return candRank < bestRank
+	}
+	candConn := a.deg[cand.peer.ID] > 0
+	bestConn := a.deg[best.peer.ID] > 0
+	if candConn != bestConn {
+		return candConn
+	}
+	return cmp.Or(cmp.Compare(cand.peer.ID, best.peer.ID), cmp.Compare(cand.ti.ID, best.ti.ID)) < 0
+}
+
+func isActiveSharedSAActor(k manifest.ComponentKind) bool {
+	switch k {
+	case manifest.KindWorkload, manifest.KindPipeline, manifest.KindIngress, manifest.KindCohort:
+		return true
+	default:
+		return false
+	}
+}
+
+func sharedSAActorRank(n skeletonNode) int {
+	if !isActiveSharedSAActor(n.ComponentKind) {
+		return 2
+	}
+	switch n.RoleTag {
+	case "compute", "pipeline", "cicd", "ai":
+		return 0
+	default:
+		return 1
+	}
+}
+
+func orientSharedSAPair(orphan, peer skeletonNode) (from, to skeletonNode) {
+	orphanActive := isActiveSharedSAActor(orphan.ComponentKind)
+	peerActive := isActiveSharedSAActor(peer.ComponentKind)
+	if orphanActive && !peerActive {
+		return orphan, peer
+	}
+	if !orphanActive && peerActive {
+		return peer, orphan
+	}
+	if orphan.TopoRank < peer.TopoRank {
+		return orphan, peer
+	}
+	return peer, orphan
 }
 
 func indexNodesUnderContainers(nodes []skeletonNode, cb *containerBuilder) map[string][]skeletonNode {
@@ -573,6 +764,7 @@ func gatewayNodesInContainer(candidates []skeletonNode) []skeletonNode {
 	for _, c := range candidates {
 		switch c.AssetType {
 		case "compute.googleapis.com/VpnGateway",
+			"compute.googleapis.com/TargetVpnGateway",
 			"compute.googleapis.com/VpnTunnel",
 			"compute.googleapis.com/InterconnectAttachment":
 			out = append(out, c)

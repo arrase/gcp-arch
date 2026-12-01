@@ -4,15 +4,18 @@ import "strings"
 
 const (
 	// Service hosts.
-	svcCompute       = "compute.googleapis.com"
-	svcStorage       = "storage.googleapis.com"
-	svcBigQuery      = "bigquery.googleapis.com"
-	svcPubSub        = "pubsub.googleapis.com"
-	svcRun           = "run.googleapis.com"
-	svcVPCAccess     = "vpcaccess.googleapis.com"
-	svcDatastream    = "datastream.googleapis.com"
-	svcCloudKMS      = "cloudkms.googleapis.com"
-	googleapisSuffix = ".googleapis.com"
+	svcCompute            = "compute.googleapis.com"
+	svcStorage            = "storage.googleapis.com"
+	svcBigQuery           = "bigquery.googleapis.com"
+	svcPubSub             = "pubsub.googleapis.com"
+	svcRun                = "run.googleapis.com"
+	svcVPCAccess          = "vpcaccess.googleapis.com"
+	svcDatastream         = "datastream.googleapis.com"
+	svcCloudKMS           = "cloudkms.googleapis.com"
+	svcWorkflows          = "workflows.googleapis.com"
+	svcWorkflowExecutions = "workflowexecutions.googleapis.com"
+	svcDataform           = "dataform.googleapis.com"
+	googleapisSuffix      = ".googleapis.com"
 
 	// Asset types.
 	assetTypeOrganization   = "cloudresourcemanager.googleapis.com/Organization"
@@ -21,6 +24,11 @@ const (
 	assetTypeServiceAccount = "iam.googleapis.com/ServiceAccount"
 	assetTypeSubnetwork     = "compute.googleapis.com/Subnetwork"
 	assetTypeRunService     = "run.googleapis.com/Service"
+	assetTypeRunJob         = "run.googleapis.com/Job"
+	assetTypeRunWorkerPool  = "run.googleapis.com/WorkerPool"
+	assetTypeLogBucket      = "logging.googleapis.com/LogBucket"
+	assetTypeLogSink        = "logging.googleapis.com/LogSink"
+	assetTypeBucket         = "storage.googleapis.com/Bucket"
 
 	// URI prefixes, path segments, schemes, and CLI prefixes.
 	prefixProjects         = "projects/"
@@ -29,6 +37,7 @@ const (
 	prefixHTTPS            = "https://"
 	prefixStorageURI       = "//storage.googleapis.com/"
 	prefixRunProjects      = "//run.googleapis.com/projects/"
+	prefixRunV1Namespaces  = "//run.googleapis.com/apis/run.googleapis.com/v1/namespaces/"
 	prefixSQLProjects      = "//sqladmin.googleapis.com/projects/"
 	prefixComputeProjects  = "//compute.googleapis.com/projects/"
 	prefixBQProjects       = "//bigquery.googleapis.com/projects/"

@@ -1109,20 +1109,140 @@
     return m.ar > 2.35 || (govItems >= 12 && gr.height > sr.height * 1.15) || gr.height > sr.height * 1.45;
   }
 
-  function narrowWideStage(sheet, stage) {
-    const candidates = Array.from(stage.querySelectorAll('.arch-box-body'))
-      .filter(el => !el.classList.contains('stack-vertical') && el.children.length > 1)
-      .map(el => ({ el, width: el.getBoundingClientRect().width }));
-    candidates.sort((a, b) => b.width - a.width);
-    for (const { el: cand } of candidates) {
-      cand.classList.add('stack-vertical');
-      const m = measureSheetAR(sheet);
-      if (m.ar <= 2.35) return m;
+  function classifyBoxBody(bodyEl) {
+    let laneCount = 0;
+    let hasSubBoxes = false;
+    for (const ch of bodyEl.children) {
+      if (ch.classList.contains('node-lane')) {
+        laneCount++;
+      } else {
+        hasSubBoxes = true;
+      }
     }
+    return { laneCount, hasSubBoxes, isPureLanes: laneCount > 0 && !hasSubBoxes };
+  }
+
+  function defaultWrapLaneCols(laneCount) {
+    return Math.max(3, Math.ceil(Math.sqrt(laneCount * 1.5)));
+  }
+
+  function currentLaneCols(bodyEl, laneCount) {
+    if (!bodyEl.classList.contains('wrap-lanes')) return laneCount;
+    const inlineVal = Number.parseInt(bodyEl.style.getPropertyValue('--lane-cols'), 10);
+    if (Number.isFinite(inlineVal) && inlineVal > 0) return inlineVal;
+    const dataVal = Number.parseInt(bodyEl.dataset.laneCols || '', 10);
+    if (Number.isFinite(dataVal) && dataVal > 0) return dataVal;
+    return defaultWrapLaneCols(laneCount);
+  }
+
+  function preWrapDenseLaneBodies(stage) {
+    for (const body of stage.querySelectorAll('.arch-box-body')) {
+      const { laneCount, isPureLanes } = classifyBoxBody(body);
+      if (isPureLanes && laneCount > 2) {
+        body.classList.remove('stack-vertical');
+      }
+      if (!isPureLanes || laneCount <= 6 || body.classList.contains('wrap-lanes')) continue;
+      body.classList.add('wrap-lanes');
+      body.style.setProperty('--lane-cols', String(defaultWrapLaneCols(laneCount)));
+    }
+  }
+
+  function canNarrowBoxBody(bodyEl, blocked) {
+    if (blocked.has(bodyEl)) return false;
+    const { laneCount, isPureLanes } = classifyBoxBody(bodyEl);
+    if (isPureLanes && laneCount > 2) {
+      return currentLaneCols(bodyEl, laneCount) > 2;
+    }
+    return laneCount <= 2 && !bodyEl.classList.contains('stack-vertical') && bodyEl.children.length > 1;
+  }
+
+  function tryNarrowBoxBody(sheet, bodyEl) {
+    const { laneCount, isPureLanes } = classifyBoxBody(bodyEl);
+    if (isPureLanes && laneCount > 2) {
+      const curCols = currentLaneCols(bodyEl, laneCount);
+      if (curCols <= 2) return null;
+      const hadWrap = bodyEl.classList.contains('wrap-lanes');
+      const prevCols = bodyEl.style.getPropertyValue('--lane-cols');
+      bodyEl.classList.add('wrap-lanes');
+      bodyEl.style.setProperty('--lane-cols', String(curCols - 1));
+      const next = measureSheetAR(sheet);
+      if (next.ar < 0.45) {
+        if (!hadWrap) bodyEl.classList.remove('wrap-lanes');
+        if (prevCols) bodyEl.style.setProperty('--lane-cols', prevCols);
+        else bodyEl.style.removeProperty('--lane-cols');
+        return null;
+      }
+      return next;
+    }
+    if (laneCount > 2 || bodyEl.classList.contains('stack-vertical') || bodyEl.children.length <= 1) {
+      return null;
+    }
+    bodyEl.classList.add('stack-vertical');
+    const next = measureSheetAR(sheet);
+    if (next.ar < 0.45) {
+      bodyEl.classList.remove('stack-vertical');
+      return null;
+    }
+    return next;
+  }
+
+  function narrowWideStage(sheet, stage, m) {
+    const blocked = new Set();
+    for (let step = 0; step < 24 && m.ar > 2.35; step++) {
+      const candidates = Array.from(stage.querySelectorAll('.arch-box-body'))
+        .filter(el => canNarrowBoxBody(el, blocked))
+        .map(el => ({ el, width: el.getBoundingClientRect().width }));
+      if (candidates.length === 0) break;
+      candidates.sort((a, b) => b.width - a.width);
+      let narrowed = false;
+      for (const { el } of candidates) {
+        const next = tryNarrowBoxBody(sheet, el);
+        if (!next) {
+          blocked.add(el);
+          continue;
+        }
+        m = next;
+        narrowed = true;
+        break;
+      }
+      if (!narrowed) break;
+    }
+    if (m.ar <= 2.35) return m;
+
+    const hadWrapStage = stage.classList.contains('wrap-stage');
+    const prevMaxW = stage.style.maxWidth;
     const sr = stage.getBoundingClientRect();
     stage.classList.add('wrap-stage');
     stage.style.maxWidth = Math.max(680, Math.ceil(sr.width * 0.56)) + 'px';
-    return measureSheetAR(sheet);
+    const next = measureSheetAR(sheet);
+    if (next.ar < 0.45) {
+      if (!hadWrapStage) stage.classList.remove('wrap-stage');
+      stage.style.maxWidth = prevMaxW;
+      return m;
+    }
+    return next;
+  }
+
+  function tryWidenWrappedLanes(sheet, stage, m) {
+    for (const body of stage.querySelectorAll('.arch-box-body.wrap-lanes')) {
+      const { laneCount } = classifyBoxBody(body);
+      const maxCols = Math.min(laneCount, 8);
+      while (m.ar < 0.42) {
+        const curCols = currentLaneCols(body, laneCount);
+        if (curCols >= maxCols) break;
+        const prevCols = body.style.getPropertyValue('--lane-cols');
+        body.style.setProperty('--lane-cols', String(curCols + 1));
+        const next = measureSheetAR(sheet);
+        if (next.ar > 2.35) {
+          if (prevCols) body.style.setProperty('--lane-cols', prevCols);
+          else body.style.removeProperty('--lane-cols');
+          break;
+        }
+        m = next;
+      }
+      if (m.ar >= 0.42) break;
+    }
+    return m;
   }
 
   function widenTallSheet(sheet, viewBody, stage, gov, m) {
@@ -1131,13 +1251,26 @@
       const gr = gov.getBoundingClientRect();
       if ((gr.height > sr.height * 1.25 && sr.width < 1500) || m.ar < 0.42) {
         viewBody.classList.add('wide-gov');
-        m = measureSheetAR(sheet);
+        const next = measureSheetAR(sheet);
+        if (next.ar > 2.35) {
+          viewBody.classList.remove('wide-gov');
+        } else {
+          m = next;
+        }
       }
+    }
+    if (m.ar < 0.42) {
+      m = tryWidenWrappedLanes(sheet, stage, m);
     }
     if (m.ar < 0.42) {
       for (const st of stage.querySelectorAll('.arch-box-body.stack-vertical')) {
         st.classList.remove('stack-vertical');
-        m = measureSheetAR(sheet);
+        const next = measureSheetAR(sheet);
+        if (next.ar > 2.35) {
+          st.classList.add('stack-vertical');
+          continue;
+        }
+        m = next;
         if (m.ar >= 0.42) break;
       }
     }
@@ -1149,6 +1282,7 @@
     const gov = sheet.querySelector('.governance-panel');
     if (!viewBody || !stage) return;
 
+    preWrapDenseLaneBodies(stage);
     let m = measureSheetAR(sheet);
     if (gov && !viewBody.classList.contains('dock-bottom') && shouldDockGovBottom(m, stage, gov)) {
       viewBody.classList.remove('wide-gov');
@@ -1156,7 +1290,7 @@
       m = measureSheetAR(sheet);
     }
     if (m.ar > 2.35) {
-      m = narrowWideStage(sheet, stage);
+      m = narrowWideStage(sheet, stage, m);
     }
     widenTallSheet(sheet, viewBody, stage, gov, m);
   }
@@ -1171,8 +1305,12 @@
       stage.style.columnGap = stageGap + 'px';
       stage.style.rowGap = Math.max(48, laneGap + 18) + 'px';
     }
-    sheet.querySelectorAll('.arch-box-body:not(.stack-vertical)').forEach(el => {
+    sheet.querySelectorAll('.arch-box-body:not(.stack-vertical):not(.wrap-lanes)').forEach(el => {
       el.style.gap = bodyGap + 'px';
+    });
+    sheet.querySelectorAll('.arch-box-body.wrap-lanes').forEach(el => {
+      el.style.rowGap = Math.min(72, 32 + pass * 12) + 'px';
+      el.style.columnGap = bodyGap + 'px';
     });
     sheet.querySelectorAll('.projects-row').forEach(el => {
       el.style.gap = bodyGap + 'px';
@@ -1206,7 +1344,7 @@
     return set;
   }
 
-  function buildBusBundles(activeEdges) {
+  function buildBusBundles(activeEdges, minBundleSize) {
     const used = new Set();
     const bundles = [];
 
@@ -1239,13 +1377,15 @@
       const isFanIn = kind === 'fan_in';
       for (const idxs of groups.values()) {
         if (idxs.length < minSize) continue;
+        const memberIds = Array.from(new Set(idxs.map(i => (isFanIn ? activeEdges[i].from : activeEdges[i].to))));
+        if (memberIds.length < minSize) continue;
         idxs.forEach(i => used.add(i));
         const sample = activeEdges[idxs[0]];
         bundles.push({
           id: `b_${bundles.length}`,
           kind,
           hubId: isFanIn ? sample.to : sample.from,
-          memberIds: Array.from(new Set(idxs.map(i => (isFanIn ? activeEdges[i].from : activeEdges[i].to)))),
+          memberIds,
           edgeIndices: idxs,
           label: labelFn(idxs, sample),
           edgeSample: sample
@@ -1257,10 +1397,17 @@
       .map((_, i) => i)
       .filter(i => (activeEdges[i].verb || '').trim() !== '' && activeEdges[i].from !== activeEdges[i].to);
 
+    const exactBundleKey = (hubId, e) => {
+      const st = edgeStyle(e);
+      const dashed = Boolean(st.dash || e.heuristic || e.is_retry_or_dlq);
+      return `${hubId}|${(e.verb || '').trim()}|${e.flow_kind || ''}|${st.tag}|${dashed}`;
+    };
     const exactVerbLabel = (idxs, sample) => `${(sample.verb || '').trim()} (${idxs.length}×)`;
-    collectBundles(allIdxs, 2, 'fan_in', e => `${e.to}|${(e.verb || '').trim()}|${edgeStyle(e).tag}`, exactVerbLabel);
-    collectBundles(allIdxs, 2, 'fan_out', e => `${e.from}|${(e.verb || '').trim()}|${edgeStyle(e).tag}`, exactVerbLabel);
-    collectBundles(allIdxs, 3, 'fan_in', e => `${e.to}|${edgeStyle(e).tag}`, idxs => `${dominantVerb(idxs)} (${idxs.length}×)`);
+    collectBundles(allIdxs, minBundleSize, 'fan_in', e => exactBundleKey(e.to, e), exactVerbLabel);
+    collectBundles(allIdxs, minBundleSize, 'fan_out', e => exactBundleKey(e.from, e), exactVerbLabel);
+    if (activeEdges.length >= 20) {
+      collectBundles(allIdxs, 3, 'fan_in', e => `${e.to}|${edgeStyle(e).tag}`, idxs => `${dominantVerb(idxs)} (${idxs.length}×)`);
+    }
 
     const singletons = activeEdges.map((_, i) => i).filter(i => !used.has(i));
     return { bundles, singletons };
@@ -1607,15 +1754,8 @@
       bundleAllRouteIdxs: new Map(),
       singletonRouteIdxByEdge: new Map()
     };
-    if (activeEdges.length < 20) {
-      for (let ei = 0; ei < activeEdges.length; ei++) {
-        plan.singletonRouteIdxByEdge.set(ei, ei);
-        plan.routeItems.push(makeSingletonRouteItem(activeEdges[ei], ei));
-      }
-      return plan;
-    }
-
-    const { bundles, singletons } = buildBusBundles(activeEdges);
+    const minBundleSize = activeEdges.length < 20 ? 3 : 2;
+    const { bundles, singletons } = buildBusBundles(activeEdges, minBundleSize);
     const usedJunctions = [];
     for (const b of bundles) {
       addBundleTrunk(b, viewCtx, usedJunctions, plan);

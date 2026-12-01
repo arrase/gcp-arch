@@ -22,18 +22,22 @@ var structuralContainerAssets = map[string]bool{
 }
 
 var transversalAssetCategories = map[string]string{
-	"iam.googleapis.com/ServiceAccount":     "IAM_SA",
-	"cloudkms.googleapis.com/CryptoKey":     "KMS",
-	"secretmanager.googleapis.com/Secret":   "SECRET",
-	"logging.googleapis.com/LogSink":        "OBSERVABILITY",
-	"logging.googleapis.com/LogBucket":      "OBSERVABILITY",
-	"monitoring.googleapis.com/AlertPolicy": "OBSERVABILITY",
-	"compute.googleapis.com/Router":         "NAT_ROUTER",
-	"compute.googleapis.com/Firewall":       "FIREWALL_ARMOR",
-	"compute.googleapis.com/Policy":         "FIREWALL_ARMOR",
-	"compute.googleapis.com/SecurityPolicy": "FIREWALL_ARMOR",
-	"compute.googleapis.com/Route":          "FIREWALL_ARMOR",
-	"vpcaccess.googleapis.com/Connector":    "VPC_ACCESS",
+	"iam.googleapis.com/ServiceAccount":               "IAM_SA",
+	"iam.googleapis.com/WorkloadIdentityPool":         "IAM_SA",
+	"iam.googleapis.com/WorkloadIdentityPoolProvider": "IAM_SA",
+	"cloudkms.googleapis.com/CryptoKey":               "KMS",
+	"secretmanager.googleapis.com/Secret":             "SECRET",
+	"logging.googleapis.com/LogSink":                  "OBSERVABILITY",
+	"logging.googleapis.com/LogBucket":                "OBSERVABILITY",
+	"monitoring.googleapis.com/AlertPolicy":           "OBSERVABILITY",
+	"monitoring.googleapis.com/NotificationChannel":   "OBSERVABILITY",
+	"monitoring.googleapis.com/UptimeCheckConfig":     "OBSERVABILITY",
+	"compute.googleapis.com/Router":                   "NAT_ROUTER",
+	"compute.googleapis.com/Firewall":                 "FIREWALL_ARMOR",
+	"compute.googleapis.com/Policy":                   "FIREWALL_ARMOR",
+	"compute.googleapis.com/SecurityPolicy":           "FIREWALL_ARMOR",
+	"compute.googleapis.com/Route":                    "FIREWALL_ARMOR",
+	"vpcaccess.googleapis.com/Connector":              "VPC_ACCESS",
 }
 
 var externalAssetSpecs = map[string]assetSpec{
@@ -49,13 +53,18 @@ var defaultInternalAssetSpec = assetSpec{manifest.KindWorkload, "compute", 2, "f
 
 var internalAssetSpecs = map[string]assetSpec{
 	"compute.googleapis.com/VpnGateway":                  {manifest.KindIngress, "hybrid", 0, "cloud_vpn"},
+	"compute.googleapis.com/TargetVpnGateway":            {manifest.KindIngress, "hybrid", 0, "cloud_vpn"},
 	"compute.googleapis.com/VpnTunnel":                   {manifest.KindIngress, "hybrid", 0, "cloud_vpn"},
 	"compute.googleapis.com/InterconnectAttachment":      {manifest.KindIngress, "hybrid", 0, "cloud_interconnect"},
+	"compute.googleapis.com/Router":                      {manifest.KindIngress, "hybrid", 1, "cloud_router"},
+	"compute.googleapis.com/Subnetwork":                  {manifest.KindWorkload, "network", 2, "virtual_private_cloud"},
+	"compute.googleapis.com/Network":                     {manifest.KindWorkload, "network", 3, "virtual_private_cloud"},
 	"networkconnectivity.googleapis.com/Hub":             {manifest.KindIngress, "hybrid", 1, "network_connectivity_center"},
 	"compute.googleapis.com/GlobalForwardingRule":        {manifest.KindIngress, "ingress", 1, "cloud_load_balancing"},
 	"compute.googleapis.com/ForwardingRule":              {manifest.KindIngress, "ingress", 1, "cloud_load_balancing"},
 	"compute.googleapis.com/BackendService":              {manifest.KindIngress, "ingress", 1, "cloud_load_balancing"},
 	"compute.googleapis.com/ServiceAttachment":           {manifest.KindIngress, "ingress", 2, "private_service_connect"},
+	"compute.googleapis.com/NetworkAttachment":           {manifest.KindIngress, "ingress", 2, "private_service_connect"},
 	"dns.googleapis.com/ManagedZone":                     {manifest.KindIngress, "ingress", 1, "cloud_dns"},
 	"apigateway.googleapis.com/Gateway":                  {manifest.KindIngress, "ingress", 1, "api_gateway"},
 	"apigee.googleapis.com/Organization":                 {manifest.KindIngress, "ingress", 1, "apigee_api_platform"},
@@ -70,6 +79,7 @@ var internalAssetSpecs = map[string]assetSpec{
 	"appengine.googleapis.com/Service":                   {manifest.KindWorkload, "compute", 2, "app_engine"},
 	"run.googleapis.com/Service":                         {manifest.KindWorkload, "compute", 2, "cloud_run"},
 	"run.googleapis.com/Job":                             {manifest.KindWorkload, "compute", 2, "cloud_run"},
+	"run.googleapis.com/WorkerPool":                      {manifest.KindWorkload, "compute", 2, "cloud_run"},
 	"cloudfunctions.googleapis.com/CloudFunction":        {manifest.KindWorkload, "compute", 2, "cloud_functions"},
 	"compute.googleapis.com/Instance":                    {manifest.KindWorkload, "compute", 2, "compute_engine"},
 	"compute.googleapis.com/InstanceGroupManager":        {manifest.KindWorkload, "compute", 2, "compute_engine"},
@@ -105,6 +115,7 @@ var internalAssetSpecs = map[string]assetSpec{
 	"spanner.googleapis.com/Database":                    {manifest.KindDatastore, "data", 5, "cloud_spanner"},
 	"bigtableadmin.googleapis.com/Instance":              {manifest.KindDatastore, "data", 5, "cloud_bigtable"},
 	"aiplatform.googleapis.com/ReasoningEngine":          {manifest.KindWorkload, "ai", 3, "vertex_agent_engine"},
+	"geminidataanalytics.googleapis.com/DataAgent":       {manifest.KindWorkload, "ai", 3, "vertex_agent_engine"},
 	"aiplatform.googleapis.com/Endpoint":                 {manifest.KindWorkload, "ai", 4, "vertexai"},
 	"aiplatform.googleapis.com/FeatureOnlineStore":       {manifest.KindDatastore, "ai", 5, "vertexai"},
 	"aiplatform.googleapis.com/IndexEndpoint":            {manifest.KindDatastore, "ai", 5, "vertex_vector_search"},
@@ -113,6 +124,14 @@ var internalAssetSpecs = map[string]assetSpec{
 	"discoveryengine.googleapis.com/DataStore":           {manifest.KindDatastore, "ai", 5, "vertex_search"},
 	"dialogflow.googleapis.com/Agent":                    {manifest.KindWorkload, "ai", 2, "dialogflow"},
 	"documentai.googleapis.com/Processor":                {manifest.KindPipeline, "ai", 3, "document_ai"},
+}
+
+func isTriggerlessCloudBuildProject(r extract.FactResource) bool {
+	if r.IsExternal || r.AssetType != "cloudresourcemanager.googleapis.com/Project" {
+		return false
+	}
+	v := attrStr(r.Attributes, "triggerless_builds")
+	return v != "" && v != "0" && v != "false"
 }
 
 func isStructuralContainerAsset(r extract.FactResource) bool {
@@ -127,12 +146,15 @@ func classifyTransversalAsset(assetType string) (string, bool) {
 
 func classifyAssetSpec(r extract.FactResource, reg *icons.Registry) assetSpec {
 	var spec assetSpec
-	if r.IsExternal {
+	switch {
+	case r.IsExternal:
 		var ok bool
 		if spec, ok = externalAssetSpecs[r.AssetType]; !ok {
 			spec = defaultExternalAssetSpec
 		}
-	} else {
+	case isTriggerlessCloudBuildProject(r):
+		spec = assetSpec{manifest.KindWorkload, "cicd", 1, "cloud_build"}
+	default:
 		var ok bool
 		if spec, ok = internalAssetSpecs[r.AssetType]; !ok {
 			spec = defaultInternalAssetSpec
@@ -152,7 +174,7 @@ func applyRetryDLQRoleOverride(spec *assetSpec, r extract.FactResource) {
 
 	switch r.AssetType {
 	case "apps.k8s.io/Deployment", "k8s.io/Service",
-		"run.googleapis.com/Service", "run.googleapis.com/Job",
+		"run.googleapis.com/Service", "run.googleapis.com/Job", "run.googleapis.com/WorkerPool",
 		"cloudfunctions.googleapis.com/CloudFunction":
 		if isDLQ || isRetry {
 			spec.roleTag = "retry"

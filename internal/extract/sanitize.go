@@ -1,6 +1,7 @@
 package extract
 
 import (
+	"encoding/json"
 	"maps"
 	"net/netip"
 	"net/url"
@@ -12,9 +13,9 @@ import (
 )
 
 var (
-	secretRefRe        = regexp.MustCompile(`(?://secretmanager\.googleapis\.com/)?projects/[^/\s"',]+/secrets/[^/\s"',]+(?:/versions/[^/\s"',]+)?`)
-	aip122URIRe        = regexp.MustCompile(`//[a-z0-9.-]+\.googleapis\.com/[^\s"',?#]+`)
-	googleapisURLRe    = regexp.MustCompile(`https?://(?:www\.|[a-z0-9-]+\.)?googleapis\.com/[^\s"',]+`)
+	secretRefRe        = regexp.MustCompile(`(?://secretmanager\.googleapis\.com/)?projects/[^/\s"',]+/secrets/[^/\s"',?#)};` + "`" + `]+(?:/versions/[^/\s"',?#)};` + "`" + `]+)?`)
+	aip122URIRe        = regexp.MustCompile(`//[a-z0-9.-]+\.googleapis\.com/[^\s"',?#)};` + "`" + `]+`)
+	googleapisURLRe    = regexp.MustCompile(`https?://(?:www\.|[a-z0-9-]+\.)?googleapis\.com/[^\s"',?#)};` + "`" + `]+`)
 	gcsBucketRe        = regexp.MustCompile(`gs://([a-z0-9][a-z0-9._-]{1,220}[a-z0-9])`)
 	runAppURLRe        = regexp.MustCompile(`https?://(?:[^\s/@"',]+@)?([a-z0-9.-]+\.run\.app)(?::\d+)?(?:/[^\s"',]*)?`)
 	cloudFuncURLRe     = regexp.MustCompile(`https?://(?:[^\s/@"',]+@)?([a-z0-9.-]+\.cloudfunctions\.net)(?::\d+)?(?:/([a-zA-Z0-9_-]+))?`)
@@ -86,6 +87,7 @@ var (
 		"compute.googleapis.com/NetworkEndpointGroup": true,
 		"compute.googleapis.com/ExternalVpnGateway":   true,
 		"compute.googleapis.com/VpnTunnel":            true,
+		"compute.googleapis.com/InstanceSettings":     true,
 		// Cloud Build historical builds
 		"cloudbuild.googleapis.com/Build": true,
 		// GKE / Kubernetes plumbing
@@ -122,6 +124,8 @@ var (
 		"artifactregistry.googleapis.com/Package":          true,
 		"artifactregistry.googleapis.com/Version":          true,
 		"run.googleapis.com/Revision":                      true,
+		"run.googleapis.com/Execution":                     true,
+		"run.googleapis.com/Task":                          true,
 		"appengine.googleapis.com/Application":             true,
 		"appengine.googleapis.com/Version":                 true,
 		"dns.googleapis.com/ResourceRecordSet":             true,
@@ -139,18 +143,39 @@ var (
 		"datastream.googleapis.com/PrivateConnection":      true,
 		"dataproc.googleapis.com/AutoscalingPolicy":        true,
 		"dataform.googleapis.com/Workspace":                true,
+		"dataform.googleapis.com/ReleaseConfig":            true,
 		"dataform.googleapis.com/CompilationResult":        true,
 		"dataform.googleapis.com/WorkflowInvocation":       true,
 		"dataform.googleapis.com/WorkflowConfig":           true,
 		"dataplex.googleapis.com/Zone":                     true,
 		"dataplex.googleapis.com/Asset":                    true,
+		"dataplex.googleapis.com/EntryGroup":               true,
+		"dataplex.googleapis.com/AspectType":               true,
+		"dataplex.googleapis.com/EntryType":                true,
+		"dataplex.googleapis.com/Entry":                    true,
+		"dataplex.googleapis.com/MetadataJob":              true,
+		"dataplex.googleapis.com/Task":                     true,
+		"dataplex.googleapis.com/Environment":              true,
+		"dataplex.googleapis.com/Glossary":                 true,
+		"dataplex.googleapis.com/GlossaryCategory":         true,
+		"dataplex.googleapis.com/GlossaryTerm":             true,
 		"analyticshub.googleapis.com/Listing":              true,
 		"aiplatform.googleapis.com/Model":                  true,
 		"aiplatform.googleapis.com/Index":                  true,
 		"aiplatform.googleapis.com/FeatureGroup":           true,
 		"aiplatform.googleapis.com/FeatureView":            true,
 		"documentai.googleapis.com/ProcessorVersion":       true,
-		// Control plane & misc plumbing
+		"workflows.googleapis.com/Execution":               true,
+		"cloudtasks.googleapis.com/Task":                   true,
+		// Control plane, IAM/Secrets sub-resources, Logging UI/settings & misc plumbing
+		"secretmanager.googleapis.com/SecretVersion":           true,
+		"iam.googleapis.com/ServiceAccountKey":                 true,
+		"logging.googleapis.com/RecentQuery":                   true,
+		"logging.googleapis.com/SavedQuery":                    true,
+		"logging.googleapis.com/View":                          true,
+		"logging.googleapis.com/Link":                          true,
+		"logging.googleapis.com/Settings":                      true,
+		"logging.googleapis.com/CmekSettings":                  true,
 		"cloudresourcemanager.googleapis.com/Organization":     true,
 		"cloudresourcemanager.googleapis.com/Folder":           true,
 		"cloudresourcemanager.googleapis.com/Project":          true,
@@ -429,10 +454,14 @@ func (p *attrProjector) setURI(k, raw, defaultSvc string) {
 	if raw = strings.TrimSpace(raw); raw == "" {
 		return
 	}
-	if defaultSvc == svcCompute && !strings.Contains(raw, "/") && p.projID != "" {
+	if defaultSvc == svcCompute && !strings.Contains(raw, "/") {
 		switch k {
 		case "vpc":
-			p.attrs[k] = prefixComputeProjects + mapProject(p.projID, p.projIdx) + "/global/networks/" + raw
+			if p.projID != "" {
+				p.attrs[k] = prefixComputeProjects + mapProject(p.projID, p.projIdx) + "/global/networks/" + raw
+			} else {
+				p.attrs[k] = raw
+			}
 			return
 		case "subnet":
 			if uri := resolveComputeSubnetURI(raw, p.projID, p.region, p.projIdx); uri != "" {
@@ -473,6 +502,95 @@ func (p *attrProjector) setFirstNICNetwork(parent *structpb.Struct) {
 	}
 }
 
+func (p *attrProjector) setServiceAccount(raw string) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return
+	}
+	if strings.Contains(s, "/serviceAccounts/") {
+		s = mapProjectSegments(s, p.projIdx)
+	}
+	p.setStr("service_account", normalizeServiceAccountEmail(s, mapProject(p.projID, p.projIdx)))
+}
+
+func (p *attrProjector) applyRunVPCAndAnnotations(vpc, ann *structpb.Struct) {
+	if vpc != nil {
+		p.setURI("vpc_connector", getStringField(vpc, "connector"), svcVPCAccess)
+		p.setFirstNICNetwork(vpc)
+	}
+	if ann == nil {
+		return
+	}
+	if _, has := p.attrs["vpc_connector"]; !has {
+		p.setURI("vpc_connector", getStringField(ann, "run.googleapis.com/vpc-access-connector"), svcVPCAccess)
+	}
+	netRaw, subRaw := parseRunNetworkInterfacesAnnotation(getStringField(ann, "run.googleapis.com/network-interfaces"))
+	if _, has := p.attrs["vpc"]; !has {
+		p.setURI("vpc", netRaw, svcCompute)
+	}
+	if _, has := p.attrs["subnet"]; !has {
+		p.setURI("subnet", subRaw, svcCompute)
+	}
+}
+
+func parseRunNetworkInterfacesAnnotation(raw string) (network, subnetwork string) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", ""
+	}
+	var nics []struct {
+		Network    string `json:"network"`
+		Subnetwork string `json:"subnetwork"`
+	}
+	if err := json.Unmarshal([]byte(s), &nics); err != nil {
+		return "", ""
+	}
+	for _, nic := range nics {
+		netName := strings.TrimSpace(nic.Network)
+		subName := strings.TrimSpace(nic.Subnetwork)
+		if netName != "" || subName != "" {
+			return netName, subName
+		}
+	}
+	return "", ""
+}
+
+func normalizeServiceAccountEmail(raw, defaultProject string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = stripHTTPURLScheme(s)
+	s = strings.TrimPrefix(s, "//")
+	if rest, ok := strings.CutPrefix(s, "iam.googleapis.com/"); ok {
+		s = stripLeadingAPIVersion(rest, "iam.googleapis.com")
+	}
+	s = strings.Trim(s, "/")
+
+	proj := strings.TrimSpace(defaultProject)
+	if rest, ok := strings.CutPrefix(s, prefixProjects); ok {
+		if p, after, found := strings.Cut(rest, "/serviceAccounts/"); found {
+			if p != "" && p != "-" {
+				proj = p
+			}
+			s = after
+		}
+	}
+	if s == "" {
+		return ""
+	}
+	if strings.Contains(s, "@") {
+		return s
+	}
+	if strings.EqualFold(s, "default") {
+		return "default"
+	}
+	if !strings.Contains(s, "/") && !isNumeric(s) && proj != "" && !isNumeric(proj) {
+		return s + "@" + proj + ".iam.gserviceaccount.com"
+	}
+	return s
+}
+
 type attrProjectorFn func(p *attrProjector, data *structpb.Struct)
 
 var assetAttrProjectors = map[string]attrProjectorFn{
@@ -484,7 +602,7 @@ var assetAttrProjectors = map[string]attrProjectorFn{
 	"compute.googleapis.com/GlobalForwardingRule":        projectForwardingRuleAttrs,
 	"compute.googleapis.com/Router":                      projectComputeRouterAttrs,
 	"compute.googleapis.com/VpnGateway":                  projectComputeVPCOnlyAttr,
-	"compute.googleapis.com/TargetVpnGateway":            projectComputeVPCOnlyAttr,
+	"compute.googleapis.com/TargetVpnGateway":            projectTargetVpnGatewayAttrs,
 	"compute.googleapis.com/InterconnectAttachment":      projectInterconnectAttrs,
 	"compute.googleapis.com/ServiceAttachment":           projectServiceAttachmentAttrs,
 	"container.googleapis.com/Cluster":                   projectGKEClusterAttrs,
@@ -514,6 +632,7 @@ var assetAttrProjectors = map[string]attrProjectorFn{
 	"clouddeploy.googleapis.com/DeliveryPipeline":        projectCloudDeployAttrs,
 	"run.googleapis.com/Service":                         projectCloudRunServiceAttrs,
 	"run.googleapis.com/Job":                             projectCloudRunJobAttrs,
+	"run.googleapis.com/WorkerPool":                      projectCloudRunWorkerPoolAttrs,
 	"cloudfunctions.googleapis.com/CloudFunction":        projectCloudFunctionAttrs,
 	"appengine.googleapis.com/Service":                   projectAppEngineAttrs,
 	"batch.googleapis.com/Job":                           projectBatchJobAttrs,
@@ -614,7 +733,7 @@ func projectComputeInstanceAttrs(p *attrProjector, data *structpb.Struct) {
 	for _, saVal := range getListField(data, "serviceAccounts") {
 		if sa := saVal.GetStructValue(); sa != nil {
 			if email := getStringField(sa, "email"); email != "" {
-				p.setStr("service_account", email)
+				p.setServiceAccount(email)
 				break
 			}
 		}
@@ -657,6 +776,11 @@ func projectComputeRouterAttrs(p *attrProjector, data *structpb.Struct) {
 
 func projectComputeVPCOnlyAttr(p *attrProjector, data *structpb.Struct) {
 	p.setURI("vpc", getStringField(data, "network"), svcCompute)
+}
+
+func projectTargetVpnGatewayAttrs(p *attrProjector, data *structpb.Struct) {
+	p.setURI("vpc", getStringField(data, "network"), svcCompute)
+	p.setStr("region", shortResourceName(getStringField(data, "region")))
 }
 
 func projectInterconnectAttrs(p *attrProjector, data *structpb.Struct) {
@@ -895,11 +1019,7 @@ func projectCloudBuildTriggerAttrs(p *attrProjector, data *structpb.Struct) {
 	p.setStr("repo_url", repoURL)
 	p.setStr("trigger_filter", filter)
 	p.setStr("filename", getStringField(data, "filename"))
-	sa := getStringField(data, "serviceAccount")
-	if strings.Contains(sa, "/") {
-		sa = shortResourceName(sa)
-	}
-	p.setStr("service_account", sa)
+	p.setServiceAccount(getStringField(data, "serviceAccount"))
 	p.setBool("disabled", getBoolValue(data, "disabled"))
 }
 
@@ -915,21 +1035,44 @@ func projectCloudRunServiceAttrs(p *attrProjector, data *structpb.Struct) {
 	}
 	p.setStr("url", SanitizeURL(u))
 	tpl := getStructField(data, "template")
-	p.setStr("service_account", getStringField(tpl, "serviceAccount"))
-	p.setURI("kms_key_uri", getStringField(tpl, "encryptionKey"), svcCloudKMS)
-	if vpc := getStructField(tpl, "vpcAccess"); vpc != nil {
-		p.setURI("vpc_connector", getStringField(vpc, "connector"), svcVPCAccess)
-		p.setFirstNICNetwork(vpc)
+	specTpl := getStructField(getStructField(data, "spec"), "template")
+	sa := getStringField(tpl, "serviceAccount")
+	if sa == "" {
+		sa = getStringField(getStructField(specTpl, "spec"), "serviceAccountName")
 	}
+	p.setServiceAccount(sa)
+	p.setURI("kms_key_uri", getStringField(tpl, "encryptionKey"), svcCloudKMS)
+	p.applyRunVPCAndAnnotations(getStructField(tpl, "vpcAccess"), getStructField(tpl, "annotations"))
+	p.applyRunVPCAndAnnotations(nil, getStructField(getStructField(specTpl, "metadata"), "annotations"))
 }
 
 func projectCloudRunJobAttrs(p *attrProjector, data *structpb.Struct) {
-	inner := getStructField(getStructField(data, "template"), "template")
-	p.setStr("service_account", getStringField(inner, "serviceAccount"))
-	if vpc := getStructField(inner, "vpcAccess"); vpc != nil {
-		p.setURI("vpc_connector", getStringField(vpc, "connector"), svcVPCAccess)
-		p.setFirstNICNetwork(vpc)
+	outer := getStructField(data, "template")
+	inner := getStructField(outer, "template")
+	execTpl := getStructField(getStructField(data, "spec"), "template")
+	taskTpl := getStructField(getStructField(execTpl, "spec"), "template")
+	sa := getStringField(inner, "serviceAccount")
+	if sa == "" {
+		sa = getStringField(getStructField(taskTpl, "spec"), "serviceAccountName")
 	}
+	p.setServiceAccount(sa)
+	p.setURI("kms_key_uri", getStringField(inner, "encryptionKey"), svcCloudKMS)
+	p.applyRunVPCAndAnnotations(getStructField(inner, "vpcAccess"), getStructField(outer, "annotations"))
+	p.applyRunVPCAndAnnotations(nil, getStructField(getStructField(execTpl, "metadata"), "annotations"))
+	p.applyRunVPCAndAnnotations(nil, getStructField(getStructField(taskTpl, "metadata"), "annotations"))
+}
+
+func projectCloudRunWorkerPoolAttrs(p *attrProjector, data *structpb.Struct) {
+	tpl := getStructField(data, "template")
+	specTpl := getStructField(getStructField(data, "spec"), "template")
+	sa := getStringField(tpl, "serviceAccount")
+	if sa == "" {
+		sa = getStringField(getStructField(specTpl, "spec"), "serviceAccountName")
+	}
+	p.setServiceAccount(sa)
+	p.setURI("kms_key_uri", getStringField(tpl, "encryptionKey"), svcCloudKMS)
+	p.applyRunVPCAndAnnotations(getStructField(tpl, "vpcAccess"), getStructField(tpl, "annotations"))
+	p.applyRunVPCAndAnnotations(nil, getStructField(getStructField(specTpl, "metadata"), "annotations"))
 }
 
 func projectCloudFunctionAttrs(p *attrProjector, data *structpb.Struct) {
@@ -955,18 +1098,18 @@ func projectCloudFunctionAttrs(p *attrProjector, data *structpb.Struct) {
 	if sa == "" {
 		sa = getStringField(data, "serviceAccountEmail")
 	}
-	p.setStr("service_account", sa)
+	p.setServiceAccount(sa)
 	p.setURI("vpc_connector", getStringField(sc, "vpcConnector"), svcVPCAccess)
 	p.setURI("kms_key_uri", getStringField(data, "kmsKeyName"), svcCloudKMS)
 }
 
 func projectAppEngineAttrs(p *attrProjector, data *structpb.Struct) {
-	p.setStr("service_account", getStringField(data, "serviceAccount"))
+	p.setServiceAccount(getStringField(data, "serviceAccount"))
 }
 
 func projectBatchJobAttrs(p *attrProjector, data *structpb.Struct) {
 	ap := getStructField(data, "allocationPolicy")
-	p.setStr("service_account", getStringField(getStructField(ap, "serviceAccount"), "email"))
+	p.setServiceAccount(getStringField(getStructField(ap, "serviceAccount"), "email"))
 	if net := getStructField(ap, "network"); net != nil {
 		p.setFirstNICNetwork(net)
 	}
@@ -989,7 +1132,7 @@ func projectManagedKafkaAttrs(p *attrProjector, data *structpb.Struct) {
 }
 
 func projectEventarcTriggerAttrs(p *attrProjector, data *structpb.Struct) {
-	p.setStr("service_account", getStringField(data, "serviceAccount"))
+	p.setServiceAccount(getStringField(data, "serviceAccount"))
 	for _, efVal := range getListField(data, "eventFilters") {
 		if ef := efVal.GetStructValue(); ef != nil && getStringField(ef, "attribute") == "type" {
 			p.setStr("event_type", getStringField(ef, "value"))
@@ -1022,18 +1165,19 @@ func projectHTTPTargetServiceAccount(p *attrProjector, data *structpb.Struct) {
 	if sa == "" {
 		sa = getStringField(getStructField(ht, "oauthToken"), "serviceAccountEmail")
 	}
-	p.setStr("service_account", sa)
+	p.setServiceAccount(sa)
 }
 
 func projectWorkflowAttrs(p *attrProjector, data *structpb.Struct) {
 	p.setStr("state", getStringField(data, "state"))
-	p.setStr("service_account", getStringField(data, "serviceAccount"))
+	p.setServiceAccount(getStringField(data, "serviceAccount"))
+	p.setURI("kms_key_uri", getStringField(data, "cryptoKeyName"), svcCloudKMS)
 }
 
 func projectDataflowJobAttrs(p *attrProjector, data *structpb.Struct) {
 	p.setStr("job_type", getStringField(data, "type"))
 	p.setStr("state", getStringField(data, "currentState"))
-	p.setStr("service_account", getStringField(getStructField(data, "environment"), "serviceAccountEmail"))
+	p.setServiceAccount(getStringField(getStructField(data, "environment"), "serviceAccountEmail"))
 }
 
 func projectDataprocClusterAttrs(p *attrProjector, data *structpb.Struct) {
@@ -1041,7 +1185,7 @@ func projectDataprocClusterAttrs(p *attrProjector, data *structpb.Struct) {
 	gce := getStructField(cfg, "gceClusterConfig")
 	p.setURI("vpc", getStringField(gce, "networkUri"), svcCompute)
 	p.setURI("subnet", getStringField(gce, "subnetworkUri"), svcCompute)
-	p.setStr("service_account", getStringField(gce, "serviceAccount"))
+	p.setServiceAccount(getStringField(gce, "serviceAccount"))
 	p.setURI("kms_key_uri", getStringField(getStructField(cfg, "encryptionConfig"), "gcePdKmsKeyName"), svcCloudKMS)
 }
 
@@ -1049,7 +1193,7 @@ func projectDataprocBatchAttrs(p *attrProjector, data *structpb.Struct) {
 	ec := getStructField(getStructField(data, "environmentConfig"), "executionConfig")
 	p.setURI("vpc", getStringField(ec, "networkUri"), svcCompute)
 	p.setURI("subnet", getStringField(ec, "subnetworkUri"), svcCompute)
-	p.setStr("service_account", getStringField(ec, "serviceAccount"))
+	p.setServiceAccount(getStringField(ec, "serviceAccount"))
 }
 
 func projectMetastoreAttrs(p *attrProjector, data *structpb.Struct) {
@@ -1063,14 +1207,22 @@ func projectComposerAttrs(p *attrProjector, data *structpb.Struct) {
 	nc := getStructField(cfg, "nodeConfig")
 	p.setURI("vpc", getStringField(nc, "network"), svcCompute)
 	p.setURI("subnet", getStringField(nc, "subnetwork"), svcCompute)
-	p.setStr("service_account", getStringField(nc, "serviceAccount"))
+	p.setServiceAccount(getStringField(nc, "serviceAccount"))
 	p.setURI("kms_key_uri", getStringField(getStructField(cfg, "encryptionConfig"), "kmsKeyName"), svcCloudKMS)
 }
 
 func projectDataformAttrs(p *attrProjector, data *structpb.Struct) {
+	p.setServiceAccount(getStringField(data, "serviceAccount"))
 	if grs := getStructField(data, "gitRemoteSettings"); grs != nil {
 		p.setStr("repo_url", SanitizeURL(getStringField(grs, "url")))
 	}
+	if wco := getStructField(data, "workspaceCompilationOverrides"); wco != nil {
+		if db := strings.TrimSpace(getStringField(wco, "defaultDatabase")); db != "" {
+			p.setStr("default_database", mapProject(db, p.projIdx))
+		}
+		p.setStr("default_schema", getStringField(wco, "defaultSchema"))
+	}
+	p.setURI("kms_key_uri", getStringField(data, "kmsKeyName"), svcCloudKMS)
 }
 
 func projectDataFusionAttrs(p *attrProjector, data *structpb.Struct) {
@@ -1136,7 +1288,7 @@ func projectVertexIndexEndpointAttrs(p *attrProjector, data *structpb.Struct) {
 }
 
 func projectVertexReasoningEngineAttrs(p *attrProjector, data *structpb.Struct) {
-	p.setStr("service_account", getStringField(getStructField(data, "spec"), "serviceAccount"))
+	p.setServiceAccount(getStringField(getStructField(data, "spec"), "serviceAccount"))
 }
 
 func projectDiscoveryEngineAttrs(p *attrProjector, data *structpb.Struct) {
@@ -1428,7 +1580,8 @@ func extractEnvMapRefs(envMap *structpb.Struct, projIdx map[string]string, envRe
 }
 
 // isDefaultSandboxAsset classifies GCP default/sandbox assets that should be suppressed
-// when unreferenced (default VPC, default subnets, _Default/_Required LogBuckets, default SAs).
+// when unreferenced (default VPC, default subnets, _Default/_Required LogBuckets/LogSinks,
+// default Cloud Build buckets, and default/Google-managed SAs).
 func isDefaultSandboxAsset(assetType, uri, displayName, networkAttr, emailAttr string) bool {
 	switch assetType {
 	case "compute.googleapis.com/Network":
@@ -1438,13 +1591,19 @@ func isDefaultSandboxAsset(assetType, uri, displayName, networkAttr, emailAttr s
 			return false
 		}
 		return networkAttr == "" || strings.HasSuffix(strings.TrimRight(networkAttr, "/"), "/networks/default")
-	case "logging.googleapis.com/LogBucket":
+	case assetTypeLogBucket, assetTypeLogSink:
 		name := shortResourceName(uri)
 		if name == "" {
 			name = displayName
 		}
 		return name == "_Default" || name == "_Required"
-	case "iam.googleapis.com/ServiceAccount":
+	case assetTypeBucket:
+		name := strings.ToLower(shortResourceName(uri))
+		if name == "" {
+			name = strings.ToLower(displayName)
+		}
+		return strings.HasSuffix(name, "_cloudbuild") || strings.HasSuffix(name, "-cloudbuild-logs")
+	case assetTypeServiceAccount:
 		email := emailAttr
 		if email == "" {
 			email = shortResourceName(uri)
@@ -1457,20 +1616,44 @@ func isDefaultSandboxAsset(assetType, uri, displayName, networkAttr, emailAttr s
 
 func isDefaultServiceAccount(email string) bool {
 	e := strings.ToLower(strings.TrimSpace(email))
-	if e == "" {
+	local, domain, ok := strings.Cut(e, "@")
+	if !ok || local == "" || domain == "" {
 		return false
 	}
-	if strings.HasSuffix(e, "-compute@developer.gserviceaccount.com") ||
-		strings.HasSuffix(e, "@appspot.gserviceaccount.com") ||
-		strings.HasSuffix(e, "@cloudservices.gserviceaccount.com") ||
-		strings.HasSuffix(e, "@cloudbuild.gserviceaccount.com") {
+	if (domain == "developer.gserviceaccount.com" && strings.HasSuffix(local, "-compute")) ||
+		domain == "appspot.gserviceaccount.com" ||
+		domain == "cloudservices.gserviceaccount.com" ||
+		domain == "cloudbuild.gserviceaccount.com" {
 		return true
 	}
-	if strings.HasPrefix(e, prefixServiceDash) && strings.HasSuffix(e, ".iam.gserviceaccount.com") {
-		local, _, ok := strings.Cut(e, "@")
-		return ok && isNumeric(strings.TrimPrefix(local, prefixServiceDash))
+	projSeg, ok := strings.CutSuffix(domain, ".iam.gserviceaccount.com")
+	if !ok {
+		return false
 	}
-	return false
+	if strings.HasPrefix(local, prefixServiceDash) && isNumeric(strings.TrimPrefix(local, prefixServiceDash)) {
+		return true
+	}
+	return isGoogleManagedSAProject(projSeg)
+}
+
+func isGoogleManagedSAProject(proj string) bool {
+	p := strings.ToLower(strings.TrimSpace(proj))
+	if strings.HasPrefix(p, "gcp-sa-") {
+		return true
+	}
+	switch p {
+	case "serverless-robot-prod",
+		"container-engine-robot",
+		"cloudcomposer-accounts",
+		"dataproc-accounts",
+		"cloud-filer",
+		"cloudservices",
+		"cloudbuild",
+		"appspot",
+		"developer":
+		return true
+	}
+	return strings.HasSuffix(p, ".gserviceaccount.com")
 }
 
 func regionFromLocation(loc string) string {
