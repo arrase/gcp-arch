@@ -459,42 +459,42 @@ views:
 
 ### Strict Decoding (`manifest.Load`)
 
-1. **`KnownFields(true)`:** [`manifest.Load`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L328-L345) decodes YAML with `gopkg.in/yaml.v3` and `dec.KnownFields(true)`. Any unknown or misspelled field name (such as `icon:` instead of `icon_key:`) fails immediately rather than being silently ignored.
+1. **`KnownFields(true)`:** [`manifest.Load`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L328-L346) decodes YAML with `gopkg.in/yaml.v3` and `dec.KnownFields(true)`. Any unknown or misspelled field name (such as `icon:` instead of `icon_key:`) fails immediately rather than being silently ignored.
 2. **Single-Document Guard:** After decoding `Manifest`, `manifest.Load` attempts a second decode and asserts `errors.Is(err, io.EOF)`. Multi-document YAML streams (`---`) are rejected with `unexpected trailing YAML document`.
-3. **CLI Error Handling:** Under `gcp-arch validate --json` ([`cmd/gcp-arch/validate.go#L110-L126`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/validate.go#L110-L126)), decode errors emit a `ValidationReport` containing code `YAML_DECODE_ERROR` and exit with code **`2`**. Filesystem read errors (`*os.PathError`, such as a missing file) return CLI exit code **`1`**.
+3. **CLI Error Handling:** Under `gcp-arch validate --json` ([`cmd/gcp-arch/validate.go#L47-L51`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/validate.go#L47-L51), [`handleValidateLoadError`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/validate.go#L112-L130)), manifest YAML decode errors emit a `ValidationReport` containing code `YAML_DECODE_ERROR` and exit with code **`2`** (while `--facts` JSON/schema decode errors emit `FACTS_DECODE_ERROR` and also exit with code **`2`**). Filesystem read errors (`*os.PathError`, such as a missing file) return CLI exit code **`1`**.
 
 ### Canonical Serialization (`manifest.Marshal` & `manifest.Write`)
 
-[`manifest.Marshal`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L350-L367) clones `m` (never mutating the caller's struct) and encodes deterministic **2-space indented UTF-8 YAML**. [`manifest.Write`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L370-L376) persists the output atomically ([`atomicfile.Write`](https://github.com/arrase/gcp-arch/blob/main/internal/atomicfile/atomicfile.go#L21-L26)) with mode **`0644`** (creating parent directories with **`0755`**).
+[`manifest.Marshal`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L348-L368) clones `m` (never mutating the caller's struct) and encodes deterministic **2-space indented UTF-8 YAML**. [`manifest.Write`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L370-L377) persists the output atomically ([`atomicfile.Write`](https://github.com/arrase/gcp-arch/blob/main/internal/atomicfile/atomicfile.go#L19-L26)) with mode **`0644`** (creating parent directories with **`0755`**).
 
-To produce stable Git diffs while preserving meaningful visual and cryptographic ordering, [`normalizedManifestCopy`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L378-L397) (and its helpers in [`internal/manifest/types.go#L399-L624`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L399-L624)) sorts structural collections deterministically and explicitly preserves three ordered slices:
+To produce stable Git diffs while preserving meaningful visual and cryptographic ordering, [`normalizedManifestCopy`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L379-L398) (and its helpers in [`internal/manifest/types.go#L400-L638`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L400-L638)) sorts structural collections deterministically and explicitly preserves three ordered slices:
 
 | Path | Behavior on `Marshal` | Sort Key / Preservation Reason |
 | :--- | :--- | :--- |
-| `metadata.scopes` | **Sorted** | Lexicographical ascending. |
-| `components` | **Sorted** | By `id` ([`normalizeComponents`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L410-L428)). |
-| `components[].backed_by` | **Sorted** | By `(uri, asset_type, project_id)` ([`sortedBackedResources`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L611-L624)). |
-| `components[].members` | **Sorted & Deduplicated** | Lexicographical ascending, duplicates collapsed via `slices.Compact` ([`sortedUniqueStrings`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L494-L501)). |
-| `components[].badges` | **Sorted & Deduplicated** | By `(kind, label)`, duplicates collapsed via `slices.Compact` ([`normalizeComponentBadges`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L430-L439)). |
+| `metadata.scopes` | **Sorted** | Lexicographical ascending ([`types.go#L396`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L396)). |
+| `components` | **Sorted** | By `id` ([`normalizeComponents`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L411-L429)). |
+| `components[].backed_by` | **Sorted** | By `(uri, asset_type, project_id)` ([`sortedBackedResources`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L625-L638)). |
+| `components[].members` | **Sorted & Deduplicated** | Lexicographical ascending, duplicates collapsed via `extract.UniqueSortedStrings` ([`sortedUniqueStrings`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L497-L502)). |
+| `components[].badges` | **Sorted & Deduplicated** | By `(kind, label)`, duplicates collapsed via `slices.Compact` ([`normalizeComponentBadges`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L431-L440)). |
 | `components[].folded_edge_ids` | **Sorted & Deduplicated** | Lexicographical ascending (`sortedUniqueStrings`). |
-| `containers` | **Sorted** | By `id` ([`normalizeContainers`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L441-L457)). |
+| `containers` | **Sorted** | By `id` ([`normalizeContainers`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L442-L458)). |
 | `containers[].badges` | **Sorted & Deduplicated** | Lexicographical ascending (`sortedUniqueStrings`). |
 | `containers[].folded_edge_ids` | **Sorted & Deduplicated** | Lexicographical ascending (`sortedUniqueStrings`). |
-| `containers[].backed_by` | **Sorted** | By `(uri, asset_type, project_id)`. |
-| `transversal_items` | **Sorted** | By `(category, id)` ([`normalizeTransversalItems`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L459-L476)). |
+| `containers[].backed_by` | **Sorted** | By `(uri, asset_type, project_id)` (`sortedBackedResources`). |
+| `transversal_items` | **Sorted** | By `(category, id)` ([`normalizeTransversalItems`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L460-L477)). |
 | `transversal_items[].attached_node_ids`, `backed_edge_ids`, `roles` | **Sorted & Deduplicated** | Lexicographical ascending (`sortedUniqueStrings`). |
-| `transversal_items[].backed_by` | **Sorted** | By `(uri, asset_type, project_id)`. |
-| `structural_edges` | **Sorted** | By `(edge_id, kind, from_uri, to_uri)` ([`normalizeStructuralEdges`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L478-L492)). |
-| `suppressed_plumbing_counts` | **Map Cloned (Key-Sorted YAML)** | Cloned via `maps.Clone` ([`types.go#L389`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L389)); `gopkg.in/yaml.v3` emits map keys in lexicographical order. |
-| `excluded_resources` | **Sorted** | By `(uri, asset_type, project_id, reason)` ([`normalizeExcludedResources`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L503-L517)). |
-| `rejected_edges` | **Sorted** | By `(from, to, reason)` ([`normalizeRejectedEdges`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L519-L532)). |
-| `acknowledged_edges` | **Sorted & Deduplicated** | By `(from, to)`, with adjacent duplicates collapsed via `slices.Compact` ([`normalizeComponentPairs`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L399-L408)). |
-| `views` | **Sorted** | `view_0_system_index` pinned at `views[0]`; all other views sorted by `id` ([`normalizeViews`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L534-L553)). |
-| `views[].container_ids` | **Sorted** | Lexicographical ascending ([`normalizeView`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L555-L562)). |
-| `views[].placements[].off_page_refs` | **Sorted** | By `(target_view_id, direction, label)` ([`normalizePlacements`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L564-L584)). |
-| `views[].edges` | **Sorted** | By `(from, to, flow_kind, verb, provenance, via_bus_id, inference_rationale, evidence_edge_ids)` ([`normalizeEdges`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L586-L609)). |
+| `transversal_items[].backed_by` | **Sorted** | By `(uri, asset_type, project_id)` (`sortedBackedResources`). |
+| `structural_edges` | **Sorted** | By `(edge_id, kind, from_uri, to_uri, reason, target_id)` ([`normalizeStructuralEdges`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L479-L495)). |
+| `suppressed_plumbing_counts` | **Map Cloned (Key-Sorted YAML)** | Cloned via `maps.Clone` ([`types.go#L390`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L390)); `gopkg.in/yaml.v3` emits map keys in lexicographical order. |
+| `excluded_resources` | **Sorted** | By `(uri, asset_type, project_id, reason)` ([`normalizeExcludedResources`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L504-L518)). |
+| `rejected_edges` | **Sorted** | By `(from, to, reason)` ([`normalizeRejectedEdges`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L520-L533)). |
+| `acknowledged_edges` | **Sorted & Deduplicated** | By `(from, to)`, with adjacent duplicates collapsed via `slices.Compact` ([`normalizeComponentPairs`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L400-L409)). |
+| `views` | **Sorted** | `view_0_system_index` pinned at `views[0]`; all other views sorted by `id` ([`normalizeViews`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L535-L554)). |
+| `views[].container_ids` | **Sorted** | Lexicographical ascending ([`normalizeView`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L556-L563)). |
+| `views[].placements[].off_page_refs` | **Sorted** | By `(target_view_id, direction, label)` ([`normalizePlacements`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L565-L585)). |
+| `views[].edges` | **Sorted** | By `(from, to, flow_kind, verb, semantic_tag, is_retry_or_dlq, provenance, via_bus_id, inference_rationale, evidence_edge_ids)` with `false < true` ([`normalizeEdges`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L587-L612), [`compareBool`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L614-L623)). |
 | **`components[].inline_meta`** | **Order Preserved** | Controls top-to-bottom metadata row order inside rendered component cards. |
-| **`views[].placements`** | **Order Preserved** | Preserves deterministic placement sequence (emitted by Stage 2 sorted by `(TopoRank, SubRank, ID)` and consumed in order by [`PrepareDocument`](https://github.com/arrase/gcp-arch/blob/main/internal/render/prepare.go#L127-L182)). |
+| **`views[].placements`** | **Order Preserved** | Preserves deterministic placement sequence (emitted by Stage 2 sorted by `(TopoRank, SubRank, ID)` and consumed in order by [`PrepareDocument`](https://github.com/arrase/gcp-arch/blob/main/internal/render/prepare.go#L76-L132) / [`prepareView`](https://github.com/arrase/gcp-arch/blob/main/internal/render/prepare.go#L144-L193) / [`sortCardsByRank`](https://github.com/arrase/gcp-arch/blob/main/internal/render/prepare_cards.go#L167-L179)). |
 | **`views[].edges[].evidence_edge_ids`** | **Order Preserved** | Preserves the human-readable directed-walk hop sequence from source to target. |
 
 ---
@@ -503,30 +503,32 @@ To produce stable Git diffs while preserving meaningful visual and cryptographic
 
 ### Struct Field Reference
 
-#### Root `Manifest` ([`types.go#L100-L112`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L100-L112))
+#### Root `Manifest` ([`types.go#L100-L125`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L100-L125))
 
 | YAML Key | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
-| `schema_version` | `string` | **Yes** | Must equal `"v1"` ([`manifest.SchemaVersion`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L21)). |
+| `schema_version` | `string` | **Yes** | Must equal `"v1"` ([`manifest.SchemaVersion`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L22)). |
 | `metadata` | `Metadata` | Optional | Generation timestamp and scanned GCP scopes. Always serialized by `manifest.Marshal` (no `omitempty`), but optional in `ValidateStructure` (omitting `metadata` passes both `manifest.Load` and `manifest.ValidateStructure`). |
 | `components` | `[]Component` | **Yes** | Global logical architecture blocks referenced by views. |
 | `containers` | `[]Container` | Optional | Global visual grouping frames (`omitempty`). |
 | `transversal_items` | `[]TransversalItem` | Optional | IAM, KMS, Secret, Observability, NAT/Router, Firewall/Armor, and VPC Access governance items separated from primary graph wire routing (`omitempty`). |
 | `structural_edges` | `[]StructuralEdge` | Optional | Explicit record of non-drawn structural, containment, and 1:1 folding edges ensuring 100% functional-edge conservation (`omitempty`). |
-| `suppressed_plumbing_counts` | `map[string]int` | Optional | Counts of Stage 1 suppressed boilerplate/plumbing asset types preserved for transparency and rendered in the footer summary (`omitempty`). |
+| `suppressed_plumbing_counts` | `map[string]int` | Optional | Counts of Stage 1 suppressed boilerplate/plumbing asset types preserved for transparency and rendered in the footer summary (`omitempty`). Keys must be non-empty and counts must be `>= 0` (`INVALID_SUPPRESSED_PLUMBING`). |
 | `excluded_resources` | `[]ExcludedResource` | Optional | Active resources intentionally omitted from cards with audit reasons (`omitempty`). |
 | `rejected_edges` | `[]RejectedEdge` | Optional | Curated tombstones suppressing directed `(from, to)` component edges (`omitempty`). |
-| `acknowledged_edges` | `[]ComponentPair` | Optional | Directed `(from, to)` component pairs projected from non-heuristic `FactEdge`s that were already offered to synthesis and intentionally left undrawn, preventing repeated legacy Day-2 reconciliation churn (`omitempty`, [`internal/manifest/types.go#L110`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L110)). |
+| `acknowledged_edges` | `[]ComponentPair` | Optional | Directed `(from, to)` component pairs projected from non-heuristic `FactEdge`s that were already offered to synthesis and intentionally left undrawn, preventing repeated legacy Day-2 reconciliation churn (`omitempty`, [`internal/manifest/types.go#L111`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L111)). |
 | `views` | `[]View` | **Yes** | One or more diagram views (`views[0]` must be `view_0_system_index` when `>= 2` detail views exist, and may stand alone when `0` detail views exist; max `16` detail views). |
 
-#### `Metadata` ([`types.go#L127-L130`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L127-L130))
+[`(*Manifest).IsLayeredFlow()`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L115-L125) returns `true` when `m != nil` and any of the following hold: `(len(m.Views) > 0 && m.Views[0].Archetype == "layered_flow")`, `len(m.TransversalItems) > 0`, `len(m.StructuralEdges) > 0`, or `len(m.SuppressedPlumbingCounts) > 0`. Both `gcp-arch validate --facts` and `synth.Reconcile`'s zero-delta fast path gate full conservation enforcement on `m.IsLayeredFlow()`.
+
+#### `Metadata` ([`types.go#L127-L131`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L127-L131))
 
 | YAML Key | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
 | `generated_at` | `string` | Optional | RFC 3339 timestamp (populated from UTC clock during synthesis). |
 | `scopes` | `[]string` | Optional | Canonical GCP scopes scanned (e.g., `projects/acme-cicd`, `folders/12345`, `organizations/67890`). |
 
-#### `Component` ([`types.go#L152-L168`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L152-L168))
+#### `Component` ([`types.go#L152-L169`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L152-L169))
 
 | YAML Key | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
@@ -546,14 +548,16 @@ To produce stable Git diffs while preserving meaningful visual and cryptographic
 | `folded_edge_ids` | `[]string` | Optional | `FactEdge.ID`s absorbed inside this component via 1:1 plumbing folds or intra-component edges (`omitempty`). |
 | `inline_meta` | `[]InlineMeta` | Optional | `0..4` key-value detail rows rendered inside the card in exact YAML order (`omitempty`). |
 
-#### `ComponentBadge` ([`types.go#L146-L149`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L146-L149))
+#### `ComponentBadge` ([`types.go#L146-L150`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L146-L150))
 
-| YAML Key | Type | Required | Description |
+Carries both `yaml:"..."` and `json:"..."` struct tags (`kind`, `label`).
+
+| YAML / JSON Key | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
 | `kind` | `string` | Optional | Badge category slug controlling chip styling (e.g., `exposure`, `project`, `sa`, `kms`, `secret`, `armor`, `vpc_conn`, `nat`, `log`, `svc`, `ingress`, `backend`, `sub`, `vpn`, `psa`, `peering`, `dns`, `psc`, `ncc`, `transit`). |
 | `label` | `string` | Optional | Concise display text shown inside the chip (e.g., `PUBLIC`, `SA: atlantis`, `svc: atlantis`). |
 
-#### `BackedResource` ([`types.go#L133-L137`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L133-L137))
+#### `BackedResource` ([`types.go#L133-L138`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L133-L138))
 
 | YAML Key | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
@@ -561,21 +565,21 @@ To produce stable Git diffs while preserving meaningful visual and cryptographic
 | `asset_type` | `string` | **Yes** | Non-empty GCP CAI asset type (e.g., `run.googleapis.com/Service`, `sqladmin.googleapis.com/Instance`). |
 | `project_id` | `string` | **Yes** | Non-empty owning GCP project ID (or `"external"`). |
 
-#### `InlineMeta` ([`types.go#L140-L143`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L140-L143))
+#### `InlineMeta` ([`types.go#L140-L144`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L140-L144))
 
 | YAML Key | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
 | `label` | `string` | **Yes** | Non-empty metadata row key (e.g., `VIP`, `Namespace`, `Engine`). |
 | `value` | `string` | **Yes** | Non-empty metadata row value. |
 
-#### `Container` ([`types.go#L171-L182`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L171-L182))
+#### `Container` ([`types.go#L171-L183`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L171-L183))
 
 | YAML Key | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
 | `id` | `string` | **Yes** | Unique, non-empty container slug. |
 | `title` | `string` | **Yes** | Non-empty container frame title. |
 | `subtitle` | `string` | Optional | Region, network CIDR, or scope subtitle (`omitempty`). |
-| `kind` | `ContainerKind` | **Yes** | Grouping boundary kind enum (**12** allowed values, [`types.go#L44-L57`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L44-L57)). |
+| `kind` | `ContainerKind` | **Yes** | Grouping boundary kind enum (**12** allowed values, [`types.go#L44-L58`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L44-L58)). |
 | `exposure` | `string` | Optional | Network exposure zone classification (e.g., `PUBLIC`, `PRIVATE`, `INTERNAL`, `EXTERNAL`; `omitempty`). |
 | `parent_container_id` | `string` | Optional | ID of an existing parent container; must be acyclic (`CONTAINER_CYCLE`); nesting depth is **unlimited** (`omitempty`). |
 | `badges` | `[]string` | Optional | Container-level annotation chips such as VPC peering, PSA peering, NAT router, DNS, or service-project badges (`omitempty`). |
@@ -583,68 +587,66 @@ To produce stable Git diffs while preserving meaningful visual and cryptographic
 | `folded_edge_ids` | `[]string` | Optional | `FactEdge.ID`s absorbed at this container boundary (e.g., PSA peering, VPC peering, NAT/router, private DNS, PSC attachments; `omitempty`). |
 | `backed_by` | `[]BackedResource` | Optional | Optional resources accounted for by this container (e.g., `container.googleapis.com/Cluster`, `compute.googleapis.com/Network`, `compute.googleapis.com/Subnetwork`). Every entry requires non-empty `uri`, `asset_type`, and `project_id` (`omitempty`). |
 
-#### `TransversalItem` ([`types.go#L186-L198`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L186-L198))
+#### `TransversalItem` ([`types.go#L185-L199`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L185-L199))
 
-!!! note "Schema vs. `ValidateStructure` Enforcement"
-    `id`, `category`, `asset_type`, `display_name`, and `project_id` are non-`omitempty` schema fields populated by Stage 2, but [`validateStructureIssues`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L341-L372) does **not** validate `TransversalItem` fields (only non-empty `backed_by[].uri` values enter `validateAccountedURIUniqueness`; `backed_by` and `backed_edge_ids` are checked during `--facts` conservation).
+Carries both `yaml:"..."` and `json:"..."` struct tags on all 11 fields. [`validateStructureIssues`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L386) validates every item via [`validateTransversalItems`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L574-L620):
 
-| YAML Key | Type | Schema (`omitempty`) | Description |
+| YAML / JSON Key | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
-| `id` | `string` | Non-`omitempty` *(not checked by `ValidateStructure`)* | Unique transversal item slug (e.g., `tr_<project>_<type>_<name>`). |
-| `category` | `string` | Non-`omitempty` *(not checked by `ValidateStructure`)* | Governance group (`IAM_SA`, `KMS`, `SECRET`, `OBSERVABILITY`, `NAT_ROUTER`, `FIREWALL_ARMOR`, `VPC_ACCESS`). |
-| `asset_type` | `string` | Non-`omitempty` *(not checked by `ValidateStructure`)* | Underlying GCP CAI asset type. |
-| `display_name` | `string` | Non-`omitempty` *(not checked by `ValidateStructure`)* | Human-readable resource name rendered in the transversal panel. |
-| `detail` | `string` | Optional (`omitempty`) | Compact summary metadata (location, purpose, CIDR, replication, or direction; `omitempty`). |
-| `project_id` | `string` | Non-`omitempty` *(not checked by `ValidateStructure`)* | Owning GCP project ID. |
-| `owner_container_id` | `string` | Optional (`omitempty`) | Enclosing project/VPC/region container ID (`omitempty`). |
-| `attached_node_ids` | `[]string` | Optional (`omitempty`) | Primary component IDs referencing or governed by this item (`omitempty`). |
-| `backed_by` | `[]BackedResource` | Optional (`omitempty`) | Underlying GCP resources accounted for by this transversal item (`omitempty`). |
-| `backed_edge_ids` | `[]string` | Optional (`omitempty`) | Transversal `FactEdge.ID`s (e.g., IAM bindings, CMEK, secret refs, NAT/router links) absorbed by this item (`omitempty`). |
-| `roles` | `[]string` | Optional (`omitempty`) | IAM `roles/...` strings observed on attached edges (`omitempty`). |
+| `id` | `string` | **Yes** | Unique, non-empty transversal item slug (`EMPTY_TRANSVERSAL_ID`, `DUPLICATE_TRANSVERSAL_ID`; e.g., `tr_<project>_<type>_<name>`). |
+| `category` | `string` | **Yes** | Governance group (`INVALID_TRANSVERSAL_CATEGORY`); must satisfy [`IsValidTransversalCategory`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/taxonomy.go#L39-L42) (**7** values: `IAM_SA`, `KMS`, `SECRET`, `FIREWALL_ARMOR`, `NAT_ROUTER`, `VPC_ACCESS`, `OBSERVABILITY`). |
+| `asset_type` | `string` | **Yes** | Non-empty underlying GCP CAI asset type (`INVALID_TRANSVERSAL_ITEM`). Must **not** be one of the 21 stateful datastore types (`TRANSVERSAL_DATASTORE`). |
+| `display_name` | `string` | **Yes** | Non-empty human-readable resource name rendered in the transversal panel (`INVALID_TRANSVERSAL_ITEM`). |
+| `detail` | `string` | Optional | Compact summary metadata (location, purpose, CIDR, replication, or direction; `omitempty`). |
+| `project_id` | `string` | **Yes** | Non-empty owning GCP project ID (`INVALID_TRANSVERSAL_ITEM`). |
+| `owner_container_id` | `string` | Optional | Enclosing project/VPC/region container ID; if non-empty, must reference a declared `containers[].id` (`UNKNOWN_TRANSVERSAL_CONTAINER`; `omitempty`). |
+| `attached_node_ids` | `[]string` | Optional | Primary component IDs referencing or governed by this item; each entry must reference a declared `components[].id` (`UNKNOWN_TRANSVERSAL_NODE`; `omitempty`). |
+| `backed_by` | `[]BackedResource` | Optional | Underlying GCP resources accounted for by this transversal item (`omitempty`). Every entry requires non-empty `uri`, `asset_type`, and `project_id` (`INVALID_BACKED_RESOURCE`), a globally unique `uri` (`DUPLICATE_ACCOUNTED_URI`), and a non-datastore `asset_type` (`TRANSVERSAL_DATASTORE`). |
+| `backed_edge_ids` | `[]string` | Optional | Transversal `FactEdge.ID`s (e.g., IAM bindings, CMEK, secret refs, NAT/router links) absorbed by this item and verified during `--facts` conservation (`omitempty`). |
+| `roles` | `[]string` | Optional | IAM `roles/...` strings observed on attached edges (`omitempty`). |
 
-#### `StructuralEdge` ([`types.go#L202-L209`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L202-L209))
+#### `StructuralEdge` ([`types.go#L201-L210`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L201-L210))
 
-!!! note "Schema vs. `ValidateStructure` / Conservation Enforcement"
-    [`validateStructureIssues`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L341-L372) does **not** validate any `StructuralEdge` fields (`edge_id`, `kind`, `from_uri`, `to_uri`, `reason`, `target_id`). During `--facts` conservation, [`isValidStructuralEdge`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L471-L494) checks `edge_id`, `from_uri`, `to_uri`, `reason` against [`validStructuralEdgeReasons`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L47-L56), and `target_id` (when `reason == "structural_link"`): invalid entries are silently skipped from `accountedStructural` rather than emitted as structural validation errors, and `kind` is never validated.
+Carries both `yaml:"..."` and `json:"..."` struct tags on all 6 fields. Offline [`validateStructureIssues`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L387) validates structural fields via [`validateStructuralEdges`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L622-L649), and `--facts` conservation validates `kind`, endpoints, and reason-specific constraints via [`isValidStructuralEdge`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L445-L500):
 
-| YAML Key | Type | Schema (`omitempty`) | Description |
+| YAML / JSON Key | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
-| `edge_id` | `string` | Non-`omitempty` *(not checked by `ValidateStructure`)* | `FactEdge.ID` hash from `facts.json`. |
-| `kind` | `string` | Non-`omitempty` *(never validated)* | Original `FactEdgeKind` string (e.g., `K8S_SERVICE_SELECTOR`, `PSA_PEERING`, `VPC_PEERING`). |
-| `from_uri` | `string` | Non-`omitempty` *(not checked by `ValidateStructure`)* | Exact source `FactEdge.FromURI`. |
-| `to_uri` | `string` | Non-`omitempty` *(not checked by `ValidateStructure`)* | Exact target `FactEdge.ToURI`. |
-| `reason` | `string` | Non-`omitempty` *(not checked by `ValidateStructure`)* | Conservation classification; must be one of the 8 valid reasons in [`validStructuralEdgeReasons`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L47-L56) for [`isValidStructuralEdge`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L471-L494) to accept it during `--facts` conservation. |
-| `target_id` | `string` | Optional (`omitempty`) | Associated component, container, or transversal item ID (required by `isValidStructuralLink` when `reason == "structural_link"`; `omitempty`). |
+| `edge_id` | `string` | **Yes** | Non-empty `FactEdge.ID` hash (`INVALID_STRUCTURAL_EDGE`). Must exist in `facts.Edges` for `--facts` conservation. |
+| `kind` | `string` | Non-`omitempty` *(checked on `--facts` when set)* | Original `FactEdgeKind` string (e.g., `K8S_SERVICE_SELECTOR`, `PSA_PEERING`, `VPC_PEERING`). Not checked offline; during `--facts` conservation, when `kind != ""`, it must equal `string(fe.Kind)`. |
+| `from_uri` | `string` | **Yes** | Non-empty source URI (`INVALID_STRUCTURAL_EDGE`); must match `FactEdge.FromURI` for `--facts` conservation. |
+| `to_uri` | `string` | **Yes** | Non-empty target URI (`INVALID_STRUCTURAL_EDGE`); must match `FactEdge.ToURI` for `--facts` conservation. |
+| `reason` | `string` | **Yes** | Conservation classification (`INVALID_STRUCTURAL_EDGE`); must satisfy [`IsValidStructuralEdgeReason`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/taxonomy.go#L72-L75) (**8** `StructuralReason*` values in [`taxonomy.go#L49-L70`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/taxonomy.go#L49-L70)). |
+| `target_id` | `string` | Conditional (`omitempty`) | Associated container, component, or transversal item ID. Offline, any non-empty `target_id` must match a declared `containers[].id`, `components[].id`, or `transversal_items[].id` ([`isKnownStructuralTarget`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L640-L649)). Under `--facts` conservation, [`isValidStructuralEdge`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L445-L500) enforces reason-specific `target_id` rules (required valid container/transversal ID for `structural_link`; required valid container ID for `vpc_peering_container_link`; optional matching/valid target for fold/attachment/peering reasons). |
 
-#### `ExcludedResource` ([`types.go#L212-L217`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L212-L217))
+#### `ExcludedResource` ([`types.go#L212-L218`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L212-L218))
 
 | YAML Key | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
 | `uri` | `string` | **Yes** | Non-empty canonical resource URI. Must be unique across `components[].backed_by`, `containers[].backed_by`, `transversal_items[].backed_by`, and `excluded_resources` (`DUPLICATE_ACCOUNTED_URI`). |
-| `asset_type` | `string` | **Yes** | Non-empty CAI asset type. Must **not** be one of the 15 stateful datastore asset types (`EXCLUDED_DATASTORE`). |
+| `asset_type` | `string` | **Yes** | Non-empty CAI asset type. Must **not** be one of the **21** stateful datastore asset types (`EXCLUDED_DATASTORE`). |
 | `project_id` | `string` | **Yes** | Non-empty owning project ID. |
 | `reason` | `string` | **Yes** | Non-empty audit justification explaining why the resource is excluded from cards. |
 
-#### `RejectedEdge` ([`types.go#L221-L225`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L221-L225))
+#### `RejectedEdge` ([`types.go#L220-L226`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L220-L226))
 
 | YAML Key | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
-| `from` | `string` | **Yes** | Non-empty source ID referencing a declared top-level `components[].id` ([`validateRejectedEdges`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L549-L561) -> [`validatePairComponents`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L394-L400)). Naming a detail `view.id` fails validation (`UNKNOWN_PAIR_COMPONENT`, because `VIEW_COMPONENT_ID_COLLISION` forbids sharing IDs between views and components). |
+| `from` | `string` | **Yes** | Non-empty source ID referencing a declared top-level `components[].id` ([`validateRejectedEdges`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L682-L694) -> [`validatePairComponents`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L430-L436)). Naming a detail `view.id` fails validation (`UNKNOWN_PAIR_COMPONENT`, because `VIEW_COMPONENT_ID_COLLISION` forbids sharing IDs between views and components). |
 | `to` | `string` | **Yes** | Non-empty target ID referencing a declared top-level `components[].id` (`UNKNOWN_PAIR_COMPONENT` otherwise). |
 | `reason` | `string` | **Yes** | Non-empty rationale explaining why this directed `(from, to)` edge is suppressed across all views. |
 
-#### `ComponentPair` (`acknowledged_edges[]`, [`types.go#L230-L233`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L230-L233))
+#### `ComponentPair` (`acknowledged_edges[]`, [`types.go#L228-L234`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L228-L234))
 
 | YAML Key | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
-| `from` | `string` | **Yes** | Source ID referencing a declared top-level `components[].id` ([`validateAcknowledgedEdges`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L388-L400)). |
+| `from` | `string` | **Yes** | Source ID referencing a declared top-level `components[].id` ([`validateAcknowledgedEdges`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L424-L436)). |
 | `to` | `string` | **Yes** | Target ID referencing a declared top-level `components[].id` (`UNKNOWN_PAIR_COMPONENT` otherwise). |
 
-#### `View` ([`types.go#L236-L248`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L236-L248))
+#### `View` ([`types.go#L236-L249`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L236-L249))
 
 | YAML Key | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
-| `id` | `string` | **Yes** | Unique, non-empty view slug (`view_0_system_index` pinned at `views[0]` when `>= 2` detail views exist, or as the sole view when `0` detail views exist). |
+| `id` | `string` | **Yes** | Unique, non-empty safe view slug (`view_0_system_index` pinned at `views[0]` when `>= 2` detail views exist, or as the sole view when `0` detail views exist). Must not equal `"."` or contain `".."`, `/`, `\`, whitespace, or control characters (`INVALID_VIEW_ID`). |
 | `title` | `string` | **Yes** | Non-empty diagram page title. |
 | `subtitle` | `string` | Optional | One-line diagram summary (`omitempty`). |
 | `focus_summary` | `string` | Optional | One-line architectural focus banner rendered above the view canvas (`omitempty`). |
@@ -656,7 +658,7 @@ To produce stable Git diffs while preserving meaningful visual and cryptographic
 | `placements` | `[]Placement` | **Yes** | At least **`1`** placement (`len >= 1`, no upper cap). Order preserved. |
 | `edges` | `[]Edge` | Optional | Directed edges between components placed in this view (`omitempty`). |
 
-#### `Placement` ([`types.go#L251-L256`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L251-L256))
+#### `Placement` ([`types.go#L251-L257`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L251-L257))
 
 | YAML Key | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
@@ -665,15 +667,15 @@ To produce stable Git diffs while preserving meaningful visual and cryptographic
 | `column` | `int` | **Yes** | 0-based stage/column index: topological rank `>= 0` (`0..N`) for `layered_flow`; `0..4` for `landscape_matrix`/`stage_pipeline`; `0..2` for `hub_spoke`. |
 | `off_page_refs` | `[]OffPageRef` | Optional | Cross-view navigation badges displayed on the card (`omitempty`). |
 
-#### `OffPageRef` ([`types.go#L259-L263`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L259-L263))
+#### `OffPageRef` ([`types.go#L259-L264`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L259-L264))
 
 | YAML Key | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
 | `target_view_id` | `string` | **Yes** | ID of another existing view in `manifest.views` (must not equal the current view's ID). |
-| `label` | `string` | **Yes** | Non-empty concise badge label populated symmetrically across detail views by [`populateOffPageRefs`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/annotate.go#L1227-L1325). |
+| `label` | `string` | **Yes** | Non-empty concise badge label populated symmetrically across detail views by [`populateOffPageRefs`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/annotate.go#L560-L586). |
 | `direction` | `string` | **Yes** | `"IN"` or `"OUT"`. |
 
-#### `Edge` ([`types.go#L266-L277`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L266-L277))
+#### `Edge` ([`types.go#L266-L278`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L266-L278))
 
 | YAML Key | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
@@ -681,28 +683,28 @@ To produce stable Git diffs while preserving meaningful visual and cryptographic
 | `to` | `string` | **Yes** | Placed target `component_id` in this view. |
 | `verb` | `string` | **Yes** | Non-empty action verb, maximum **`16` UTF-8 runes** (`maxEdgeVerbRunes = 16`). Stage 2 clamps generated verbs to `14` runes. |
 | `flow_kind` | `FlowKind` | **Yes** | Operational flow category (`RUNTIME`, `CICD`, or `ADMIN`). |
-| `semantic_tag` | `string` | Optional | Semantic flow tag controlling connector styling; Stage 2 LLM annotation bounds this to 9 values: `ingress`, `traffic`, `data`, `async`, `retry`, `dlq`, `cicd`, `peering`, `hybrid` ([`internal/synth/annotate.go#L83-L85`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/annotate.go#L83-L85); `omitempty`). |
+| `semantic_tag` | `string` | Optional | Semantic flow tag controlling connector styling; [`CanonicalSemanticTags`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/taxonomy.go#L77-L122) defines the **9** canonical values enforced by Stage 2 annotation ([`annotate.go#L118`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/annotate.go#L118), [`annotate.go#L156`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/annotate.go#L156)): `ingress`, `traffic`, `data`, `async`, `retry`, `dlq`, `cicd`, `peering`, `hybrid` (`omitempty`). |
 | `is_retry_or_dlq` | `bool` | Optional | Marks retry/replay or dead-letter queue (DLQ) back-edges so ranking and routing treat them cleanly without distorting topological stages (`omitempty`). |
 | `provenance` | `Provenance` | **Yes** | Evidence classification (`VERIFIED` or `INFERRED`). |
-| `evidence_edge_ids` | `[]string` | Conditional | Required non-empty list of non-blank `FactEdge.ID` hashes for every `VERIFIED` edge — exempt **only** on legacy non-`layered_flow` `view_0_system_index` rollup views when `>= 2` detail views exist ([`validate.go#L771-L790`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L771-L790)). On `layered_flow` `view_0_system_index`, `VERIFIED` edges **are** strictly validated. Order preserved. |
+| `evidence_edge_ids` | `[]string` | Conditional | Required non-empty list of non-blank `FactEdge.ID` hashes for every `VERIFIED` edge — exempt **only** on legacy non-`layered_flow` `view_0_system_index` rollup views when `>= 2` detail views exist ([`validate.go#L928-L955`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L928-L955)). On `layered_flow` `view_0_system_index`, `VERIFIED` edges **are** strictly validated. Order preserved. |
 | `inference_rationale` | `string` | Conditional | Required non-empty explanation when `provenance == INFERRED` (`omitempty`). |
 | `via_bus_id` | `string` | Optional | Shared orthogonal bus spine group ID. All edges sharing one `via_bus_id` in a view must share either one common `from` (1-to-N) or one common `to` (N-to-1) (`omitempty`). |
 
-#### `ConservationReport` (JSON Diagnostic Struct, [`conservation.go#L60-L72`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L60-L72))
+#### `ConservationReport` (JSON Diagnostic Struct, [`conservation.go#L16-L30`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L16-L30))
 
 Emitted inside `ValidationReport.conservation` by `gcp-arch validate --facts --json` and inside `geometry_report.json` by `gcp-arch render --facts --geometry-report`:
 
 | JSON Key | Type | Description |
 | :--- | :--- | :--- |
 | `status` | `string` | `"PASS"` when all conservation arrays are empty; `"FAIL"` otherwise. |
-| `facts_primary_count` | `int` | Count of primary (non-core-transversal) `FactResource`s in `facts.json`. |
-| `represented_primary_count` | `int` | Count of primary `FactResource`s validly represented in `components`, structural `containers`, or transversal-eligible `transversal_items`. |
-| `missing_primary_uris` | `[]string` | Sorted primary `FactResource` URIs missing from the manifest. |
-| `hallucinated_primary_uris` | `[]string` | Sorted manifest `backed_by` URIs absent from `facts.json`. |
-| `facts_functional_edge_count` | `int` | Count of non-heuristic functional edges classified by `IsManifestFunctionalEdge`. |
-| `missing_edge_ids` | `[]string` | Sorted functional `FactEdge.ID`s missing from `View 0` / valid structural accounting. |
-| `unrepresented_transversal_uris` | `[]string` | Sorted core transversal resource URIs (`ServiceAccount`, `CryptoKey`, `Secret`, `LogSink`, `AlertPolicy`) missing from `transversal_items`. |
-| `missing_transversal_edge_ids` | `[]string` | Sorted non-heuristic transversal `FactEdge.ID`s missing from `transversal_items[].backed_edge_ids`, `View 0`, or (when neither endpoint is in `fi.transversalURIs`) structural/folded accounting (`components[].folded_edge_ids`, `containers[].folded_edge_ids`, or valid `structural_edges`). |
+| `facts_primary_count` | `int` | Count of primary `FactResource`s in `facts.json` (all external resources plus all non-external resources outside the 5 core transversal accounting asset types). |
+| `represented_primary_count` | `int` | Count of primary `FactResource`s validly represented in `components[].backed_by`, non-external `StructuralContainerAssetTypes` in `containers[].backed_by`, or non-external transversal-eligible primary `transversal_items[].backed_by`. |
+| `missing_primary_uris` | `[]string` | Sorted primary `FactResource` URIs missing from valid component, structural container, or transversal-eligible representation. |
+| `hallucinated_primary_uris` | `[]string` | Sorted manifest URIs across `components[].backed_by`, `containers[].backed_by`, `transversal_items[].backed_by`, **and** `excluded_resources` that do not exist in `facts.Resources` ([`buildConservationManifestIndex`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L257-L296)). |
+| `facts_functional_edge_count` | `int` | Count of non-heuristic functional edges classified by [`isManifestFunctionalEdge`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L91-L110). |
+| `missing_edge_ids` | `[]string` | Sorted functional `FactEdge.ID`s missing from `View 0` (required exclusively for distinct component-to-component edges) or valid folded/structural/transversal accounting. |
+| `unrepresented_transversal_uris` | `[]string` | Sorted non-external core transversal resource URIs (`ServiceAccount`, `CryptoKey`, `Secret`, `LogSink`, `AlertPolicy`) missing from `transversal_items[].backed_by`. |
+| `missing_transversal_edge_ids` | `[]string` | Sorted non-heuristic, non-`MONITORING_TRAFFIC` non-functional `FactEdge.ID`s missing from `transversal_items[].backed_edge_ids`, `View 0`, and (when neither endpoint is in the 22-type non-external transversal URI set `fi.transversalURIs`) structural/folded accounting (`components[].folded_edge_ids`, `containers[].folded_edge_ids`, or valid `structural_edges`). |
 | `view0_coverage` | `float64` | Fraction (`0.0..1.0`) of `manifest.components` placed in `views[0]` (must be `1.0` for `"PASS"`). |
 | `view0_missing_node_ids` | `[]string` | Sorted `component.id`s absent from `views[0].placements`. |
 
@@ -710,20 +712,20 @@ Emitted inside `ValidationReport.conservation` by `gcp-arch validate --facts --j
 
 ### Enumerations Reference
 
-#### `ComponentKind` (8 Values, [`types.go#L29-L38`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L29-L38))
+#### `ComponentKind` (8 Values, [`types.go#L29-L39`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L29-L39))
 
 | Value | Architectural Role |
 | :--- | :--- |
-| `EXTERNAL_CALLER` | External user, client, SaaS webhook, on-prem datacenter, or upstream repository initiating flows (Stage 2 base layer **`0`** in [`internal/synth/assets.go#L45-L48`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/assets.go#L45-L48)). |
+| `EXTERNAL_CALLER` | External user, client, SaaS webhook, on-prem datacenter, or upstream repository initiating flows (Stage 2 base layer **`0`** in [`internal/synth/assets.go#L21-L24`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/assets.go#L21-L24)). |
 | `INGRESS` | Load balancers, Cloud Armor/WAF frontends, API Gateways, Cloud DNS, Ingress/NEG front doors, and hybrid VPN/Interconnect/NCC gateways. |
 | `WORKLOAD` | Application runtime services (GKE Deployments/StatefulSets, Cloud Run services/jobs, Compute Engine workloads, Cloud Functions, Vertex AI endpoints). |
 | `PIPELINE` | Batch/streaming data pipelines and CI/CD execution runners (Cloud Build triggers, Cloud Deploy, Dataflow jobs, Dataproc, Cloud Composer, Workflows). |
 | `MESSAGING` | Asynchronous brokers and event buses (Pub/Sub topics/subscriptions, Eventarc triggers, Cloud Tasks, Managed Kafka). |
 | `DATASTORE` | Persistent databases, object storage, caches, warehouses, vector/search stores, and artifact registries. |
-| `COHORT` | Homogeneous workload or trigger cohorts collapsed with 100% `members` retention (Cloud Build triggers, identically wired Deployments, Cloud Run Services/Jobs/WorkerPools, Cloud Functions, CronJobs, or Gemini Data Analytics `DataAgent`s in [`internal/synth/skeleton.go#L764-L861`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/skeleton.go#L764-L861)), or grouped infrastructure cohorts in legacy manifests. |
-| `EXTERNAL_TARGET` | Downstream out-of-scope GCP projects, external networks, payment PSPs, BI SaaS endpoints, or third-party sinks (Stage 2 base layer **`6`** in [`internal/synth/assets.go#L49-L53`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/assets.go#L49-L53)). |
+| `COHORT` | Homogeneous workload, pipeline, or datastore cohorts collapsed with 100% `members` retention (Cloud Build triggers, identically wired Deployments, Cloud Run Services/Jobs/WorkerPools, Cloud Functions, CronJobs, Gemini Data Analytics `DataAgent`s, BigQuery `Dataset`s, or Dataform `Repository` resources in [`internal/synth/cohorts.go#L20-L66`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/cohorts.go#L20-L66), [`cohorts.go#L202-L221`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/cohorts.go#L202-L221), and [`internal/synth/skeleton.go#L309-L369`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/skeleton.go#L309-L369)), or grouped infrastructure cohorts in legacy manifests. |
+| `EXTERNAL_TARGET` | Downstream out-of-scope GCP projects, external networks, payment PSPs, BI SaaS endpoints, or third-party sinks (Stage 2 base layer **`6`** in [`internal/synth/assets.go#L25-L29`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/assets.go#L25-L29)). |
 
-#### `ContainerKind` (12 Values, [`types.go#L44-L57`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L44-L57))
+#### `ContainerKind` (12 Values, [`types.go#L44-L58`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L44-L58))
 
 | Value | Grouping Boundary |
 | :--- | :--- |
@@ -740,7 +742,7 @@ Emitted inside `ValidationReport.conservation` by `gcp-arch validate --facts --j
 | `SHARED_HUB` | Shared VPC host project or centralized networking hub boundary. |
 | `HYBRID_ZONE` | On-premises / hybrid connectivity zone (Dedicated Interconnect, HA VPN, NCC transit). |
 
-#### `Archetype` (4 Values, [`types.go#L63-L68`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L63-L68))
+#### `Archetype` (4 Values, [`types.go#L63-L69`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L63-L69))
 
 | Value | Valid `column` Bounds | Layout Semantics |
 | :--- | :---: | :--- |
@@ -749,7 +751,7 @@ Emitted inside `ValidationReport.conservation` by `gcp-arch validate --facts --j
 | `stage_pipeline` | `0..4` *(max 5 columns)* | Legacy sequential left-to-right pipeline archetype. |
 | `hub_spoke` | `0..2` *(fixed 3 columns)* | Legacy 3-column networking archetype (`spoke` col `0` -> `hub` col `1` -> `peered zone` col `2`). |
 
-#### `AccentMode` (3 Values, [`types.go#L74-L78`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L74-L78))
+#### `AccentMode` (3 Values, [`types.go#L74-L79`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L74-L79))
 
 | Value | Visual Emphasis |
 | :--- | :--- |
@@ -761,15 +763,56 @@ Emitted inside `ValidationReport.conservation` by `gcp-arch validate --facts --j
 
 | Enum | Allowed Values | Notes |
 | :--- | :--- | :--- |
-| **`FlowKind`** (3) | `RUNTIME`, `CICD`, `ADMIN` | Drives edge styling and semantic palette in Stage 3. |
-| **`Provenance`** (2) | `VERIFIED`, `INFERRED` | `VERIFIED` renders as a solid evidence-backed connector; `INFERRED` renders dashed with a numbered footnote quoting `inference_rationale`. |
-| **`OffPageRef.Direction`** (2) | `IN`, `OUT` | Symmetric cross-view navigation badges derived deterministically in [`populateOffPageRefs`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/annotate.go#L1227-L1325) linking components across vertical-flow detail views. |
+| **`FlowKind`** (3) | `RUNTIME`, `CICD`, `ADMIN` | Drives edge styling and semantic palette in Stage 3 ([`types.go#L84-L89`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L84-L89)). |
+| **`Provenance`** (2) | `VERIFIED`, `INFERRED` | `VERIFIED` renders as a solid evidence-backed connector; `INFERRED` renders dashed with a numbered footnote quoting `inference_rationale` ([`types.go#L94-L98`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L94-L98)). |
+| **`OffPageRef.Direction`** (2) | `IN`, `OUT` | Symmetric cross-view navigation badges derived deterministically in [`populateOffPageRefs`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/annotate.go#L560-L586) linking components across vertical-flow detail views. |
+
+#### Transversal Categories, Structural Reasons & Semantic Tags ([`taxonomy.go#L8-L122`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/taxonomy.go#L8-L122))
+
+[`internal/manifest/taxonomy.go`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/taxonomy.go) defines the canonical string constants and validation predicates shared by synthesis, validation, conservation, and rendering:
+
+| Taxonomy | Constants & Helpers | Canonical Values |
+| :--- | :--- | :--- |
+| **`TransversalItem.Category`** (7) | `TransversalCategory*`, [`IsValidTransversalCategory`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/taxonomy.go#L39-L42), [`CanonicalTransversalCategories`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/taxonomy.go#L44-L47) | `IAM_SA`, `KMS`, `SECRET`, `FIREWALL_ARMOR`, `NAT_ROUTER`, `VPC_ACCESS`, `OBSERVABILITY` |
+| **`StructuralEdge.Reason`** (8) | `StructuralReason*`, [`IsValidStructuralEdgeReason`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/taxonomy.go#L72-L75) | `intra_component_fold`, `1to1_plumbing_fold`, `container_attachment`, `structural_link`, `psa_container_boundary`, `vpc_peering`, `vpc_peering_container_link`, `heuristic_correlation` |
+| **`Edge.SemanticTag`** (9) | `SemanticTag*`, [`IsValidSemanticTag`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/taxonomy.go#L114-L117), [`CanonicalSemanticTags`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/taxonomy.go#L119-L122) | `ingress`, `traffic`, `data`, `async`, `retry`, `dlq`, `cicd`, `peering`, `hybrid` |
+
+#### Asset Partition Taxonomies (`StructuralContainerAssetTypes` & `transversalAssetSpecs`)
+
+1. **Structural Container Asset Types (3, [`StructuralContainerAssetTypes`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/taxonomy.go#L124-L134) / `IsStructuralContainerAssetType`):** Non-external resources of these 3 types may be represented directly in `containers[].backed_by`:
+   * `compute.googleapis.com/Network`
+   * `compute.googleapis.com/Subnetwork`
+   * `container.googleapis.com/Cluster`
+2. **Transversal Asset Taxonomy (22, [`transversalAssetSpecs`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/taxonomy.go#L141-L195)):** Unified single source of truth queried via `TransversalAssetCategory`, `IsTransversalAssetType`, `IsTransversalAccountingAssetType`, and `IsTransversalEligiblePrimaryAssetType`:
+   * **5 Core Governance / Transversal Accounting Types** (`IsTransversalAccountingAssetType` — excluded from `facts_primary_count` when `!IsExternal` and required in `transversal_items[].backed_by` under `unrepresented_transversal_uris`):
+     * `iam.googleapis.com/ServiceAccount` (`IAM_SA`)
+     * `cloudkms.googleapis.com/CryptoKey` (`KMS`)
+     * `secretmanager.googleapis.com/Secret` (`SECRET`)
+     * `logging.googleapis.com/LogSink` (`OBSERVABILITY`)
+     * `monitoring.googleapis.com/AlertPolicy` (`OBSERVABILITY`)
+   * **17 Transversal-Eligible Primary Types** (`IsTransversalEligiblePrimaryAssetType` — counted in `facts_primary_count`, and when `!IsExternal` may be represented in `transversal_items[].backed_by` instead of `components[].backed_by`):
+     * `IAM_SA`: `iam.googleapis.com/Role`, `iam.googleapis.com/WorkloadIdentityPool`, `iam.googleapis.com/WorkloadIdentityPoolProvider`, `identitytoolkit.googleapis.com/Config`
+     * `SECRET`: `apikeys.googleapis.com/Key`
+     * `OBSERVABILITY`: `logging.googleapis.com/LogBucket`, `monitoring.googleapis.com/NotificationChannel`, `monitoring.googleapis.com/UptimeCheckConfig`
+     * `NAT_ROUTER`: `compute.googleapis.com/Router`
+     * `FIREWALL_ARMOR`: `compute.googleapis.com/Firewall`, `compute.googleapis.com/Policy`, `compute.googleapis.com/SecurityPolicy`, `compute.googleapis.com/Route`, `modelarmor.googleapis.com/Template`, `dlp.googleapis.com/InspectTemplate`, `dlp.googleapis.com/DeidentifyTemplate`
+     * `VPC_ACCESS`: `vpcaccess.googleapis.com/Connector`
+
+### Programmatic Manifest Helpers ([`taxonomy.go#L227-L364`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/taxonomy.go#L227-L364))
+
+| Function | Signature / Behavior |
+| :--- | :--- |
+| **`(*Manifest).IsLayeredFlow`** | [`types.go#L117-L125`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L117-L125) — returns `true` when `views[0].archetype == "layered_flow"` or any of `transversal_items`, `structural_edges`, or `suppressed_plumbing_counts` is non-empty. |
+| **`CloneManifest`** | [`taxonomy.go#L227-L249`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/taxonomy.go#L227-L249) — returns a deep copy of `m` (cloning all nested slices and maps), or `nil` when `m == nil`. |
+| **`ForEachAccountedURI`** | [`taxonomy.go#L328-L338`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/taxonomy.go#L328-L338) — invokes `fn(uri)` for every non-empty URI across the 4 accounting buckets (`components[].backed_by`, `containers[].backed_by`, `transversal_items[].backed_by`, `excluded_resources`). |
+| **`ContainerParentMap`** | [`taxonomy.go#L340-L349`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/taxonomy.go#L340-L349) — builds `map[containerID]parentContainerID` for containers with non-empty `id` and `parent_container_id`. |
+| **`WalkContainerAncestors`** | [`taxonomy.go#L351-L364`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/taxonomy.go#L351-L364) — visits `cid` and its ancestor chain in `parentOf` safely (cycle-guarded via `seen`, stopping early if `fn` returns `false`). |
 
 ---
 
 ## Stateful Datastore Homogeneity
 
-To prevent architectural diagrams from collapsing fundamentally different persistence technologies (for example, Cloud SQL + Cloud Storage + BigQuery) into a single ambiguous "Databases" box, both Stage 2 ([`internal/synth/skeleton.go`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/skeleton.go)) and offline validation ([`internal/manifest/validate.go#L82-L98`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L82-L98)) enforce **stateful datastore homogeneity** across the following **15** exact GCP CAI asset types (`statefulDatastoreAssetTypes`):
+To prevent architectural diagrams from collapsing fundamentally different persistence technologies (for example, Cloud SQL + Cloud Storage + BigQuery) into a single ambiguous "Databases" box, both Stage 2 ([`internal/synth/skeleton.go`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/skeleton.go)) and offline validation ([`internal/manifest/taxonomy.go#L197-L225`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/taxonomy.go#L197-L225)) enforce **stateful datastore homogeneity** across the following **21** exact GCP CAI asset types (`statefulDatastoreAssetTypes`, queried via `IsStatefulDatastoreAssetType`):
 
 | # | Exact GCP CAI Asset Type | GCP Product |
 | :---: | :--- | :--- |
@@ -788,23 +831,50 @@ To prevent architectural diagrams from collapsing fundamentally different persis
 | 13 | `artifactregistry.googleapis.com/Repository` | Artifact Registry Repository |
 | 14 | `file.googleapis.com/Instance` | Cloud Filestore Instance |
 | 15 | `pubsub.googleapis.com/Topic` | Pub/Sub Topic |
+| 16 | `dataplex.googleapis.com/Lake` | Dataplex Lake |
+| 17 | `metastore.googleapis.com/Service` | Dataproc Metastore Service |
+| 18 | `aiplatform.googleapis.com/FeatureOnlineStore` | Vertex AI Feature Online Store |
+| 19 | `aiplatform.googleapis.com/IndexEndpoint` | Vertex AI Vector Search Index Endpoint |
+| 20 | `aiplatform.googleapis.com/PublisherModel` | Vertex AI Publisher Model |
+| 21 | `discoveryengine.googleapis.com/DataStore` | Vertex AI Search Data Store |
 
 **How the checks work:**
 
-* **Component Homogeneity (`HETEROGENEOUS_DATASTORE`):** For each component, [`validateComponentBackedBy`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L437-L456) collects the set of distinct `br.AssetType` values in `component.backed_by` that belong to the 15-entry map above. If `len(datastoreTypes) > 1`, validation emits **`HETEROGENEOUS_DATASTORE`**.
-  * **Allowed:** One stateful datastore type folded with non-datastore helper resources (e.g., `pubsub.googleapis.com/Topic` + `pubsub.googleapis.com/Subscription`, `sqladmin.googleapis.com/Instance` + `kms.googleapis.com/CryptoKey`, or `storage.googleapis.com/Bucket` + `iam.googleapis.com/ServiceAccount`), or multiple resources of the *same* datastore asset type inside one component (e.g., two `storage.googleapis.com/Bucket` resources grouped into a `COHORT`), because `len(datastoreTypes) == 1`.
-  * **Rejected (`HETEROGENEOUS_DATASTORE`):** Mixing two distinct asset types from the 15-entry table inside one `backed_by` list—such as `sqladmin.googleapis.com/Instance` + `storage.googleapis.com/Bucket`, or `alloydb.googleapis.com/Cluster` + `alloydb.googleapis.com/Instance`, or `spanner.googleapis.com/Instance` + `spanner.googleapis.com/Database`.
-* **No Excluded Datastores (`EXCLUDED_DATASTORE`):** [`validateExcludedResources`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L531-L547) rejects placing any resource whose `asset_type` is in the 15-type set into `excluded_resources`. Stateful datastores must be diagrammed in a component (folding several of the same asset type into a `COHORT` if needed), never suppressed.
+* **Component Homogeneity (`HETEROGENEOUS_DATASTORE`):** For each component, [`validateComponentBackedBy`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L473-L492) collects the set of distinct `br.AssetType` values in `component.backed_by` that satisfy `IsStatefulDatastoreAssetType`. If `len(datastoreTypes) > 1`, validation emits **`HETEROGENEOUS_DATASTORE`**.
+  * **Allowed:** One stateful datastore type folded with non-datastore helper resources (e.g., `pubsub.googleapis.com/Topic` + `pubsub.googleapis.com/Subscription`, `sqladmin.googleapis.com/Instance` + `cloudkms.googleapis.com/CryptoKey`, or `storage.googleapis.com/Bucket` + `iam.googleapis.com/ServiceAccount`), or multiple resources of the *same* datastore asset type inside one component (e.g., two `storage.googleapis.com/Bucket` resources grouped into a `COHORT`), because `len(datastoreTypes) == 1`.
+  * **Rejected (`HETEROGENEOUS_DATASTORE`):** Mixing two distinct asset types from the 21-entry table inside one `backed_by` list—such as `sqladmin.googleapis.com/Instance` + `storage.googleapis.com/Bucket`, or `alloydb.googleapis.com/Cluster` + `alloydb.googleapis.com/Instance`, or `spanner.googleapis.com/Instance` + `spanner.googleapis.com/Database`.
+* **No Excluded Datastores (`EXCLUDED_DATASTORE`):** [`validateExcludedResources`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L664-L680) rejects placing any resource whose `asset_type` is in the 21-type set into `excluded_resources`. Stateful datastores must be diagrammed in a component (folding several of the same asset type into a `COHORT` if needed), never suppressed.
+* **No Transversal Datastores (`TRANSVERSAL_DATASTORE`):** [`validateTransversalItemFields`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L591-L620) rejects any `transversal_items` entry whose `asset_type` or `backed_by[].asset_type` belongs to the 21-type datastore set. Stateful datastores must be diagrammed as primary `Component`s, never hidden in `transversal_items`.
+
+---
+
+## Icon Registry Contract & Valid `icon_key` Values
+
+Every `component.icon_key` must match one of the **85** registered slugs embedded in [`internal/icons/assets/icons.yaml`](https://github.com/arrase/gcp-arch/blob/main/internal/icons/assets/icons.yaml) (`INVALID_ICON_KEY`).
+
+### Registry & Inline SVG Security Contract ([`internal/icons`](https://github.com/arrase/gcp-arch/blob/main/internal/icons/registry.go))
+
+1. **Strict Registry Loading (`icons.Load`, [`registry.go#L49-L93`](https://github.com/arrase/gcp-arch/blob/main/internal/icons/registry.go#L49-L93)):** Decodes the embedded `icons.yaml` once (`sync.Once`) using `KnownFields(true)` with required `schema_version: "v1"`, non-empty `icons` map (`map[string]{svg}`), and non-whitespace keys. Exposes `(*Registry).Has(key)`, `(*Registry).ValidKeys()`, and `(*Registry).SymbolSprite(keys)` ([`registry.go#L95-L153`](https://github.com/arrase/gcp-arch/blob/main/internal/icons/registry.go#L95-L153)).
+2. **Strict Inline SVG Validation (`icons.ValidateSVG`, [`validate.go#L84-L285`](https://github.com/arrase/gcp-arch/blob/main/internal/icons/validate.go#L84-L285)):** Every icon is parsed with `encoding/xml` and must be well-formed XML with a single `<svg>` root element, no XML directives or processing instructions, no forbidden elements (`script`, `foreignObject`, `iframe`, `embed`, `object`), no `on*` event handlers, only `xmlns="http://www.w3.org/2000/svg"` (no `xmlns:*` prefix attributes), no `javascript:`/`vbscript:`/`data:` schemes or `http://`/`https://` URLs, no CSS backslash escapes/`@import`/`expression()`, and strictly local `#id` fragments on every `href` (`validateLocalHref`) and CSS `url(...)` (`validateLocalCSSURLs`).
+3. **Sprite Compilation (`SymbolSprite`, [`registry.go#L106-L153`](https://github.com/arrase/gcp-arch/blob/main/internal/icons/registry.go#L106-L153), [`validateAndCompileSVG`](https://github.com/arrase/gcp-arch/blob/main/internal/icons/registry.go#L261-L279)):** Deduplicates and sorts requested keys into `<svg style="display:none">`, hoists `<defs>`, `<filter>`, `<mask>`, `<linearGradient>`, `<radialGradient>`, `<clipPath>`, and `<pattern>` tags into a shared root `<defs>`, namespaces internal element `id`, `href="#..."`, and `url(#...)` references with `icon-<key>-`, emits `<symbol id="gcp-icon-<key>" viewBox="...">` (defaulting `preserveAspectRatio="xMidYMid meet"` when omitted and falling back to `"0 0 24 24"` if `viewBox` and valid `width`/`height` are missing).
+
+### Registered `icon_key` Slugs (85 Total)
+
+* **Standard GCP2 Icons (57):** `anthos`, `api_gateway`, `apigee_api_platform`, `app_engine`, `artifact_registry`, `batch`, `bigquery`, `certificate_manager`, `cloud_armor`, `cloud_bigtable`, `cloud_build`, `cloud_composer`, `cloud_data_fusion`, `cloud_deploy`, `cloud_dns`, `cloud_external_ip_addresses`, `cloud_firewall_rules`, `cloud_functions`, `cloud_interconnect`, `cloud_load_balancing`, `cloud_logging`, `cloud_monitoring`, `cloud_router`, `cloud_run`, `cloud_scheduler`, `cloud_spanner`, `cloud_sql`, `cloud_storage`, `cloud_tasks`, `cloud_trace`, `cloud_vpn`, `compute_engine`, `data_loss_prevention_api`, `data_transfer`, `dataflow`, `dataplex`, `dataproc`, `datastream`, `dialogflow`, `document_ai`, `eventarc`, `filestore`, `firestore`, `google_kubernetes_engine`, `identity_and_access_management`, `identity_aware_proxy`, `key_management_service`, `looker`, `memorystore`, `network_connectivity_center`, `persistent_disk`, `private_service_connect`, `pubsub`, `secret_manager`, `vertexai`, `virtual_private_cloud`, `workflows`
+* **Newer Services (AI / Agents / Data / DB, 12):** `alloydb`, `analytics_hub`, `dataform`, `dataproc_metastore`, `foundation_model`, `managed_kafka`, `mcp_server`, `model_armor`, `vertex_agent_engine`, `vertex_rag`, `vertex_search`, `vertex_vector_search`
+* **Generic Family Fallbacks (8):** `family_ai`, `family_compute`, `family_data`, `family_integration`, `family_network`, `family_storage`, `family_transversal`, `unclassified_warning`
+* **Governance & Hierarchy Icons (3):** `gcp_folder`, `gcp_organization`, `project_cohort`
+* **External, PSA & Kubernetes Pipeline Icons (5):** `external_client`, `github`, `k8s_ingress`, `k8s_workload`, `private_services_access`
 
 ---
 
 ## Offline Structural Validation (`ValidateStructure`)
 
-Running `gcp-arch validate <architecture.yaml>` executes strict YAML decoding followed by [`manifest.ValidateStructure`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L102-L108) ([`internal/manifest/validate.go`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go)) completely offline with zero network calls.
+Running `gcp-arch validate <architecture.yaml>` executes strict YAML decoding followed by [`manifest.ValidateStructure`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L94-L102) ([`internal/manifest/validate.go`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go)) completely offline with zero network calls.
 
 ### Hard Structural Limits
 
-| Constant ([`internal/manifest/validate.go#L76-L80`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L76-L80)) | Limit | Scope |
+| Constant ([`internal/manifest/validate.go#L88-L92`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L88-L92)) | Limit | Scope |
 | :--- | :---: | :--- |
 | `maxInlineMetaRows` | **`4`** | Maximum `inline_meta` key-value rows per component card. |
 | `maxDetailViews` | **`16`** | Maximum number of detail views in `manifest.views`. |
@@ -815,7 +885,7 @@ Running `gcp-arch validate <architecture.yaml>` executes strict YAML decoding fo
 
 ### Exhaustive Offline Validation Error Codes
 
-All **53** offline structural error codes in [`internal/manifest/validate.go#L15-L74`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L15-L74) (**58** total in `validate.go` including the **5** `--facts` codes below, plus `YAML_DECODE_ERROR` from [`cmd/gcp-arch/validate.go#L119`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/validate.go#L119) and **7** `CONSERVATION_*` codes from [`internal/manifest/conservation.go#L76-L131`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L76-L131)) are listed below:
+All **63** offline structural error codes in [`internal/manifest/validate.go#L15-L86`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L15-L86) (**69** total constants in `validate.go` including the **6** `--facts` codes below, plus `YAML_DECODE_ERROR` and `FACTS_DECODE_ERROR` from [`cmd/gcp-arch/validate.go#L50, L112-L139`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/validate.go#L112-L139) and **7** `CONSERVATION_*` codes from [`internal/manifest/conservation.go#L34-L89`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L34-L89)) are listed below:
 
 #### YAML Decode & Schema
 
@@ -835,11 +905,11 @@ All **53** offline structural error codes in [`internal/manifest/validate.go#L15
 | `EMPTY_PROJECT_ID` | `component.project_id` is empty or whitespace. | `subject: <component.id>` |
 | `INVALID_ICON_KEY` | `component.icon_key` is blank or not registered in the 85-icon embedded `icons.Registry`. | `subject: <component.id>` |
 | `EMPTY_BACKED_BY` | `component.backed_by` has `0` entries. | `subject: <component.id>` |
-| `INVALID_BACKED_RESOURCE` | A `backed_by` entry (on a component **or** container) has an empty `uri`, `asset_type`, or `project_id`. | `subject: <component.id \| container.id>` |
+| `INVALID_BACKED_RESOURCE` | A `backed_by` entry (on a component, container, **or** transversal item) has an empty `uri`, `asset_type`, or `project_id` ([`validate.go#L480-L482, L533-L535, L612-L614`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L480-L482)). | `subject: <component.id \| container.id \| transversal.id \| indexed fallback>` |
 | `INLINE_META_LIMIT` | `len(component.inline_meta) > 4`. | `subject: <component.id>` |
 | `INVALID_INLINE_META` | An `inline_meta` row has an empty `label` or `value`. | `subject: <component.id>` |
-| `HETEROGENEOUS_DATASTORE` | `component.backed_by` mixes `> 1` distinct asset types from the 15-type `statefulDatastoreAssetTypes` set. | `subject: <component.id>` |
-| `UNPLACED_COMPONENT` | A global component is not placed in at least one detail view—or, when `len(detailViewIDs) == 0`, is not placed in `view_0_system_index` ([`validateAllComponentsPlaced`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L800-L817)). | `subject: <component.id>` |
+| `HETEROGENEOUS_DATASTORE` | `component.backed_by` mixes `> 1` distinct asset types from the **21**-type `statefulDatastoreAssetTypes` set ([`taxonomy.go#L197-L225`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/taxonomy.go#L197-L225)). | `subject: <component.id>` |
+| `UNPLACED_COMPONENT` | A global component is not placed in at least one detail view—or, when `len(detailViewIDs) == 0`, is not placed in `view_0_system_index` ([`validateAllComponentsPlaced`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L957-L974)). | `subject: <component.id>` |
 
 #### Containers
 
@@ -849,8 +919,22 @@ All **53** offline structural error codes in [`internal/manifest/validate.go#L15
 | `DUPLICATE_CONTAINER_ID` | Two containers share the same `id`. | `subject: <container.id>` |
 | `EMPTY_CONTAINER_TITLE` | `container.title` is empty or whitespace. | `subject: <container.id>` |
 | `INVALID_CONTAINER_KIND` | `container.kind` is not one of the **12** valid `ContainerKind` values. | `subject: <container.id>` |
-| `UNKNOWN_PARENT_CONTAINER` | `container.parent_container_id` does not match any defined container ID. | `subject: <container.id>` |
-| `CONTAINER_CYCLE` | Walking `parent_container_id` links forms a cycle. | `subject: <container.id>` |
+| `UNKNOWN_PARENT_CONTAINER` | `container.parent_container_id` does not match any defined container ID. | `subject: <container.id \| containers[i]>` |
+| `CONTAINER_CYCLE` | Walking `parent_container_id` links forms a cycle. | `subject: <container.id \| containers[i]>` |
+
+#### Transversal Items, Structural Edges & Suppressed Plumbing
+
+| Error Code | Trigger Condition | `view_id` / `subject` |
+| :--- | :--- | :--- |
+| `EMPTY_TRANSVERSAL_ID` | `transversal_items[i].id` is empty or whitespace ([`validateTransversalItems`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L574-L589)). | `view_id: ""`, `subject: transversal_items[i]` |
+| `DUPLICATE_TRANSVERSAL_ID` | Two `transversal_items` share the same `id`. | `view_id: ""`, `subject: <transversal.id>` |
+| `INVALID_TRANSVERSAL_CATEGORY` | `transversal.category` fails `IsValidTransversalCategory` (not one of the 7 canonical categories). | `view_id: ""`, `subject: <transversal.id \| transversal_items[i]>` |
+| `INVALID_TRANSVERSAL_ITEM` | `transversal.asset_type`, `display_name`, or `project_id` is empty or whitespace ([`validateTransversalItemFields`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L591-L620)). | `view_id: ""`, `subject: <transversal.id \| transversal_items[i]>` |
+| `TRANSVERSAL_DATASTORE` | `transversal.asset_type` or a `transversal.backed_by[].asset_type` is in the **21**-type `statefulDatastoreAssetTypes` set. | `view_id: ""`, `subject: <transversal.id \| transversal_items[i]>` |
+| `UNKNOWN_TRANSVERSAL_NODE` | An entry in `transversal.attached_node_ids` does not match any declared `components[].id`. | `view_id: ""`, `subject: <transversal.id \| transversal_items[i]>` |
+| `UNKNOWN_TRANSVERSAL_CONTAINER` | Non-empty `transversal.owner_container_id` does not match any declared `containers[].id`. | `view_id: ""`, `subject: <transversal.id \| transversal_items[i]>` |
+| `INVALID_STRUCTURAL_EDGE` | `structural_edges[i]` has empty `edge_id`/`from_uri`/`to_uri`, fails `IsValidStructuralEdgeReason`, or has a non-empty `target_id` not matching any container, component, or transversal item ([`validateStructuralEdges`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L622-L649)). | `view_id: ""`, `subject: <edge_id \| structural_edges[i]>` |
+| `INVALID_SUPPRESSED_PLUMBING` | A `suppressed_plumbing_counts` entry has an empty/whitespace key or a negative integer count `< 0` ([`validateSuppressedPlumbingCounts`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L651-L662)). | `view_id: ""`, `subject: <key \| suppressed_plumbing_counts>` |
 
 #### Exclusions, Resource Accounting & Component Pairs
 
@@ -858,10 +942,10 @@ All **53** offline structural error codes in [`internal/manifest/validate.go#L15
 | :--- | :--- | :--- |
 | `INVALID_EXCLUDED_RESOURCE` | An `excluded_resources` entry has an empty `uri`, `asset_type`, or `project_id`. | `subject: <uri \| excluded_resources[i]>` |
 | `MISSING_EXCLUSION_REASON` | An `excluded_resources` entry has an empty `reason`. | `subject: <uri \| excluded_resources[i]>` |
-| `EXCLUDED_DATASTORE` | An `excluded_resources` entry has an `asset_type` in the 15-type `statefulDatastoreAssetTypes` set ([`validateExcludedResources`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L543-L545)). | `subject: <uri \| excluded_resources[i]>` |
-| `DUPLICATE_ACCOUNTED_URI` | The same non-empty resource URI appears more than once across the 4 accounting buckets: `components[].backed_by`, `containers[].backed_by`, `transversal_items[].backed_by`, and `excluded_resources` ([`forEachAccountedURI`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L239-L254), [`validateAccountedURIUniqueness`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L376-L386)). | `view_id: ""`, `subject: <uri>` |
+| `EXCLUDED_DATASTORE` | An `excluded_resources` entry has an `asset_type` in the **21**-type `statefulDatastoreAssetTypes` set ([`validateExcludedResources`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L664-L680)). | `subject: <uri \| excluded_resources[i]>` |
+| `DUPLICATE_ACCOUNTED_URI` | The same non-empty resource URI appears more than once across the 4 accounting buckets: `components[].backed_by`, `containers[].backed_by`, `transversal_items[].backed_by`, and `excluded_resources` ([`forEachAccountedURI`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L246-L261), [`validateAccountedURIUniqueness`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L410-L422)). | `view_id: ""`, `subject: <uri>` |
 | `INVALID_REJECTED_EDGE` | A `rejected_edges` entry has an empty `from`, `to`, or `reason`. | `subject: rejected_edges[i]` |
-| `UNKNOWN_PAIR_COMPONENT` | A `rejected_edges[i]` or `acknowledged_edges[i]` entry references a `from` or `to` ID not declared in top-level `components` ([`validateAcknowledgedEdges`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L388-L400), [`validateRejectedEdges`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L549-L561)). | `view_id: ""`, `subject: rejected_edges[i] \| acknowledged_edges[i]` |
+| `UNKNOWN_PAIR_COMPONENT` | A `rejected_edges[i]` or `acknowledged_edges[i]` entry references a `from` or `to` ID not declared in top-level `components` ([`validateAcknowledgedEdges`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L424-L436), [`validateRejectedEdges`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L682-L694)). | `view_id: ""`, `subject: rejected_edges[i] \| acknowledged_edges[i]` |
 
 #### Views & System Index (`View 0`)
 
@@ -869,12 +953,13 @@ All **53** offline structural error codes in [`internal/manifest/validate.go#L15
 | :--- | :--- | :--- |
 | `NO_VIEWS` | `manifest.views` is empty (`0` views). | `view_id: ""`, `subject: ""` |
 | `EMPTY_VIEW_ID` | `view.id` is empty or whitespace. | `subject: views[i]` |
+| `INVALID_VIEW_ID` | Non-empty `view.id` equals `"."` or contains `".."`, `/`, `\`, whitespace, or control characters ([`isSafeViewID`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L738-L748)). | `view_id: <view.id>`, `subject: <view.id>` |
 | `DUPLICATE_VIEW_ID` | Two views share the same `id`. | `view_id: <view.id>`, `subject: <view.id>` |
-| `EMPTY_VIEW_TITLE` | `view.title` is empty or whitespace. | `view_id: <view.id>`, `subject: <view.id>` |
-| `VIEW_COMPONENT_ID_COLLISION` | A `view.id` collides with a top-level `component.id` (disallowed because `view_0_system_index` placements can reference both namespaces; [`validateViewIndex`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L586-L588)). | `view_id: <view.id>`, `subject: <view.id>` |
-| `TOO_MANY_DETAIL_VIEWS` | Manifest defines more than `16` (`maxDetailViews`) detail views ([`validateViewIndex`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L590-L592)). | `view_id: ""`, `subject: ""` |
+| `EMPTY_VIEW_TITLE` | `view.title` is empty or whitespace. | `view_id: <view.id>`, `subject: <view.id \| views[i]>` |
+| `VIEW_COMPONENT_ID_COLLISION` | A `view.id` collides with a top-level `component.id` (disallowed because `view_0_system_index` placements can reference both namespaces; [`validateViewIndex`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L725-L729)). | `view_id: <view.id>`, `subject: <view.id>` |
+| `TOO_MANY_DETAIL_VIEWS` | Manifest defines more than `16` (`maxDetailViews`) detail views ([`validateViewIndex`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L731-L733)). | `view_id: ""`, `subject: ""` |
 | `MISSING_SYSTEM_INDEX_VIEW` | `>= 2` detail views exist, but `view_0_system_index` is absent. | `view_id: ""`, `subject: view_0_system_index` |
-| `UNEXPECTED_SYSTEM_INDEX_VIEW` | Exactly `1` detail view exists (`detailCount == 1`), yet `view_0_system_index` is present. Having `0` detail views with `view_0_system_index` alone is valid ([`validateSystemIndexPosition`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L597-L607)). | `view_id: view_0_system_index`, `subject: view_0_system_index` |
+| `UNEXPECTED_SYSTEM_INDEX_VIEW` | Exactly `1` detail view exists (`detailCount == 1`), yet `view_0_system_index` is present. Having `0` detail views with `view_0_system_index` alone is valid ([`validateSystemIndexPosition`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L750-L760)). | `view_id: view_0_system_index`, `subject: view_0_system_index` |
 | `MISPLACED_SYSTEM_INDEX_VIEW` | `view_0_system_index` exists at an index `> 0` instead of `views[0]`. | `view_id: view_0_system_index`, `subject: view_0_system_index` |
 | `INVALID_ARCHETYPE` | `view.archetype` is not `layered_flow`, `landscape_matrix`, `stage_pipeline`, or `hub_spoke`. | `view_id: <view.id>`, `subject: <archetype>` |
 | `INVALID_ACCENT_MODE` | `view.accent_mode` is not `RUNTIME`, `CICD`, or `MIXED`. | `view_id: <view.id>`, `subject: <accent_mode>` |
@@ -884,11 +969,11 @@ All **53** offline structural error codes in [`internal/manifest/validate.go#L15
 
 | Error Code | Trigger Condition | `view_id` / `subject` |
 | :--- | :--- | :--- |
-| `VIEW_PLACEMENT_COUNT` | View has `< 1` placement ([`validatePlacementCount`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L663-L667); no upper cap). | `view_id: <view.id>`, `subject: <view.id>` |
+| `VIEW_PLACEMENT_COUNT` | View has `< 1` placement ([`validatePlacementCount`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L820-L824); no upper cap). | `view_id: <view.id>`, `subject: <view.id>` |
 | `DUPLICATE_PLACEMENT` | The same `component_id` appears more than once in `view.placements`. | `view_id: <view.id>`, `subject: <component_id>` |
 | `UNKNOWN_COMPONENT_REF` | On a detail view: `component_id` not found in `components`. On `view_0_system_index`: `component_id` matches neither a `component.id` nor a detail `view.id`. | `view_id: <view.id>`, `subject: <component_id>` |
 | `PLACEMENT_CONTAINER_NOT_IN_VIEW` | `placement.container_id` is non-empty but absent from `view.container_ids`. | `view_id: <view.id>`, `subject: <component_id>` |
-| `COLUMN_OUT_OF_BOUNDS` | `placement.column < 0` (any archetype), `> 4` (`landscape_matrix`/`stage_pipeline`), or `> 2` (`hub_spoke`). For `layered_flow`, any `column >= 0` is valid ([`archetypeMaxColumn`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L890-L900)). | `view_id: <view.id>`, `subject: <component_id>` |
+| `COLUMN_OUT_OF_BOUNDS` | `placement.column < 0` (any archetype), `> 4` (`landscape_matrix`/`stage_pipeline`), or `> 2` (`hub_spoke`). For `layered_flow`, any `column >= 0` is valid ([`archetypeMaxColumn`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L1049-L1059)). | `view_id: <view.id>`, `subject: <component_id>` |
 | `INVALID_OFF_PAGE_REF` | `target_view_id` does not exist or equals the current view ID; `direction` is not `"IN"` or `"OUT"`; or `label` is blank. | `view_id: <view.id>`, `subject: <component_id>` |
 
 #### Edges & Shared Bus Groups
@@ -901,38 +986,47 @@ All **53** offline structural error codes in [`internal/manifest/validate.go#L15
 | `EDGE_VERB_TOO_LONG` | `utf8.RuneCountInString(edge.verb) > 16`. | `view_id: <view.id>`, `subject: "<from> -> <to>"` |
 | `INVALID_FLOW_KIND` | `edge.flow_kind` is not `RUNTIME`, `CICD`, or `ADMIN`. | `view_id: <view.id>`, `subject: "<from> -> <to>"` |
 | `INVALID_PROVENANCE` | `edge.provenance` is not `VERIFIED` or `INFERRED`. | `view_id: <view.id>`, `subject: "<from> -> <to>"` |
-| `MISSING_EVIDENCE_EDGE_IDS` | `VERIFIED` edge has empty `evidence_edge_ids` or contains a blank ID string — exempt **only** on legacy non-`layered_flow` `view_0_system_index` when `>= 2` detail views exist ([`validate.go#L771-L790`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L771-L790)). `layered_flow` `view_0_system_index` `VERIFIED` edges are strictly enforced. | `view_id: <view.id>`, `subject: "<from> -> <to>"` |
+| `MISSING_EVIDENCE_EDGE_IDS` | `VERIFIED` edge has empty `evidence_edge_ids` or contains a blank ID string — exempt **only** on legacy non-`layered_flow` `view_0_system_index` when `>= 2` detail views exist ([`validate.go#L928-L955`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L928-L955)). `layered_flow` `view_0_system_index` `VERIFIED` edges are strictly enforced. | `view_id: <view.id>`, `subject: "<from> -> <to>"` |
 | `MISSING_INFERENCE_RATIONALE` | `INFERRED` edge has an empty or whitespace `inference_rationale`. | `view_id: <view.id>`, `subject: "<from> -> <to>"` |
-| `INCONSISTENT_CROSS_VIEW_EDGE` | The same `(from, to, flow_kind)` edge appears in multiple detail views with a different `verb` or `provenance` ([`validateCrossViewConsistency`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L739-L749)). | `view_id: <view.id>`, `subject: "<from> -> <to>"` |
+| `INCONSISTENT_CROSS_VIEW_EDGE` | The same `(from, to, flow_kind)` edge appears across multiple checked views (all detail views **plus** `layered_flow` `view_0_system_index`, [`validateViewEdges`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L869-L871)) with a different `verb` or `provenance` ([`validateCrossViewConsistency`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L894-L906)). | `view_id: <view.id>`, `subject: "<from> -> <to>"` |
 | `INVALID_BUS_GROUP` | Edges sharing one `via_bus_id` within a view contain both `> 1` distinct `from` sources AND `> 1` distinct `to` targets. | `view_id: <view.id>`, `subject: <via_bus_id>` |
 
 ---
 
 ## `--facts` Provenance, Coverage & Conservation Validation
 
-Passing `--facts <facts.json>` runs all **53** offline structural rules, **5** facts-coupled rules (**58** codes in [`internal/manifest/validate.go`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go)), **and** deterministic conservation verification via [`manifest.ValidateWithFactsAndConservation`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L128-L140), [`manifest.VerifyConservation`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L192-L244), and [`EvidenceIndex.WalkIssue`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/evidence.go#L83-L111):
+Passing `--facts <facts.json>` runs all **63** offline structural rules, **6** facts-coupled rules (**69** constants in [`internal/manifest/validate.go`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go)), **and** deterministic conservation verification via [`manifest.ValidateWithFactsAndConservation`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L120-L134), [`manifest.VerifyConservation`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L146-L201), and [`EvidenceIndex.WalkIssue`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/evidence.go#L116-L146):
 
 ```bash
 gcp-arch validate architecture.yaml --facts facts.json
 ```
 
-### `--facts` Provenance & Accounting Codes (`ValidateWithFacts`)
+### `--facts` Provenance & Accounting Codes (`ValidateWithFacts` & CLI)
 
 | Error Code | Trigger Condition | `view_id` / `subject` |
 | :--- | :--- | :--- |
+| `FACTS_DECODE_ERROR` | *(CLI `validate --facts --json`)* Invalid `facts.json` JSON syntax or unsupported `schema_version` (`!= "v3"`; [`cmd/gcp-arch/validate.go#L137-L140`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/validate.go#L137-L140), [`handleValidateLoadError`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/validate.go#L112-L130)). | `view_id: ""`, `subject: <factsPath>` |
 | `NIL_FACTS` | `facts` argument passed to `ValidateWithFacts` / `ValidateWithFactsAndConservation` is `nil`. | `view_id: ""`, `subject: ""` |
-| `UNACCOUNTED_FACT_RESOURCE` | A resource URI in `facts.Resources` does not appear in any of the 4 buckets: `components[].backed_by`, `containers[].backed_by`, `transversal_items[].backed_by`, or `excluded_resources` ([`validateFactResourceAccounting`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L264-L287)). | `view_id: ""`, `subject: <resource.uri>` |
-| `UNKNOWN_EVIDENCE_EDGE` | A `VERIFIED` edge cites an `evidence_edge_ids` entry that does not exist in `facts.Edges` (enforced on all detail views and on `layered_flow` `view_0_system_index`; exempt only on legacy non-`layered_flow` `view_0_system_index` edges with empty `evidence_edge_ids`, [`validateFactEdgeProvenance`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L289-L307)). | `view_id: <view.id>`, `subject: "<from> -> <to>"` |
-| `INVALID_EDGE_PROVENANCE` | A `VERIFIED` edge fails [`EvidenceIndex.WalkIssue`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/evidence.go#L83-L111): cites a `Heuristic: true` `FactEdge`, touches a container-backed or third-component URI, fails the dual-BFS directed walk, or uses permission-only evidence (`IAM_RESOURCE_BINDING` / `WORKLOAD_IDENTITY`) on a non-`ADMIN` edge. Enforced on detail views and `layered_flow` `view_0_system_index`. | `view_id: <view.id>`, `subject: "<from> -> <to>"` |
-| `PLACEMENT_CONTAINER_MISMATCH` | A placement in **any view** (including `view_0_system_index`) assigns a component to a resource-backed container (`len(container.backed_by) > 0`, such as a GKE cluster or VPC), and the component's resources declare `parent_uri` metadata in `facts.json`, yet neither a component URI nor its `parent_uri` ancestor chain reaches any URI in `container.backed_by` ([`validatePlacementContainers`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L167-L198) -> [`ParentIndex`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L201-L209) / [`ComponentInsideContainer`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L214-L219)). Containers without `backed_by` and components with no `parent_uri` metadata pass. | `view_id: <view.id>`, `subject: <component_id>` |
+| `UNACCOUNTED_FACT_RESOURCE` | A resource URI in `facts.Resources` does not appear in any of the 4 buckets: `components[].backed_by`, `containers[].backed_by`, `transversal_items[].backed_by`, or `excluded_resources` ([`validateFactResourceAccounting`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L271-L310)). | `view_id: ""`, `subject: <resource.uri>` |
+| `UNKNOWN_FACT_RESOURCE` | A manifest URI in `components[].backed_by`, `containers[].backed_by`, `transversal_items[].backed_by`, or `excluded_resources` does not exist in `facts.Resources` ([`validateFactResourceAccounting`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L278-L309)). | `view_id: ""`, `subject: <uri>` |
+| `UNKNOWN_EVIDENCE_EDGE` | A `VERIFIED` edge cites an `evidence_edge_ids` entry that does not exist in `facts.Edges` (enforced on all detail views and on `layered_flow` `view_0_system_index`; exempt only on legacy non-`layered_flow` `view_0_system_index` edges with empty `evidence_edge_ids`, [`validateFactEdgeProvenance`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L312-L330)). | `view_id: <view.id>`, `subject: "<from> -> <to>"` |
+| `INVALID_EDGE_PROVENANCE` | A `VERIFIED` edge fails [`EvidenceIndex.WalkIssue`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/evidence.go#L116-L146): cites a `Heuristic: true` `FactEdge`, touches a container-backed, transversal-item, or third-component URI, fails the dual-BFS directed walk, or uses permission-only evidence (`IAM_RESOURCE_BINDING` / `WORKLOAD_IDENTITY`) on a non-`ADMIN` edge. Enforced on detail views and `layered_flow` `view_0_system_index`. | `view_id: <view.id>`, `subject: "<from> -> <to>"` |
+| `PLACEMENT_CONTAINER_MISMATCH` | A placement in **any view** (including `view_0_system_index`) assigns a component to a container whose effective backed URI set is non-empty (either its own `backed_by` or its nearest resource-backed ancestor via [`effectiveContainerBackedURIs`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L190-L215)—so unbacked child containers like `EXPOSURE_ZONE` nested under a backed `SUBNET`, `GKE_CLUSTER`, or `VPC` inherit enforcement), and the component's resources declare `parent_uri` metadata in `facts.json`, yet neither a component URI nor its `parent_uri` ancestor chain reaches that URI set ([`validatePlacementContainers`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L159-L188) -> [`parentIndex`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L217-L226) / [`componentInsideBackedURIs`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L228-L244)). Containers with no backed ancestor and components with no `parent_uri` metadata pass. | `view_id: <view.id>`, `subject: <component_id>` |
 
-### How `EvidenceIndex.WalkIssue` & the Dual-BFS Directed-Walk Proof Work
+### `EvidenceIndex` API & How the Dual-BFS Directed-Walk Proof Works
 
-[`EvidenceIndex.WalkIssue`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/evidence.go#L83-L111) verifies every `VERIFIED` edge (including `layered_flow` `view_0_system_index` edges) against `facts.Edges` and the manifest's component/container ownership before accepting it:
+[`internal/manifest/evidence.go`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/evidence.go) provides the graph-walk verification and shortest-path query API shared by validation, synthesis, and Day-2 reconciliation:
+
+* **`NewEvidenceIndex(components, containers, edges)` / `NewEvidenceIndexForManifest(m, edges)` ([`evidence.go#L27-L86`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/evidence.go#L27-L86)):** Indexes component ownership, container URIs, `FactEdge` adjacency (backfilling empty `fe.ID` via `extract.EdgeID`), and—in `NewEvidenceIndexForManifest`—calls `BlockTransversals(m.TransversalItems)`.
+* **`(*EvidenceIndex).BlockTransversals(items)` ([`evidence.go#L88-L100`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/evidence.go#L88-L100)):** Marks every non-empty `ti.BackedBy[].URI` as ineligible for component-to-component evidence walks.
+* **`(*EvidenceIndex).ShortestWalk(from, to)` / `ShortestWalkForFlow(from, to, flowKind)` ([`evidence.go#L190-L207`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/evidence.go#L190-L207)):** Finds the shortest usable directed walk from `from.backed_by` to `to.backed_by`. `ShortestWalk` delegates to `ShortestWalkForFlow(from, to, FlowRuntime)`. When `flowKind != FlowAdmin`, `ShortestWalkForFlow` prefers a shortest walk containing at least one non-permission-only edge (`shortestNonPermissionWalk`), falling back to `shortestAnyWalk` (or `nil`) if only permission walks exist.
+* **`(*EvidenceIndex).ProjectedPairs()` ([`evidence.go#L278-L291`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/evidence.go#L278-L291)):** Returns every ordered `(from, to)` pair of distinct components directly connected by a non-heuristic `FactEdge`.
+
+[`EvidenceIndex.WalkIssue`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/evidence.go#L116-L146) verifies every `VERIFIED` edge (including `layered_flow` `view_0_system_index` edges) against `facts.Edges` and the manifest's component/container/transversal ownership before accepting it:
 
 1. **No Heuristic Evidence (`fe.Heuristic`):** Rejects any cited `FactEdge` with `Heuristic: true` (for example, `MONITORING_TRAFFIC`, shared-SA BigQuery jobs, or single-target project IAM bindings) with `INVALID_EDGE_PROVENANCE`; heuristic edges may only inform `INFERRED` edges.
-2. **No Container or Third-Component Shortcuts (`EvidenceIndex.blocked`):** Rejects any cited edge whose `FromURI` or `ToURI` belongs to a container's `backed_by` set (`containers[].backed_by`) or to a third component's `backed_by` set (`owner != from && owner != to`). Walks may only traverse URIs owned by `from`, `to`, or unowned/excluded helper resources, preventing edges from routing through a shared VPC/cluster container or bypassing an intermediate component.
-3. **Dual-BFS Directed Walk (`isValidDirectedWalk`):** Proves via [`isValidDirectedWalk`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L829-L849) that the cited `evidence_edge_ids` form an authentic, unbroken causal chain from `from.backed_by` to `to.backed_by` without extraneous padding:
+2. **No Container, Transversal, or Third-Component Shortcuts (`EvidenceIndex.blocked`, [`evidence.go#L102-L109`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/evidence.go#L102-L109)):** Rejects any cited edge whose `FromURI` or `ToURI` belongs to a container's `backed_by` set (`x.containerURIs`), a transversal item's `backed_by` set (`x.transversalURIs`, populated by `BlockTransversals`), or a third component's `backed_by` set (`owner != from && owner != to`). Walks may only traverse URIs owned by `from`, `to`, or unowned/excluded helper resources, preventing edges from routing through a shared VPC/cluster container, laundering flows through a `ServiceAccount`, or bypassing an intermediate component.
+3. **Dual-BFS Directed Walk (`isValidDirectedWalk`):** Proves via [`isValidDirectedWalk`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L986-L1008) that the cited `evidence_edge_ids` form an authentic, unbroken causal chain from `from.backed_by` to `to.backed_by` without extraneous padding:
 
 ```mermaid
 flowchart LR
@@ -952,31 +1046,40 @@ flowchart LR
    * **Reverse BFS (`bwdReach`):** Seed BFS with every URI in `to.backed_by` and follow reverse edges.
    * **Universal Walk Check:** Every cited edge `fe` MUST satisfy **both** `fwdReach[fe.FromURI]` and `bwdReach[fe.ToURI]`. Because every cited edge is checked individually, a single disconnected or unrelated `FactEdge.ID` inside `evidence_edge_ids` fails validation with `INVALID_EDGE_PROVENANCE` even if another subset of cited edges connects `from` to `to`.
 
-4. **Permission-Only Evidence Requires `flow_kind: ADMIN`:** If every cited `FactEdge` has kind `IAM_RESOURCE_BINDING` or `WORKLOAD_IDENTITY` ([`permissionEdgeKinds`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/evidence.go#L13-L16), [`permissionOnly`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/evidence.go#L113-L120)), `edge.flow_kind` MUST equal `ADMIN` (IAM/identity grants prove access rather than live runtime traffic or CI/CD delivery).
+4. **Permission-Only Evidence Requires `flow_kind: ADMIN`:** If every cited `FactEdge` satisfies [`extract.IsPermissionOnlyEdgeKind`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/schema.go#L141-L145) (`IAM_RESOURCE_BINDING` or `WORKLOAD_IDENTITY`, checked by [`permissionOnly`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/evidence.go#L148-L155)), `edge.flow_kind` MUST equal `ADMIN` (IAM/identity grants prove access rather than live runtime traffic or CI/CD delivery).
 
 Only legacy non-`layered_flow` `view_0_system_index` rollup edges with empty `evidence_edge_ids` are exempt from `evidence_edge_ids` and `WalkIssue` checks.
 
 ### Deterministic Conservation Verification (`VerifyConservation`)
 
-[`manifest.ValidateWithFactsAndConservation`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L128-L140) shares a single `EvidenceIndex` between `ValidateWithFacts` and [`manifest.VerifyConservation`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L192-L244). Under `gcp-arch validate --facts`, any conservation failure (`Status != "PASS"`) is appended as `CONSERVATION_*` validation errors (exit code **`2`**) whenever `m.IsLayeredFlow()` is true ([`cmd/gcp-arch/validate.go#L61-L71`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/validate.go#L61-L71)):
+[`manifest.ValidateWithFactsAndConservation`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L120-L134) shares a single `EvidenceIndex` between `ValidateWithFacts` and [`manifest.VerifyConservation`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L146-L201). Under `gcp-arch validate --facts`, any conservation failure (`Status != "PASS"`) is appended as `CONSERVATION_*` validation errors (exit code **`2`**) whenever `m.IsLayeredFlow()` is true ([`cmd/gcp-arch/validate.go#L62-L72`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/validate.go#L62-L72)):
 
-1. **Primary Resource Conservation:** Every `FactResource` outside the 5 core transversal types must be represented without hallucinations in `components[].backed_by`, in structural `containers[].backed_by` (non-external `compute.googleapis.com/Network`, `compute.googleapis.com/Subnetwork`, `container.googleapis.com/Cluster`, [`conservation.go#L27-L31`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L27-L31)), or in `transversal_items[].backed_by` for the **11** transversal-eligible primary types (non-external `Router`, `vpcaccess.googleapis.com/Connector`, `Firewall`, `Policy`, `SecurityPolicy`, `Route`, `LogBucket`, `iam.googleapis.com/WorkloadIdentityPool`, `iam.googleapis.com/WorkloadIdentityPoolProvider`, `monitoring.googleapis.com/NotificationChannel`, and `monitoring.googleapis.com/UptimeCheckConfig`, [`conservation.go#L33-L45`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L33-L45)). Any `backed_by` URI absent from `facts.json` fails as hallucinated.
-2. **Core Transversal Resource Conservation:** Every resource of the 5 `TransversalAccountingAssetTypes` (`iam.googleapis.com/ServiceAccount`, `cloudkms.googleapis.com/CryptoKey`, `secretmanager.googleapis.com/Secret`, `logging.googleapis.com/LogSink`, `monitoring.googleapis.com/AlertPolicy`, [`conservation.go#L13-L19`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L13-L19)) must be represented in `transversal_items[].backed_by`.
-3. **Functional Edge Conservation:** Every edge classified by [`IsManifestFunctionalEdge`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L135-L155) (non-heuristic; excluding `IAM_RESOURCE_BINDING`, `WORKLOAD_IDENTITY`, `MONITORING_TRAFFIC`, transversal-asset endpoints, and `CONFIG_REF` with `cmek`/`secret_ref`/`service_account`) must be accounted for:
-   * Edges connecting two distinct components **must** appear in `views[0]` (`View 0`) `VERIFIED` edges passing `WalkIssue`.
-   * Remaining functional edges must appear in `View 0`, `components[].folded_edge_ids` (same-component endpoints), `containers[].folded_edge_ids` (touching a container URI or `PSA_PEERING` on a `PSA_ZONE`), `transversal_items[].backed_edge_ids`, or a valid `structural_edges` entry whose `reason` is one of the **8** allowed values in [`validStructuralEdgeReasons`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L47-L56): `1to1_plumbing_fold`, `intra_component_fold`, `psa_container_boundary`, `vpc_peering`, `vpc_peering_container_link`, `container_attachment`, `heuristic_correlation`, or `structural_link` (which additionally requires `target_id` to reference a valid container or transversal item and neither endpoint to be transversal).
-4. **Transversal Edge Conservation:** Every non-heuristic, non-`MONITORING_TRAFFIC` edge not classified as functional must be accounted for in `transversal_items[].backed_edge_ids` (touching that item's `backed_by` and not connecting two primary components), in `View 0`, or—when neither endpoint is in `fi.transversalURIs` (the 5 `TransversalAccountingAssetTypes` or 11 `transversalEligiblePrimaryAssetTypes`)—in structural/folded accounting (`accountedStructural[eid]` via `components[].folded_edge_ids`, `containers[].folded_edge_ids`, or valid `structural_edges`, [`collectMissingTransEdges`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L555-L572)).
+1. **Primary Resource Conservation:** Every `FactResource` that is either external (`IsExternal: true` — even if its `asset_type` is in `transversalAssetSpecs`) or non-external outside the 5 core transversal accounting types must be represented without hallucinations in `components[].backed_by`, in structural `containers[].backed_by` (non-external `StructuralContainerAssetTypes`: `compute.googleapis.com/Network`, `compute.googleapis.com/Subnetwork`, `container.googleapis.com/Cluster`, [`taxonomy.go#L124-L134`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/taxonomy.go#L124-L134)), or in `transversal_items[].backed_by` for the **17** non-external transversal-eligible primary types ([`taxonomy.go#L152-L195`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/taxonomy.go#L152-L195), [`recordConservedURI`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L315-L339)). `excluded_resources` does **not** satisfy primary representation, and any URI in `components[].backed_by`, `containers[].backed_by`, `transversal_items[].backed_by`, or `excluded_resources` absent from `facts.Resources` is flagged in `hallucinated_primary_uris` ([`conservation.go#L287-L295`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L287-L295)).
+2. **Core Transversal Resource Conservation:** Every non-external resource of the 5 core transversal accounting types (`iam.googleapis.com/ServiceAccount`, `cloudkms.googleapis.com/CryptoKey`, `secretmanager.googleapis.com/Secret`, `logging.googleapis.com/LogSink`, `monitoring.googleapis.com/AlertPolicy`, [`taxonomy.go#L145-L150`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/taxonomy.go#L145-L150)) must be represented in `transversal_items[].backed_by` (`excluded_resources` and `containers[].backed_by` do not satisfy this check).
+3. **Functional Edge Conservation:** Every edge classified by [`isManifestFunctionalEdge`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L91-L110) (`extract.IsFunctionalFactEdge(e)`, both endpoints present in `facts.Resources`, neither endpoint a non-external core transversal accounting asset, and not `CONFIG_REF` with `Detail` in `{"cmek", "secret_ref", "service_account"}`) must be accounted for:
+   * **Distinct component-to-component edges (`compFrom != "" && compTo != "" && compFrom != compTo`):** Must be satisfied **exclusively** by a `VERIFIED` edge in `views[0]` passing `WalkIssue` whose `(e.From, e.To)` match `(compFrom, compTo)` ([`recordView0EdgeEvidence`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L363-L381), [`collectMissingFunctionalEdges`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L527-L549)).
+   * **Remaining functional edges:** Must appear in `View 0`, `components[].folded_edge_ids` (only when both endpoints belong to `c.ID`, [`collectComponentFoldedEdges`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L399-L416)), `containers[].folded_edge_ids` (not both component-owned, and touching `ct.BackedBy` or `PSA_PEERING` on a `PSA_ZONE`, [`collectContainerFoldedEdges`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L418-L439)), `transversal_items[].backed_edge_ids` (not both component-owned, and touching `ti.BackedBy`, [`collectAccountedTransEdges`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L502-L525)), or a valid `structural_edges` entry accepted by [`isValidStructuralEdge`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L445-L500):
+     * Must match an existing `FactEdge` on `edge_id`, `from_uri == fe.FromURI`, `to_uri == fe.ToURI`, `IsValidStructuralEdgeReason(se.Reason)`, and (when `se.Kind != ""`) `se.Kind == string(fe.Kind)`.
+     * `heuristic_correlation`: requires `fe.Heuristic == true`.
+     * `intra_component_fold` / `1to1_plumbing_fold`: both endpoints must belong to the same component (`compFrom != "" && compFrom == compTo`), and `target_id` must be empty or equal to `compFrom`.
+     * All other 5 reasons forbid dual-component endpoints and transversal endpoints (`isTransversalEdgeEndpoint`), and enforce [`isValidNonFoldStructuralEdge`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L478-L500):
+       * `structural_link`: requires non-empty `target_id` referencing a valid container or transversal item.
+       * `container_attachment`: requires at least one endpoint in `containerURIs` and `target_id` empty or a valid container ID.
+       * `psa_container_boundary`: requires `fe.Kind == PSA_PEERING`, at least one endpoint in `containerURIs` (or `validContainers[target_id]`), and `target_id` empty or a valid container/component ID.
+       * `vpc_peering`: requires `fe.Kind == VPC_PEERING`, at least one endpoint in `containerURIs`, and `target_id` empty or a valid container/component ID.
+       * `vpc_peering_container_link`: requires `fe.Kind == VPC_PEERING`, **both** endpoints in `containerURIs`, and `target_id` referencing a valid container ID.
+4. **Transversal Edge Conservation:** Every non-heuristic, non-`MONITORING_TRAFFIC` edge with both endpoints in `facts.Resources` not classified as functional must be accounted for in `transversal_items[].backed_edge_ids` (touching that item's `backed_by` and not connecting two primary components), in `View 0`, or—when neither endpoint is in `fi.transversalURIs` (the **22** non-external transversal asset types in `transversalAssetSpecs`)—in structural/folded accounting (`accountedStructural` via `components[].folded_edge_ids`, `containers[].folded_edge_ids`, or valid `structural_edges`, [`collectMissingTransEdges`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L551-L568)).
 5. **100% `View 0` Coverage (`view0_coverage == 1.0`):** Every declared component in `manifest.components` must be placed in `views[0].placements`.
 
-#### Conservation Issue Codes (7 Codes, [`conservation.go#L76-L131`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L76-L131))
+#### Conservation Issue Codes (7 Codes, [`conservation.go#L32-L89`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L32-L89))
 
 | Error Code | Trigger Condition | `view_id` / `subject` |
 | :--- | :--- | :--- |
 | `CONSERVATION_MISSING_PRIMARY` | A primary `FactResource` URI is not represented in components, structural containers, or transversal-eligible `transversal_items`. | `view_id: ""`, `subject: <uri>` |
-| `CONSERVATION_HALLUCINATED_PRIMARY` | A manifest `backed_by` URI does not exist in `facts.Resources`. | `view_id: ""`, `subject: <uri>` |
-| `CONSERVATION_MISSING_EDGE` | A functional `FactEdge.ID` is missing from `View 0` or valid folded/structural accounting. | `view_id: ""`, `subject: <edge_id>` |
-| `CONSERVATION_UNREPRESENTED_TRANSVERSAL` | A core transversal resource URI (`ServiceAccount`, `CryptoKey`, `Secret`, `LogSink`, `AlertPolicy`) is missing from `transversal_items[].backed_by`. | `view_id: ""`, `subject: <uri>` |
-| `CONSERVATION_MISSING_TRANSVERSAL_EDGE` | A non-heuristic transversal `FactEdge.ID` is missing from `transversal_items[].backed_edge_ids`, `View 0`, and (when neither endpoint is in `fi.transversalURIs`) structural/folded accounting (`accountedStructural`). | `view_id: ""`, `subject: <edge_id>` |
+| `CONSERVATION_HALLUCINATED_PRIMARY` | A manifest URI in `components[].backed_by`, `containers[].backed_by`, `transversal_items[].backed_by`, or `excluded_resources` does not exist in `facts.Resources`. | `view_id: ""`, `subject: <uri>` |
+| `CONSERVATION_MISSING_EDGE` | A functional `FactEdge.ID` is missing from `View 0` (for distinct component pairs) or valid folded/structural/transversal accounting. | `view_id: ""`, `subject: <edge_id>` |
+| `CONSERVATION_UNREPRESENTED_TRANSVERSAL` | A non-external core transversal resource URI (`ServiceAccount`, `CryptoKey`, `Secret`, `LogSink`, `AlertPolicy`) is missing from `transversal_items[].backed_by`. | `view_id: ""`, `subject: <uri>` |
+| `CONSERVATION_MISSING_TRANSVERSAL_EDGE` | A non-heuristic transversal `FactEdge.ID` is missing from `transversal_items[].backed_edge_ids`, `View 0`, and (when neither endpoint is in the 22-type non-external `fi.transversalURIs` set) structural/folded accounting (`accountedStructural`). | `view_id: ""`, `subject: <edge_id>` |
 | `CONSERVATION_VIEW0_COVERAGE` | A declared component is missing from `views[0].placements` (`view0_coverage < 1.0`). | `view_id: view_0_system_index`, `subject: <component.id>` |
 | `CONSERVATION_FAILED` | Fallback conservation error emitted if `Status != "PASS"` without a more specific list entry (e.g., `nil` manifest/facts). | `view_id: ""`, `subject: ""` |
 
@@ -984,7 +1087,7 @@ Only legacy non-`layered_flow` `view_0_system_index` rollup edges with empty `ev
 
 ## `--json` Output & Git PR CI Workflow
 
-Passing `--json` to `gcp-arch validate` emits a structured [`ValidationReport`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L280-L293):
+Passing `--json` to `gcp-arch validate` emits a structured [`ValidationReport`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L280-L294):
 
 ```go
 type ValidationReport struct {
@@ -1057,11 +1160,11 @@ type ValidationIssue struct {
     }
     ```
 
-| Exit Code | Meaning ([`cmd/gcp-arch/validate.go#L72-L126`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/validate.go#L72-L126)) |
+| Exit Code | Meaning ([`cmd/gcp-arch/validate.go#L73-L143`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/validate.go#L73-L143)) |
 | :---: | :--- |
-| `0` | Manifest is valid. Text mode prints `Valid: <file> (<V> views, <C> components)`—appending `, <E> excluded` when `len(excluded_resources) > 0` and `, conservation=<STATUS> primary=<R>/<F>, view0=<V0>` (e.g., `, conservation=PASS primary=39/39, view0=1.00`) when `--facts` is provided ([`cmd/gcp-arch/validate.go#L95-L106`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/validate.go#L95-L106)). Under `--json`, prints `{"valid": true}` with optional `"excluded_count"` and `"conservation"` fields ([`cmd/gcp-arch/validate.go#L84-L93`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/validate.go#L84-L93)). |
+| `0` | Manifest is valid. Text mode prints `Valid: <file> (<V> views, <C> components)`—appending `, <E> excluded` when `len(excluded_resources) > 0` and `, conservation=<STATUS> primary=<R>/<F>, view0=<V0>` (e.g., `, conservation=PASS primary=39/39, view0=1.00`) when `--facts` is provided ([`cmd/gcp-arch/validate.go#L97-L109`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/validate.go#L97-L109)). Under `--json`, prints `{"valid": true}` with optional `"excluded_count"` and `"conservation"` fields ([`cmd/gcp-arch/validate.go#L86-L95`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/validate.go#L86-L95)). |
 | `1` | Runtime / I/O failure (e.g., unreadable or missing `architecture.yaml` or `--facts` file). |
-| `2` | YAML decode failure (`YAML_DECODE_ERROR`), invalid `--facts` JSON/schema version, or one or more structural, provenance, or `CONSERVATION_*` `ValidationError` issues. |
+| `2` | YAML decode failure (`YAML_DECODE_ERROR`), invalid `--facts` JSON/schema version (`FACTS_DECODE_ERROR`), or one or more structural, provenance, or `CONSERVATION_*` `ValidationError` issues. |
 
 ### GitHub Actions PR Validation Gate
 
@@ -1097,23 +1200,26 @@ jobs:
 
 ## Day-2 Manual Curation Guide
 
-Teams are encouraged to review and polish `architecture.yaml` in Git pull requests. [`synth.Reconcile`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/reconcile.go#L22-L57) executes one of **two paths** when synchronizing fresh `facts.json` into a curated manifest:
+Teams are encouraged to review and polish `architecture.yaml` in Git pull requests. [`synth.Reconcile`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/reconcile.go#L22-L60) executes one of **two paths** when synchronizing fresh `facts.json` into a curated manifest:
 
-1. **Zero-Delta Fast Path (`< 5 ms`, `0` LLM calls, [`tryZeroDeltaFastPath`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/reconcile.go#L75-L106)):** When active `facts.Resources` URIs match the manifest 1:1, [`refreshEdgeProvenance`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/reconcile.go#L176-L211) succeeds, and `ValidateWithFactsAndConservation` passes (`Status == "PASS"` for `layered_flow`, or no unsettled projected pairs for legacy manifests), **every manual edit in the file is retained untouched** (only broken/recovered `VERIFIED` edge walks are refreshed; if canonical YAML is byte-identical in place, the file on disk is not rewritten).
-2. **Delta Re-Synthesis + Curated Edit Preservation ([`preserveCuratedEdits`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/reconcile.go#L213-L261)):** When resources are added/removed or functional/transversal edges drift, `Reconcile` runs `Synthesize` against the new `facts.json` to guarantee 100% resource and edge conservation, then copies forward **only** the curated text fields below onto matching IDs:
+1. **Zero-Delta Fast Path (`< 5 ms`, `0` LLM calls, [`tryZeroDeltaFastPath`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/reconcile.go#L72-L100)):** When active `facts.Resources` URIs match the manifest 1:1, [`refreshEdgeProvenance`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/reconcile.go#L146-L155) succeeds, and `ValidateWithFactsAndConservation` passes (`Status == "PASS"` for `layered_flow`, or no unsettled projected pairs for legacy manifests), **every manual edit in the file is retained untouched** (only broken/recovered `VERIFIED` edge walks are refreshed; if canonical YAML is byte-identical in place, the file on disk is not rewritten).
+2. **Delta Re-Synthesis + Curated Edit Preservation ([`preserveCuratedEdits`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/reconcile.go#L212-L216)):** When resources are added/removed or functional/transversal edges drift, `Reconcile` runs `Synthesize` against the new `facts.json` to guarantee 100% resource and edge conservation, then copies forward curated component text, customized view fields, and valid governance lists onto matching IDs/URIs:
 
 | Editable Field | Validation Rules to Respect | Zero-Delta Fast Path (`0` LLM) | Delta Re-Synthesis (`preserveCuratedEdits`) |
 | :--- | :--- | :--- | :--- |
 | **`components[].title`, `subtitle`, `notes`** | `title` must remain non-empty. | **Preserved** | **Preserved** on every matching `component.id` ([`reconcile.go#L218-L232`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/reconcile.go#L218-L232)). |
-| **`views[].title`, `notes`** | `title` must remain non-empty. | **Preserved** | **Preserved** on every matching `view.id` ([`reconcile.go#L234-L255`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/reconcile.go#L234-L255)). |
-| **`views[].subtitle`** | Any valid YAML string. | **Preserved** | **Preserved** on matching `view.id`, **except** `view_0_system_index` when its subtitle still equals the auto-generated `overviewSubtitle` (in which case counts refresh automatically; [`reconcile.go#L239-L252`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/reconcile.go#L239-L252)). |
-| **`views[].focus_summary`** | Any valid YAML string. | **Preserved** | **Not preserved** — regenerated from the updated synthesis so the summary reflects the latest topology. |
+| **`views[].title`, `notes`** | `title` must remain non-empty. | **Preserved** | **Preserved** on every matching `view.id` ([`reconcile.go#L328-L355`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/reconcile.go#L328-L355)). |
+| **`views[].subtitle`** | Any valid YAML string. | **Preserved** | **Preserved** on matching `view.id`, **except** when still matching auto-generated counts (`overviewSubtitle` / `autoOverviewSubtitleRe` for `view_0_system_index`, or `detailViewAutoSubtitle` / `autoDetailSubtitleRe` for detail views, in which case counts refresh automatically; [`reconcile.go#L347-L363`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/reconcile.go#L347-L363)). |
+| **`views[].focus_summary`** | Any valid YAML string. | **Preserved** | **Preserved** on matching `view.id` whenever non-empty and customized (not matching `overviewAutoFocusSummary` on `view_0_system_index` or `autoDetailFocusRe` on detail views; [`reconcile.go#L350-L352`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/reconcile.go#L350-L352), [`reconcile.go#L365-L370`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/reconcile.go#L365-L370)). |
+| **`acknowledged_edges`** | Endpoints must be declared `components[].id` (`UNKNOWN_PAIR_COMPONENT`). | **Preserved** | **Preserved & deduplicated** for pairs whose `from` and `to` both exist in synthesized `components` ([`preserveAcknowledgedEdges`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/reconcile.go#L244-L253)). |
+| **`rejected_edges`** | Endpoints must be declared `components[].id` (`UNKNOWN_PAIR_COMPONENT`); non-empty `reason`; cannot remain in `views[].edges` (`REJECTED_EDGE_PRESENT`). | **Preserved** | **Preserved** for entries with non-empty `reason` and valid synthesized `components`, stripping matching edges from `views[].edges` (except pairs with a required `VERIFIED` non-`ADMIN` functional edge on `views[0]` in `layered_flow`; [`preserveRejectedEdges`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/reconcile.go#L255-L284), [`stripRejectedEdgesFromViews`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/reconcile.go#L306-L326)). |
+| **`excluded_resources`** | Non-empty `reason`; cannot exclude any of the **21** stateful datastores (`EXCLUDED_DATASTORE`) or duplicate a URI (`DUPLICATE_ACCOUNTED_URI`). | **Preserved** | **Preserved** for entries present in `facts.Resources` with non-empty `reason` that are not already accounted in synthesized `components`, `containers`, or `transversal_items` ([`preserveExcludedResources`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/reconcile.go#L286-L304)). |
 | **`components[].inline_meta` & `icon_key`** | Max **`4`** `inline_meta` rows (non-empty `label`/`value`); `icon_key` in the 85-icon embedded registry (`INVALID_ICON_KEY`). | **Preserved** | **Regenerated** from `facts.json` during re-synthesis. |
 | **`views[].placements` order & `column`** | `column >= 0` (`layered_flow`), `0..4` (`landscape_matrix`/`stage_pipeline`), `0..2` (`hub_spoke`); `>= 1` placement per view; every component placed in `>= 1` detail view (or `view_0_system_index` when `0` detail views exist). | **Preserved** | **Regenerated** deterministically from topological ranking and vertical-flow partitioning. |
-| **`rejected_edges`, `acknowledged_edges`, manual `INFERRED` edges, `excluded_resources`** | Endpoints must be declared `components[].id` (`UNKNOWN_PAIR_COMPONENT`); `rejected_edges` cannot remain in `views[].edges` (`REJECTED_EDGE_PRESENT`); `INFERRED` edges require `inference_rationale` and `1..16` rune `verb`; `excluded_resources` cannot exclude any of the 15 stateful datastores (`EXCLUDED_DATASTORE`) or duplicate a URI (`DUPLICATE_ACCOUNTED_URI`). | **Preserved** | **Regenerated** from `facts.json` during re-synthesis (re-apply any tombstones or custom annotations in PR review if infrastructure deltas triggered a full re-synthesis). |
+| **Manual `INFERRED` edges** | Require non-empty `inference_rationale` and `1..16` rune `verb`. | **Preserved** | **Regenerated** from `facts.json` during re-synthesis (re-apply custom `INFERRED` annotations in PR review if infrastructure deltas triggered a full re-synthesis). |
 
 !!! warning "Edits That Trigger Reconciliation Deltas"
-    * **Removing URIs from `backed_by`:** Deleting an active GCP resource URI from `components[].backed_by`, `containers[].backed_by`, or `transversal_items[].backed_by` without placing it in another valid bucket (or `excluded_resources`) fails `validate --facts` (`UNACCOUNTED_FACT_RESOURCE`) and forces the next `--reconcile` off the Zero-Delta Fast Path into full Delta Re-Synthesis.
+    * **Removing URIs from `backed_by`:** Deleting an active GCP resource URI from `components[].backed_by`, `containers[].backed_by`, or `transversal_items[].backed_by` fails `validate --facts` (`UNACCOUNTED_FACT_RESOURCE` if omitted entirely, or `CONSERVATION_MISSING_PRIMARY` / `CONSERVATION_UNREPRESENTED_TRANSVERSAL` if placed only in `excluded_resources`, since `excluded_resources` does not satisfy `VerifyConservation` representation) and forces the next `--reconcile` off the Zero-Delta Fast Path into full Delta Re-Synthesis.
     * **Breaking `layered_flow` conservation:** Removing a primary component from `view_0_system_index` or dropping a required functional edge causes `VerifyConservation` to return `Status: "FAIL"`, which also exits the Zero-Delta Fast Path and triggers Delta Re-Synthesis.
 
 ---

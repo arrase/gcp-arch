@@ -33,9 +33,9 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 
 | # | View ID | Title | Components | Flows | Dimensions (Retina PNG) |
 | :---: | :--- | :--- | :---: | :---: | :---: |
-| `00` | `view_0_system_index` | System Architecture Overview | 17 | 22 | `6377 × 4354` |
-| `01` | `view_1` | Application CI/CD & Code Quality | 11 | 11 | `6382 × 3392` |
-| `02` | `view_2` | Terraform IaC Automation & Atlantis | 9 | 11 | `5044 × 2676` |
+| `00` | `view_0_system_index` | System Architecture Overview | 17 | 22 | `6490 × 4293` |
+| `01` | `view_1` | Application CI/CD & Code Quality | 11 | 11 | `6566 × 3216` |
+| `02` | `view_2` | Terraform IaC Automation & Atlantis | 9 | 11 | `5224 × 2806` |
 
 ### Rendered Views
 
@@ -69,7 +69,7 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 
 ### Key Architectural Highlights
 
-- **Single-Host Shared VPC Topology:** Renders `VPC: nova-shared` once inside `nova-shared-net` (with Cloud NAT and Serverless VPC Access Connector badges) while tagging service-project workloads across `nova-retail-prod`, `nova-data-prod`, and `nova-ai-prod`.
+- **Single-Host Shared VPC Topology:** Renders `VPC: nova-shared` once inside `nova-shared-net` (carrying `NAT: shared-nat-ew1` and `Shared VPC (3 svc projects)` badges) while attaching `VPC-Conn: retail-vpc-connector` and service-project badges to `checkout-service` and `storefront-api` across `nova-retail-prod`, `nova-data-prod`, and `nova-ai-prod`.
 - **Resilient Streaming & DLQ Replay:** Traces Pub/Sub `retail-orders-v1` → Dataflow `orders-stream-enrich-v2` → GCS + BigQuery (`retail_dw`, `merchandising_mart`) → Looker BI and Vertex AI (`recs-ranker-v4`, `gemini-4-carbon`), with explicit red DLQ and amber retry-publish flows via Cloud Functions (`orders-dlq-replay-fn`).
 - **PSA Transactional Datastores & External PSP Egress:** Isolates `orders-alloydb` and `retail-session-redis` inside `PSA Private Service Access` (`p9876543210fedcba-tp`) and models mTLS checkout egress to `payment-psp-gateway`.
 
@@ -77,9 +77,9 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 
 | # | View ID | Title | Components | Flows | Dimensions (Retina PNG) |
 | :---: | :--- | :--- | :---: | :---: | :---: |
-| `00` | `view_0_system_index` | System Architecture Overview | 18 | 20 | `7797 × 3585` |
-| `01` | `view_1` | Storefront, AI Serving & Checkout | 10 | 10 | `6792 × 3262` |
-| `02` | `view_2` | Order Streaming, DLQ & BI Analytics | 11 | 11 | `5678 × 3036` |
+| `00` | `view_0_system_index` | System Architecture Overview | 18 | 20 | `7841 × 3548` |
+| `01` | `view_1` | Storefront, AI Serving & Checkout | 10 | 10 | `6888 × 3196` |
+| `02` | `view_2` | Order Streaming, DLQ & BI Analytics | 11 | 11 | `6322 × 3360` |
 
 ### Rendered Views
 
@@ -121,10 +121,10 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 
 | # | View ID | Title | Components | Flows | Dimensions (Retina PNG) |
 | :---: | :--- | :--- | :---: | :---: | :---: |
-| `00` | `view_0_system_index` | System Architecture Overview | 31 | 36 | `7105 × 3914` |
-| `01` | `view_1` | Payment Authorization & Fraud Flow | 16 | 15 | `6342 × 4392` |
-| `02` | `view_2` | Settlement, Clearing & Reconciliation | 11 | 11 | `5698 × 4014` |
-| `03` | `view_3` | Hybrid Network, Security & Delivery | 11 | 13 | `6020 × 4346` |
+| `00` | `view_0_system_index` | System Architecture Overview | 31 | 36 | `7512 × 3708` |
+| `01` | `view_1` | Payment Authorization & Fraud Flow | 16 | 15 | `6708 × 4145` |
+| `02` | `view_2` | Settlement, Clearing & Reconciliation | 11 | 11 | `5826 × 4014` |
+| `03` | `view_3` | Hybrid Network, Security & Delivery | 11 | 13 | `6388 × 4346` |
 
 ### Rendered Views
 
@@ -218,9 +218,9 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 
 | # | View ID | Title | Components | Flows | Dimensions (Retina PNG) |
 | :---: | :--- | :--- | :---: | :---: | :---: |
-| `00` | `view_0_system_index` | System Architecture Overview | 25 | 29 | `6948 × 3993` |
-| `01` | `view_1` | Enterprise RAG Agent & Conversational Runtime | 14 | 15 | `5062 × 3684` |
-| `02` | `view_2` | Document Ingestion & Vector Indexing Pipeline | 13 | 14 | `5868 × 3568` |
+| `00` | `view_0_system_index` | System Architecture Overview | 25 | 29 | `7610 × 3641` |
+| `01` | `view_1` | Enterprise RAG Agent & Conversational Runtime | 14 | 15 | `5558 × 3776` |
+| `02` | `view_2` | Document Ingestion & Vector Indexing Pipeline | 13 | 14 | `6668 × 3912` |
 
 ### Rendered Views
 
@@ -262,9 +262,9 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 
 | # | View ID | Title | Components | Flows | Dimensions (Retina PNG) |
 | :---: | :--- | :--- | :---: | :---: | :---: |
-| `00` | `view_0_system_index` | System Architecture Overview | 26 | 32 | `7785 × 3569` |
-| `01` | `view_1` | Commerce Platform & Attested CI/CD | 16 | 18 | `7219 × 3847` |
-| `02` | `view_2` | AI Risk Scoring, Fraud & Compliance | 14 | 16 | `7928 × 3512` |
+| `00` | `view_0_system_index` | System Architecture Overview | 26 | 32 | `6343 × 4339` |
+| `01` | `view_1` | Commerce Platform & Attested CI/CD | 16 | 18 | `7729 × 3615` |
+| `02` | `view_2` | AI Risk Scoring, Fraud & Compliance | 14 | 16 | `7288 × 3738` |
 
 ### Rendered Views
 
@@ -307,4 +307,4 @@ done
 ```
 
 !!! tip "Automated Geometry & Streaming Pixel Quality Gate"
-    Every `gcp-arch render --format pdf,png,html --facts "$facts"` invocation automatically runs Stage 2 conservation checks (`manifest.VerifyConservation`) and streams each rendered `views/*.png` through [`InspectPNGFile`](https://github.com/arrase/gcp-arch/blob/main/internal/render/pngcheck.go#L63-L70) (`ValidateViewPNGFile`), enforcing dimensions, aspect-ratio bounds, contrast/chroma diversity, and 1px border-clipping guards via streaming scanline decoding. Run `go test -v ./internal/render ./cmd/gcp-arch` (including [`TestHeadlessChromeAcmeCICDGoldenSuite`](https://github.com/arrase/gcp-arch/blob/main/internal/render/render_test.go#L544-L600), [`internal/render/layout_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/render/layout_test.go), and [`TestAcmeCICDOfflineEndToEndAcceptance`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/e2e_test.go#L108-L136)) to verify the full headless Chrome render, collision, and offline CLI pipeline, and `go test -v -run 'TestBuildSkeletonAndConservationAll(Catalog|Example)Fixtures' ./internal/synth` ([`internal/synth/synth_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/synth_test.go#L35-L72)) to verify skeleton synthesis and conservation across all example and catalog fixtures.
+    Every `gcp-arch render --format pdf,png,html --facts "$facts"` invocation automatically runs Stage 2 conservation checks (`manifest.VerifyConservation`) and streams each rendered `views/*.png` through [`InspectPNGFile`](https://github.com/arrase/gcp-arch/blob/main/internal/render/pngcheck.go#L63-L70) (`ValidateViewPNGFile`), enforcing dimensions, aspect-ratio bounds, contrast/chroma diversity, and 1px border-clipping guards via streaming scanline decoding. Run `go test -v ./internal/render ./cmd/gcp-arch` (including [`TestHeadlessChromeAcmeCICDGoldenSuite`](https://github.com/arrase/gcp-arch/blob/main/internal/render/render_test.go#L547-L621), [`internal/render/layout_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/render/layout_test.go), and [`TestAcmeCICDOfflineEndToEndAcceptance`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/e2e_test.go#L111-L139)) to verify the full headless Chrome render, collision, and offline CLI pipeline, and `go test -v -run 'TestBuildSkeletonAndConservationAll(Catalog|Example)Fixtures' ./internal/synth` ([`internal/synth/synth_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/synth_test.go#L35-L72)) to verify skeleton synthesis and conservation across all example and catalog fixtures.

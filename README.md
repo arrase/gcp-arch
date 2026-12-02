@@ -6,7 +6,7 @@
 
 [![Docs](https://img.shields.io/badge/Docs-arrase.github.io%2Fgcp--arch-4f46e5?logo=materialformkdocs&logoColor=white)](https://arrase.github.io/gcp-arch/)
 [![Release](https://img.shields.io/github/v/release/arrase/gcp-arch?logo=github&color=0ea5e9)](https://github.com/arrase/gcp-arch/releases)
-[![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![Go](https://img.shields.io/badge/Go-1.26.11-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 
 [![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=arrase_gcp-arch&metric=alert_status)](https://sonarcloud.io/summary/overall?id=arrase_gcp-arch)
 [![Coverage](https://sonarcloud.io/api/project_badges/measure?project=arrase_gcp-arch&metric=coverage)](https://sonarcloud.io/summary/overall?id=arrase_gcp-arch)
@@ -78,7 +78,7 @@ curl -fL "https://github.com/arrase/gcp-arch/releases/latest/download/gcp-arch-l
 chmod +x gcp-arch
 ```
 
-Or build from source (requires **Go 1.26+**):
+Or build from source (requires **Go 1.26.11**):
 
 ```bash
 git clone https://github.com/arrase/gcp-arch.git
@@ -114,7 +114,7 @@ gcp-arch render architecture.yaml -o out/
 
 ### 4. Keep Diagrams Updated (Day 2)
 
-After your team edits titles, subtitles, or notes in `architecture.yaml`, sync infrastructure changes without losing manual curation:
+After your team edits titles, subtitles, non-auto `focus_summary`, `notes`, or curated governance lists (`acknowledged_edges`, `rejected_edges`, `excluded_resources`) in `architecture.yaml`, sync infrastructure changes without losing manual curation:
 
 ```bash
 gcp-arch extract --projects my-gcp-project -o facts.json

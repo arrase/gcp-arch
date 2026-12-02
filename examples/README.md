@@ -23,9 +23,9 @@ Centralized CI/CD and developer tooling platform folding 20 Cloud Build triggers
 
 - **Deliverables:** [`architecture.yaml`](platform-cicd/architecture.yaml) · [`architecture.html`](platform-cicd/architecture.html) · [`architecture.pdf`](platform-cicd/architecture.pdf)
 - **Rendered Views (Retina PNG):**
-  - [`00-view_0_system_index.png`](platform-cicd/views/00-view_0_system_index.png) (`6377×4354` px) — System Architecture Overview (`17` components, `22` flows)
-  - [`01-view_1.png`](platform-cicd/views/01-view_1.png) (`6382×3392` px) — Application CI/CD & Code Quality (`11` components, `11` flows)
-  - [`02-view_2.png`](platform-cicd/views/02-view_2.png) (`5044×2676` px) — Terraform IaC Automation & Atlantis (`9` components, `11` flows)
+  - [`00-view_0_system_index.png`](platform-cicd/views/00-view_0_system_index.png) (`6490×4293` px) — System Architecture Overview (`17` components, `22` flows)
+  - [`01-view_1.png`](platform-cicd/views/01-view_1.png) (`6566×3216` px) — Application CI/CD & Code Quality (`11` components, `11` flows)
+  - [`02-view_2.png`](platform-cicd/views/02-view_2.png) (`5224×2806` px) — Terraform IaC Automation & Atlantis (`9` components, `11` flows)
 
 ![Platform CI/CD — System Architecture Overview](platform-cicd/views/00-view_0_system_index.png)
 
@@ -39,9 +39,9 @@ Multi-project Shared VPC e-commerce storefront and checkout runtime on Cloud Run
 
 - **Deliverables:** [`architecture.yaml`](retail-cloud-native/architecture.yaml) · [`architecture.html`](retail-cloud-native/architecture.html) · [`architecture.pdf`](retail-cloud-native/architecture.pdf)
 - **Rendered Views (Retina PNG):**
-  - [`00-view_0_system_index.png`](retail-cloud-native/views/00-view_0_system_index.png) (`7797×3585` px) — System Architecture Overview (`18` components, `20` flows)
-  - [`01-view_1.png`](retail-cloud-native/views/01-view_1.png) (`6792×3262` px) — Storefront, AI Serving & Checkout (`10` components, `10` flows)
-  - [`02-view_2.png`](retail-cloud-native/views/02-view_2.png) (`5678×3036` px) — Order Streaming, DLQ & BI Analytics (`11` components, `11` flows)
+  - [`00-view_0_system_index.png`](retail-cloud-native/views/00-view_0_system_index.png) (`7841×3548` px) — System Architecture Overview (`18` components, `20` flows)
+  - [`01-view_1.png`](retail-cloud-native/views/01-view_1.png) (`6888×3196` px) — Storefront, AI Serving & Checkout (`10` components, `10` flows)
+  - [`02-view_2.png`](retail-cloud-native/views/02-view_2.png) (`6322×3360` px) — Order Streaming, DLQ & BI Analytics (`11` components, `11` flows)
 
 ![Retail Cloud-Native — System Architecture Overview](retail-cloud-native/views/00-view_0_system_index.png)
 
@@ -55,10 +55,10 @@ Regulated multi-folder global payments architecture uniting Dedicated Interconne
 
 - **Deliverables:** [`architecture.yaml`](fintech-global-payments/architecture.yaml) · [`architecture.html`](fintech-global-payments/architecture.html) · [`architecture.pdf`](fintech-global-payments/architecture.pdf)
 - **Rendered Views (Retina PNG):**
-  - [`00-view_0_system_index.png`](fintech-global-payments/views/00-view_0_system_index.png) (`7105×3914` px) — System Architecture Overview (`31` components, `36` flows)
-  - [`01-view_1.png`](fintech-global-payments/views/01-view_1.png) (`6342×4392` px) — Payment Authorization & Fraud Flow (`16` components, `15` flows)
-  - [`02-view_2.png`](fintech-global-payments/views/02-view_2.png) (`5698×4014` px) — Settlement, Clearing & Reconciliation (`11` components, `11` flows)
-  - [`03-view_3.png`](fintech-global-payments/views/03-view_3.png) (`6020×4346` px) — Hybrid Network, Security & Delivery (`11` components, `13` flows)
+  - [`00-view_0_system_index.png`](fintech-global-payments/views/00-view_0_system_index.png) (`7512×3708` px) — System Architecture Overview (`31` components, `36` flows)
+  - [`01-view_1.png`](fintech-global-payments/views/01-view_1.png) (`6708×4145` px) — Payment Authorization & Fraud Flow (`16` components, `15` flows)
+  - [`02-view_2.png`](fintech-global-payments/views/02-view_2.png) (`5826×4014` px) — Settlement, Clearing & Reconciliation (`11` components, `11` flows)
+  - [`03-view_3.png`](fintech-global-payments/views/03-view_3.png) (`6388×4346` px) — Hybrid Network, Security & Delivery (`11` components, `13` flows)
 
 ![FinTech Global Payments — System Architecture Overview](fintech-global-payments/views/00-view_0_system_index.png)
 
@@ -89,9 +89,9 @@ Production Generative AI and agentic workflow platform integrating Global HTTPS 
 
 - **Deliverables:** [`architecture.yaml`](agentic-ai-document-platform/architecture.yaml) · [`architecture.html`](agentic-ai-document-platform/architecture.html) · [`architecture.pdf`](agentic-ai-document-platform/architecture.pdf)
 - **Rendered Views (Retina PNG):**
-  - [`00-view_0_system_index.png`](agentic-ai-document-platform/views/00-view_0_system_index.png) (`6948×3993` px) — System Architecture Overview (`25` components, `29` flows)
-  - [`01-view_1.png`](agentic-ai-document-platform/views/01-view_1.png) (`5062×3684` px) — Enterprise RAG Agent & Conversational Runtime (`14` components, `15` flows)
-  - [`02-view_2.png`](agentic-ai-document-platform/views/02-view_2.png) (`5868×3568` px) — Document Ingestion & Vector Indexing Pipeline (`13` components, `14` flows)
+  - [`00-view_0_system_index.png`](agentic-ai-document-platform/views/00-view_0_system_index.png) (`7610×3641` px) — System Architecture Overview (`25` components, `29` flows)
+  - [`01-view_1.png`](agentic-ai-document-platform/views/01-view_1.png) (`5558×3776` px) — Enterprise RAG Agent & Conversational Runtime (`14` components, `15` flows)
+  - [`02-view_2.png`](agentic-ai-document-platform/views/02-view_2.png) (`6668×3912` px) — Document Ingestion & Vector Indexing Pipeline (`13` components, `14` flows)
 
 ![Agentic AI & Document Platform — System Architecture Overview](agentic-ai-document-platform/views/00-view_0_system_index.png)
 
@@ -105,9 +105,9 @@ Multi-region zero-trust enterprise mesh spanning a dual-region Shared VPC (`euro
 
 - **Deliverables:** [`architecture.yaml`](enterprise-zero-trust-mesh/architecture.yaml) · [`architecture.html`](enterprise-zero-trust-mesh/architecture.html) · [`architecture.pdf`](enterprise-zero-trust-mesh/architecture.pdf)
 - **Rendered Views (Retina PNG):**
-  - [`00-view_0_system_index.png`](enterprise-zero-trust-mesh/views/00-view_0_system_index.png) (`7785×3569` px) — System Architecture Overview (`26` components, `32` flows)
-  - [`01-view_1.png`](enterprise-zero-trust-mesh/views/01-view_1.png) (`7219×3847` px) — Commerce Platform & Attested CI/CD (`16` components, `18` flows)
-  - [`02-view_2.png`](enterprise-zero-trust-mesh/views/02-view_2.png) (`7928×3512` px) — AI Risk Scoring, Fraud & Compliance (`14` components, `16` flows)
+  - [`00-view_0_system_index.png`](enterprise-zero-trust-mesh/views/00-view_0_system_index.png) (`6343×4339` px) — System Architecture Overview (`26` components, `32` flows)
+  - [`01-view_1.png`](enterprise-zero-trust-mesh/views/01-view_1.png) (`7729×3615` px) — Commerce Platform & Attested CI/CD (`16` components, `18` flows)
+  - [`02-view_2.png`](enterprise-zero-trust-mesh/views/02-view_2.png) (`7288×3738` px) — AI Risk Scoring, Fraud & Compliance (`14` components, `16` flows)
 
 ![Enterprise Zero-Trust Mesh — System Architecture Overview](enterprise-zero-trust-mesh/views/00-view_0_system_index.png)
 

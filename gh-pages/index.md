@@ -13,7 +13,7 @@ hide:
     A standalone static Go binary (<code>CGO_ENABLED=0</code>) that extracts read-only multi-project Google Cloud metadata, synthesizes evidence-backed multi-view architectures with Gemini 4 on Vertex AI, and renders offline 1:1 per-view vector PDF reports, adaptive up to 2.0x Retina PNG images, and self-contained HTML dossiers.
   </p>
   <div class="hero-badges">
-    <a href="https://go.dev/"><img src="https://img.shields.io/badge/Go-1.26%2B-00ADD8.svg?logo=go&amp;logoColor=white" alt="Go 1.26+"></a>
+    <a href="https://go.dev/"><img src="https://img.shields.io/badge/Go-1.26.11-00ADD8.svg?logo=go&amp;logoColor=white" alt="Go 1.26.11"></a>
     <a href="https://github.com/arrase/gcp-arch/releases"><img src="https://img.shields.io/badge/Build-CGO__ENABLED%3D0-4f46e5.svg" alt="Static Binary"></a>
     <a href="https://cloud.google.com/vertex-ai"><img src="https://img.shields.io/badge/Synthesis-Vertex%20AI%20Gemini%204-4285F4.svg?logo=googlecloud&amp;logoColor=white" alt="Vertex AI Gemini 4"></a>
     <a href="rendering/"><img src="https://img.shields.io/badge/Render-100%25%20Offline%20Chrome-10b981.svg" alt="Offline Rendering"></a>
@@ -57,7 +57,7 @@ hide:
     <div>
       <i class="fa-solid fa-arrows-rotate feature-icon" aria-hidden="true"></i>
       <h3>Deterministic View 0 &amp; Day-2 Drift</h3>
-      <p>Constructs <code>view_0_system_index</code> deterministically in Go and reconciles Day-2 infrastructure drift in place—preserving curated titles, subtitles, and <code>notes</code> with a <code>0</code>-LLM fast path in <code>&lt; 5 ms</code> when unchanged.</p>
+      <p>Constructs <code>view_0_system_index</code> deterministically in Go and reconciles Day-2 infrastructure drift in place—preserving curated titles, subtitles, non-auto <code>focus_summary</code>, <code>notes</code>, and valid governance lists (<code>acknowledged_edges</code>, <code>rejected_edges</code>, <code>excluded_resources</code>) with a <code>0</code>-LLM fast path in <code>&lt; 5 ms</code> when unchanged.</p>
     </div>
   </div>
   <div class="feature-card">
@@ -87,7 +87,7 @@ hide:
 
 ## Quick Installation
 
-Build a zero-dependency static binary from source (requires **Go 1.26+**) or download a pre-built cross-platform binary from [GitHub Releases](https://github.com/arrase/gcp-arch/releases):
+Build a zero-dependency static binary from source (requires **Go 1.26.11**) or download a pre-built cross-platform binary from [GitHub Releases](https://github.com/arrase/gcp-arch/releases):
 
 === "Build from Source (Recommended)"
 
@@ -127,7 +127,7 @@ Build a zero-dependency static binary from source (requires **Go 1.26+**) or dow
 3. **Local Chrome or Chromium** *(for `render` PDF/PNG export & CLI collision/pixel verification)*:
    - Auto-discovered via `--chrome-path`, `CHROME_PATH`, `config.yaml`, `PATH`, or standard Linux/macOS install locations ([`internal/render/chrome.go`](https://github.com/arrase/gcp-arch/blob/main/internal/render/chrome.go)).
    - Runs in an isolated ephemeral `--user-data-dir` with `--headless=new` and `--disable-background-networking`.
-   - `--format html` alone works even without Chrome/Chromium when `--chrome-path` is unset and auto-discovery finds no binary (writing a self-contained HTML dossier with a warning that CLI collision verification was skipped); passing an explicit nonexistent `--chrome-path` still fails fast with exit code `1` ([`cmd/gcp-arch/render.go`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/render.go#L153-L155)).
+   - `--format html` alone works even without Chrome/Chromium when `--chrome-path` is unset (or whitespace-only) and auto-discovery finds no binary (writing a self-contained HTML dossier with a warning that CLI collision verification was skipped); passing an explicit non-empty nonexistent `--chrome-path` still fails fast with exit code `1` ([`cmd/gcp-arch/render.go#L111-L112`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/render.go#L111-L112), [`internal/render/render.go#L94-L103`](https://github.com/arrase/gcp-arch/blob/main/internal/render/render.go#L94-L103), [`internal/render/chrome.go#L95-L100`](https://github.com/arrase/gcp-arch/blob/main/internal/render/chrome.go#L95-L100)).
 
 ---
 
@@ -153,13 +153,13 @@ gcp-arch render architecture.yaml --format pdf,png,html -o out/
 ```
 
 !!! tip "Day-2 Drift Reconciliation"
-    After teams curate component/view titles, subtitles, or `notes` inside Git, keep `architecture.yaml` synchronized without losing human edits:
+    After teams curate component/view titles, subtitles, non-auto `focus_summary`, `notes`, or governance lists (`acknowledged_edges`, `rejected_edges`, `excluded_resources`) inside Git, keep `architecture.yaml` synchronized without losing human edits:
     ```bash
     gcp-arch extract --projects acme-cicd -o facts.json
     gcp-arch synthesize facts.json --reconcile architecture.yaml --vertex-project my-vertex-project
     gcp-arch render architecture.yaml -o out/
     ```
-    When all active resource URIs and conserved functional/transversal edges match (ignoring transient `heuristic: true` monitoring fluctuations), `--reconcile` finishes on the zero-delta fast path in **`< 5 ms` with `0` Vertex AI calls** without needing `--vertex-project`, running `refreshEdgeProvenance` in place and leaving `architecture.yaml` untouched when canonical bytes are unchanged ([`internal/synth/reconcile.go`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/reconcile.go#L75-L106), [`cmd/gcp-arch/synthesize.go`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/synthesize.go#L206-L235)).
+    When all active resource URIs and conserved functional/transversal edges match (ignoring transient `heuristic: true` monitoring fluctuations), `--reconcile` finishes on the zero-delta fast path in **`< 5 ms` with `0` Vertex AI calls** without needing `--vertex-project`, running `refreshEdgeProvenance` in place and leaving `architecture.yaml` untouched when canonical bytes are unchanged ([`internal/synth/reconcile.go`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/reconcile.go#L72-L100), [`cmd/gcp-arch/synthesize.go`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/synthesize.go#L206-L235)).
 
 ---
 
@@ -171,7 +171,7 @@ gcp-arch render architecture.yaml --format pdf,png,html -o out/
 | **Hallucination Risk** | Free-form LLM diagram prompts invent services, drop resources, and fabricate connections without proof. | **Deterministic skeleton + conservation gate** locks containment, cohorts, and URIs in Go, enforcing 100% resource/edge conservation and directed-walk provenance on every `VERIFIED` edge. |
 | **Page Readability** | Massive wall-of-boxes graphs fail to print on A4 landscape or paste cleanly into Google Docs. | **Multi-view semantic partitioning** renders `View 0` plus vertical end-to-end functional flow detail views with 1:1 per-view vector PDF pagination and adaptive up to `2.0x` Retina PNGs (`8,192px` / `28M` px cap). |
 | **Connector Routing** | Force-directed/layered auto-layouts overlap labels, clip through cards, and stack parallel lines. | **Hanan-grid A* orthogonal router + streaming PNG audit** deconflicts ports, draws halo jump-arcs, verifies pixel & geometry invariants (`< 1 MB` RAM), and fails fast (exit `2`) on any violation. |
-| **Day-2 Maintenance** | Re-generating diagrams wipes out human titles, annotations, and architectural grouping decisions. | **Incremental `--reconcile`** takes a `0`-LLM fast path when unchanged and preserves curated component/view titles, subtitles, and `notes` across delta runs. |
+| **Day-2 Maintenance** | Re-generating diagrams wipes out human titles, annotations, and architectural grouping decisions. | **Incremental `--reconcile`** takes a `0`-LLM fast path when unchanged and preserves curated component/view titles, subtitles, non-auto `focus_summary`, `notes`, and valid governance lists (`acknowledged_edges`, `rejected_edges`, `excluded_resources`) across delta runs. |
 | **CI & Offline Portability** | Diagram rendering requires live cloud access, external CDNs, or SaaS editors. | **100% offline `validate` & `render`** operate solely on Git-tracked `architecture.yaml` with embedded fonts, icons, and strict CSP. |
 
 ---
@@ -375,7 +375,7 @@ Root CLI entrypoint, config loader, and atomic I/O live in [`cmd/gcp-arch/main.g
         <span class="card-badge">Read →</span>
       </div>
       <h3>Developer Guide</h3>
-      <p>Go 1.26 static builds, race &amp; headless Chrome testing, <code>golangci-lint</code> v2, CodeQL/<code>govulncheck</code>/<code>zizmor</code> CI, and release packaging.</p>
+      <p>Go 1.26.11 static builds, race &amp; headless Chrome testing, <code>golangci-lint</code> v2, CodeQL/<code>govulncheck</code>/<code>zizmor</code> CI, and release packaging.</p>
     </div>
   </a>
 </div>
