@@ -6,7 +6,6 @@ import (
 	"encoding/xml"
 	"fmt"
 	"math"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,8 +16,6 @@ import (
 
 //go:embed assets/icons.yaml
 var embeddedIconsYAML []byte
-
-var svgURLRefRe = regexp.MustCompile(`(?i)url\(\s*['"]?#([^)'"\s]+)['"]?\s*\)`)
 
 type iconsFile struct {
 	SchemaVersion string              `yaml:"schema_version"`
@@ -127,7 +124,7 @@ func (r *Registry) SymbolSprite(keys []string) string {
 		if sym.hoistedDefs != "" {
 			defs.WriteString(sym.hoistedDefs)
 		}
-		fmt.Fprintf(&syms, `<symbol id="%s" viewBox="%s"`, sym.id, escapeXML(sym.viewBox))
+		fmt.Fprintf(&syms, `<symbol id="%s" viewBox="%s"`, escapeXML(sym.id), escapeXML(sym.viewBox))
 		hasPreserveAspect := false
 		for _, attr := range sym.rootAttrs {
 			if strings.EqualFold(attr.Name.Local, "preserveAspectRatio") {
@@ -249,7 +246,10 @@ func (c *symbolCompiler) handleCharData(data xml.CharData) {
 	}
 	text := string(data)
 	if c.inStyle > 0 {
-		text = rewriteURLRefs(text, c.idPrefix)
+		text = rewriteCSSURLRefs(text, c.idPrefix)
+		if strings.TrimSpace(text) == "" {
+			return
+		}
 	}
 	target := &c.body
 	if c.defsDepth > 0 || c.hoistDepth > 0 {
@@ -278,10 +278,7 @@ func validateAndCompileSVG(key, rawSVG string) (compiledSymbol, error) {
 	}, nil
 }
 
-const (
-	xmlNS   = "http://www.w3.org/XML/1998/namespace"
-	xlinkNS = "http://www.w3.org/1999/xlink"
-)
+const xmlNS = "http://www.w3.org/XML/1998/namespace"
 
 func writeRewrittenStartTag(dst *bytes.Buffer, elem xml.StartElement, idPrefix string) {
 	dst.WriteByte('<')
@@ -300,7 +297,7 @@ func writeRewrittenStartTag(dst *bytes.Buffer, elem xml.StartElement, idPrefix s
 
 func rewriteStartAttr(attr xml.Attr, idPrefix string) (string, string, bool) {
 	localLower := strings.ToLower(attr.Name.Local)
-	if localLower == "xmlns" || strings.EqualFold(attr.Name.Space, "xmlns") {
+	if localLower == "xmlns" {
 		return "", "", false
 	}
 	if localLower == "href" && isHrefNamespace(attr.Name.Space) {
@@ -313,16 +310,19 @@ func rewriteStartAttr(attr xml.Attr, idPrefix string) (string, string, bool) {
 	if localLower == "id" && strings.TrimSpace(attr.Value) != "" {
 		return name, idPrefix + strings.TrimSpace(attr.Value), true
 	}
+	if localLower == "style" {
+		return name, rewriteCSSURLRefs(attr.Value, idPrefix), true
+	}
 	return name, rewriteURLRefs(attr.Value, idPrefix), true
 }
 
 func isHrefNamespace(space string) bool {
-	return space == "" || space == xlinkNS || strings.EqualFold(space, "xlink")
+	return space == "" || strings.EqualFold(space, "xlink")
 }
 
 func rewriteHrefAttr(val, idPrefix string) (string, string, bool) {
 	trimmed := strings.TrimSpace(val)
-	if !strings.HasPrefix(trimmed, "#") || len(trimmed) <= 1 {
+	if !strings.HasPrefix(trimmed, "#") || !isValidLocalID(trimmed[1:]) {
 		return "", "", false
 	}
 	return "href", "#" + idPrefix + trimmed[1:], true
@@ -339,11 +339,41 @@ func qualifyAttrName(name xml.Name) (string, bool) {
 	}
 }
 
+func rewriteCSSURLRefs(val, idPrefix string) string {
+	return rewriteURLRefs(cssCommentRe.ReplaceAllString(val, ""), idPrefix)
+}
+
 func rewriteURLRefs(val, idPrefix string) string {
-	if strings.IndexByte(val, '(') < 0 || !strings.Contains(strings.ToLower(val), "url(") {
+	if strings.IndexByte(val, '(') < 0 || !strings.Contains(strings.ToLower(val), "url") {
 		return val
 	}
-	return svgURLRefRe.ReplaceAllString(val, "url(#"+idPrefix+"$1)")
+	var b strings.Builder
+	b.Grow(len(val))
+	for pos := 0; pos < len(val); {
+		loc := cssURLStartRe.FindStringIndex(val[pos:])
+		if loc == nil {
+			b.WriteString(val[pos:])
+			break
+		}
+		b.WriteString(val[pos : pos+loc[0]])
+		contentStart := pos + loc[1]
+		endRel := strings.IndexByte(val[contentStart:], ')')
+		if endRel < 0 {
+			b.WriteString(val[pos+loc[0]:])
+			break
+		}
+		inner := val[contentStart : contentStart+endRel]
+		if id, ok := parseLocalCSSURL(inner); ok {
+			b.WriteString("url(#")
+			b.WriteString(idPrefix)
+			b.WriteString(id)
+			b.WriteByte(')')
+		} else {
+			b.WriteString(val[pos+loc[0] : contentStart+endRel+1])
+		}
+		pos = contentStart + endRel + 1
+	}
+	return b.String()
 }
 
 func isHoistableDefTag(localLower string) bool {
@@ -368,10 +398,14 @@ func isPreservedRootAttr(attr xml.Attr) bool {
 func fallbackViewBox(wStr, hStr string) string {
 	w, errW := strconv.ParseFloat(strings.TrimSuffix(wStr, "px"), 64)
 	h, errH := strconv.ParseFloat(strings.TrimSuffix(hStr, "px"), 64)
-	if errW == nil && errH == nil && w > 0 && h > 0 {
+	if errW == nil && errH == nil && isValidViewBoxDim(w) && isValidViewBoxDim(h) {
 		return fmt.Sprintf("0 0 %s %s", fmtNum(w), fmtNum(h))
 	}
 	return "0 0 24 24"
+}
+
+func isValidViewBoxDim(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && !math.IsInf(v*100, 0) && v >= 0.005
 }
 
 func fmtNum(v float64) string {

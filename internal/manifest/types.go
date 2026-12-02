@@ -14,6 +14,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/arrase/gcp-arch/internal/atomicfile"
+	"github.com/arrase/gcp-arch/internal/extract"
 )
 
 // Schema and reserved view identifiers for architecture.yaml manifests.
@@ -486,6 +487,8 @@ func normalizeStructuralEdges(in []StructuralEdge) []StructuralEdge {
 			cmp.Compare(a.Kind, b.Kind),
 			cmp.Compare(a.FromURI, b.FromURI),
 			cmp.Compare(a.ToURI, b.ToURI),
+			cmp.Compare(a.Reason, b.Reason),
+			cmp.Compare(a.TargetID, b.TargetID),
 		)
 	})
 	return out
@@ -495,9 +498,7 @@ func sortedUniqueStrings(in []string) []string {
 	if len(in) == 0 {
 		return nil
 	}
-	out := slices.Clone(in)
-	slices.Sort(out)
-	return slices.Compact(out)
+	return extract.UniqueSortedStrings(in)
 }
 
 func normalizeExcludedResources(in []ExcludedResource) []ExcludedResource {
@@ -599,6 +600,8 @@ func normalizeEdges(in []Edge) []Edge {
 			cmp.Compare(a.To, b.To),
 			cmp.Compare(a.FlowKind, b.FlowKind),
 			cmp.Compare(a.Verb, b.Verb),
+			cmp.Compare(a.SemanticTag, b.SemanticTag),
+			compareBool(a.IsRetryOrDLQ, b.IsRetryOrDLQ),
 			cmp.Compare(a.Provenance, b.Provenance),
 			cmp.Compare(a.ViaBusID, b.ViaBusID),
 			cmp.Compare(a.InferenceRationale, b.InferenceRationale),
@@ -606,6 +609,17 @@ func normalizeEdges(in []Edge) []Edge {
 		)
 	})
 	return out
+}
+
+func compareBool(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case !a && b:
+		return -1
+	default:
+		return 1
+	}
 }
 
 func sortedBackedResources(in []BackedResource) []BackedResource {

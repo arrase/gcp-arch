@@ -25,7 +25,6 @@ type edgeBuilder struct {
 	nodes               []skeletonNode
 	cb                  *containerBuilder
 	resByURI            map[string]extract.FactResource
-	resolveRep          func(string) string
 	pureNetwork         bool
 	execSAByNode        map[string]map[string]bool
 }
@@ -74,15 +73,15 @@ func (eb *edgeBuilder) processFactEdge(
 		return se, true
 	}
 
-	fromNID := eb.uriToNodeID[eb.resolveRep(e.FromURI)]
-	toNID := eb.uriToNodeID[eb.resolveRep(e.ToURI)]
+	fromNID := eb.uriToNodeID[e.FromURI]
+	toNID := eb.uriToNodeID[e.ToURI]
 	if fromNID != "" && fromNID == toNID {
 		if fn := eb.nodeAt(fromNID); fn != nil {
-			appendUniqueStr(&fn.FoldedEdgeIDs, e.ID)
+			fn.FoldedEdgeIDs = extract.AppendUnique(fn.FoldedEdgeIDs, e.ID)
 		}
 		return manifest.StructuralEdge{
 			EdgeID: e.ID, Kind: string(e.Kind), FromURI: e.FromURI, ToURI: e.ToURI,
-			Reason: "intra_component_fold", TargetID: fromNID,
+			Reason: manifest.StructuralReasonIntraComponentFold, TargetID: fromNID,
 		}, true
 	}
 	if fromNID == "" || toNID == "" {
@@ -98,9 +97,6 @@ func finalizeSkeletonEdges(edgeAgg map[edgePairKey]*skeletonEdge, edgeOrder []ed
 		agg.ID = fmt.Sprintf("edge_%03d", i+1)
 		if agg.Provenance == manifest.ProvenanceVerified && allKindsPermissionOnly(agg.Kinds) {
 			agg.FlowKind = manifest.FlowAdmin
-		}
-		if agg.Provenance == manifest.ProvenanceInferred && agg.InferenceRationale == "" {
-			agg.InferenceRationale = "Heuristic telemetry correlation"
 		}
 		edges = append(edges, *agg)
 	}
@@ -121,7 +117,7 @@ func (eb *edgeBuilder) handleTransversalFactEdge(e extract.FactEdge) bool {
 		fromTI := &eb.transversalItems[fromIdx]
 		eb.attachTransversalEdge(fromTI, e, e.ToURI)
 		natBadge := ""
-		if fromTI.Category == "NAT_ROUTER" {
+		if fromTI.Category == manifest.TransversalCategoryNATRouter {
 			natBadge = "NAT: " + fromTI.DisplayName
 		}
 		eb.foldContainerEdge(e.ToURI, e.ID, natBadge)
@@ -132,8 +128,8 @@ func (eb *edgeBuilder) handleTransversalFactEdge(e extract.FactEdge) bool {
 func (eb *edgeBuilder) foldContainerEdge(uri, edgeID, badge string) {
 	if cid := eb.cb.containerByBackedURI[uri]; cid != "" {
 		if ct, ok := eb.cb.byID[cid]; ok {
-			appendUniqueStr(&ct.FoldedEdgeIDs, edgeID)
-			appendUniqueStr(&ct.Badges, badge)
+			ct.FoldedEdgeIDs = extract.AppendUnique(ct.FoldedEdgeIDs, edgeID)
+			ct.Badges = extract.AppendUnique(ct.Badges, badge)
 		}
 	}
 }
@@ -143,9 +139,9 @@ func (eb *edgeBuilder) attachTransversalEdge(
 	e extract.FactEdge,
 	otherURI string,
 ) {
-	appendUniqueStr(&ti.BackedEdgeIDs, e.ID)
+	ti.BackedEdgeIDs = extract.AppendUnique(ti.BackedEdgeIDs, e.ID)
 	if strings.HasPrefix(e.Detail, "roles/") {
-		appendUniqueStr(&ti.Roles, e.Detail)
+		ti.Roles = extract.AppendUnique(ti.Roles, e.Detail)
 	}
 	nid, ok := eb.uriToNodeID[otherURI]
 	if !ok {
@@ -155,13 +151,11 @@ func (eb *edgeBuilder) attachTransversalEdge(
 	if cn == nil || isExternalComponentKind(cn.ComponentKind) {
 		return
 	}
-	skipAttach, skipBadge := eb.shouldSkipSABadgeOrAttachment(ti, e, cn)
+	skipAttach, skipBadge := eb.shouldSkipSABadgeOrAttachment(ti, e, cn, otherURI)
 	if !skipAttach {
-		appendUniqueStr(&ti.AttachedNodeIDs, nid)
+		ti.AttachedNodeIDs = extract.AppendUnique(ti.AttachedNodeIDs, nid)
 	}
-	if ti.AssetType == "iam.googleapis.com/ServiceAccount" &&
-		((e.Kind == extract.EdgeConfigRef && e.Detail == "service_account") || e.Kind == extract.EdgeWorkloadIdentity) &&
-		e.FromURI == otherURI {
+	if ti.AssetType == "iam.googleapis.com/ServiceAccount" && isExecSAEdge(e, otherURI) {
 		if eb.execSAByNode[nid] == nil {
 			eb.execSAByNode[nid] = make(map[string]bool)
 		}
@@ -173,6 +167,11 @@ func (eb *edgeBuilder) attachTransversalEdge(
 	if badge, hasBadge := eb.transversalBadge(ti); hasBadge {
 		addUniqueBadge(cn, badge)
 	}
+}
+
+func isExecSAEdge(e extract.FactEdge, nodeURI string) bool {
+	return e.FromURI == nodeURI &&
+		((e.Kind == extract.EdgeConfigRef && e.Detail == "service_account") || e.Kind == extract.EdgeWorkloadIdentity)
 }
 
 func isExternalComponentKind(k manifest.ComponentKind) bool {
@@ -192,51 +191,74 @@ func (eb *edgeBuilder) shouldSkipSABadgeOrAttachment(
 	ti *manifest.TransversalItem,
 	e extract.FactEdge,
 	cn *skeletonNode,
+	otherURI string,
 ) (skipAttach, skipBadge bool) {
-	if ti.Category != "IAM_SA" || ti.AssetType != "iam.googleapis.com/ServiceAccount" {
+	if ti.Category != manifest.TransversalCategoryIAMSA || ti.AssetType != "iam.googleapis.com/ServiceAccount" {
 		return false, false
 	}
+	if isExecSAEdge(e, otherURI) {
+		return false, false
+	}
+	saText := saSearchText(*ti, eb.resByURI)
+	crossProj := ti.ProjectID != "" && cn.ProjectID != "" && ti.ProjectID != cn.ProjectID
 	switch effectiveComponentKind(cn) {
 	case manifest.KindWorkload, manifest.KindPipeline:
-		if e.Kind != extract.EdgeConfigRef && e.Kind != extract.EdgeWorkloadIdentity {
+		return true, true
+	case manifest.KindIngress:
+		if hasAlwaysBlockedDeployerKeyword(saText) || hasScopedAutomationKeyword(saText) || (crossProj && isAdminIAMRole(e.Detail)) {
 			return true, true
 		}
 	case manifest.KindMessaging, manifest.KindDatastore:
-		if e.Kind != extract.EdgeConfigRef && eb.isIaCOrCrossProjectAdminSA(ti, e, cn) {
-			crossProj := ti.ProjectID != "" && cn.ProjectID != "" && ti.ProjectID != cn.ProjectID
+		if hasAlwaysBlockedDeployerKeyword(saText) {
+			return true, true
+		}
+		if hasScopedAutomationKeyword(saText) {
 			return crossProj, true
+		}
+		if crossProj && isAdminIAMRole(e.Detail) {
+			return true, true
 		}
 	}
 	return false, false
 }
 
-func (eb *edgeBuilder) isIaCOrCrossProjectAdminSA(
-	ti *manifest.TransversalItem,
-	e extract.FactEdge,
-	cn *skeletonNode,
-) bool {
-	saText := strings.ToLower(ti.DisplayName)
-	if len(ti.BackedBy) > 0 {
-		if em := serviceAccountEmail(eb.resByURI[ti.BackedBy[0].URI]); em != "" {
-			saText += " " + strings.ToLower(em)
-		}
-	}
-	for _, kw := range []string{"atlantis", "terraform", "deployer"} {
+func saSearchText(ti manifest.TransversalItem, resByURI map[string]extract.FactResource) string {
+	em := transversalSAEmail(ti, resByURI)
+	return strings.ToLower(strings.TrimSpace(ti.DisplayName + " " + shortSA(cmp.Or(em, ti.DisplayName)) + " " + em))
+}
+
+func hasAlwaysBlockedDeployerKeyword(saText string) bool {
+	for _, kw := range []string{"deployer", "terraform", "gitlab"} {
 		if strings.Contains(saText, kw) {
-			return true
-		}
-	}
-	if ti.ProjectID != "" && cn.ProjectID != "" && ti.ProjectID != cn.ProjectID {
-		if strings.HasSuffix(strings.ToLower(strings.TrimSpace(e.Detail)), ".admin") {
 			return true
 		}
 	}
 	return false
 }
 
+func hasScopedAutomationKeyword(saText string) bool {
+	return strings.Contains(saText, "atlantis") || strings.Contains(saText, "cloudbuild")
+}
+
+func isAdminIAMRole(role string) bool {
+	r := strings.ToLower(strings.TrimSpace(role))
+	if strings.HasSuffix(r, ".admin") {
+		return true
+	}
+	switch r {
+	case "roles/owner",
+		"roles/editor",
+		"roles/storage.objectadmin",
+		"roles/bigquery.dataowner",
+		"roles/artifactregistry.repoadmin":
+		return true
+	}
+	return false
+}
+
 func (eb *edgeBuilder) transversalBadge(ti *manifest.TransversalItem) (manifest.ComponentBadge, bool) {
 	switch ti.Category {
-	case "IAM_SA":
+	case manifest.TransversalCategoryIAMSA:
 		switch ti.AssetType {
 		case "iam.googleapis.com/WorkloadIdentityPool", "iam.googleapis.com/WorkloadIdentityPoolProvider":
 			return manifest.ComponentBadge{Kind: "sa", Label: "WIF: " + ti.DisplayName}, true
@@ -245,28 +267,26 @@ func (eb *edgeBuilder) transversalBadge(ti *manifest.TransversalItem) (manifest.
 		case "identitytoolkit.googleapis.com/Config":
 			return manifest.ComponentBadge{Kind: "iam", Label: "Auth: " + ti.DisplayName}, true
 		}
-		rawSA := ti.DisplayName
-		if len(ti.BackedBy) > 0 {
-			if em := serviceAccountEmail(eb.resByURI[ti.BackedBy[0].URI]); em != "" {
-				rawSA = em
-			}
-		}
+		rawSA := cmp.Or(transversalSAEmail(*ti, eb.resByURI), ti.DisplayName)
 		if sa := shortSA(rawSA); sa != "" {
 			return manifest.ComponentBadge{Kind: "sa", Label: "SA: " + sa}, true
 		}
-	case "KMS":
+	case manifest.TransversalCategoryKMS:
 		return manifest.ComponentBadge{Kind: "kms", Label: "KMS: " + ti.DisplayName}, true
-	case "SECRET":
+	case manifest.TransversalCategorySecret:
+		if ti.AssetType == "apikeys.googleapis.com/Key" {
+			return manifest.ComponentBadge{Kind: "secret", Label: "API Key: " + ti.DisplayName}, true
+		}
 		return manifest.ComponentBadge{Kind: "secret", Label: "Secret: " + ti.DisplayName}, true
-	case "FIREWALL_ARMOR":
+	case manifest.TransversalCategoryFirewallArmor:
 		if ti.AssetType == "compute.googleapis.com/SecurityPolicy" {
 			return manifest.ComponentBadge{Kind: "armor", Label: "WAF: " + ti.DisplayName}, true
 		}
-	case "VPC_ACCESS":
+	case manifest.TransversalCategoryVPCAccess:
 		return manifest.ComponentBadge{Kind: "vpc_conn", Label: "VPC-Conn: " + ti.DisplayName}, true
-	case "NAT_ROUTER":
+	case manifest.TransversalCategoryNATRouter:
 		return manifest.ComponentBadge{Kind: "nat", Label: "Router: " + ti.DisplayName}, true
-	case "OBSERVABILITY":
+	case manifest.TransversalCategoryObservability:
 		return manifest.ComponentBadge{Kind: "log", Label: "Obs: " + ti.DisplayName}, true
 	}
 	return manifest.ComponentBadge{}, false
@@ -274,28 +294,32 @@ func (eb *edgeBuilder) transversalBadge(ti *manifest.TransversalItem) (manifest.
 
 func (eb *edgeBuilder) handleSpecialStructuralEdge(e extract.FactEdge) (manifest.StructuralEdge, bool) {
 	if e.Kind == extract.EdgePSAPeering {
-		targetNID := eb.uriToNodeID[eb.resolveRep(e.ToURI)]
+		targetNID := eb.uriToNodeID[e.ToURI]
 		targetCID := ""
 		if tn := eb.nodeAt(targetNID); tn != nil {
 			targetCID = tn.ContainerID
 			addUniqueBadge(tn, manifest.ComponentBadge{Kind: "psa", Label: "PSA Peering"})
 		}
 		if ct, ok := eb.cb.byID[targetCID]; ok {
-			appendUniqueStr(&ct.FoldedEdgeIDs, e.ID)
-			appendUniqueStr(&ct.Badges, "PSA Peering")
+			ct.FoldedEdgeIDs = extract.AppendUnique(ct.FoldedEdgeIDs, e.ID)
+			ct.Badges = extract.AppendUnique(ct.Badges, "PSA Peering")
 		}
 		eb.foldContainerEdge(e.FromURI, e.ID, "")
 		return manifest.StructuralEdge{
 			EdgeID: e.ID, Kind: string(e.Kind), FromURI: e.FromURI, ToURI: e.ToURI,
-			Reason: "psa_container_boundary", TargetID: cmp.Or(targetCID, targetNID),
+			Reason: manifest.StructuralReasonPSAContainerBoundary, TargetID: cmp.Or(targetCID, targetNID),
 		}, true
 	}
 	if e.Kind != extract.EdgeVPCPeering {
 		return manifest.StructuralEdge{}, false
 	}
+	fromNID, targetNID := eb.uriToNodeID[e.FromURI], eb.uriToNodeID[e.ToURI]
+	if fromNID != "" && targetNID != "" && fromNID != targetNID {
+		// Both peered VPCs are promoted primary components; render as a View 0 edge for conservation.
+		return manifest.StructuralEdge{}, false
+	}
 	fromR, toR := eb.resByURI[e.FromURI], eb.resByURI[e.ToURI]
 	srcCID, dstCID := eb.cb.containerByBackedURI[e.FromURI], eb.cb.containerByBackedURI[e.ToURI]
-	fromNID, targetNID := eb.uriToNodeID[eb.resolveRep(e.FromURI)], eb.uriToNodeID[eb.resolveRep(e.ToURI)]
 	if tn := eb.nodeAt(targetNID); tn != nil {
 		addUniqueBadge(tn, manifest.ComponentBadge{Kind: "peering", Label: labelVPCPeering})
 	}
@@ -304,10 +328,10 @@ func (eb *edgeBuilder) handleSpecialStructuralEdge(e extract.FactEdge) (manifest
 	}
 	eb.attachVPCPeeringContainer(srcCID, toR.DisplayName, e.ID)
 	eb.attachVPCPeeringContainer(dstCID, fromR.DisplayName, e.ID)
-	reason := "vpc_peering"
+	reason := manifest.StructuralReasonVPCPeering
 	targetID := cmp.Or(targetNID, dstCID, srcCID)
 	if srcCID != "" && dstCID != "" && targetNID == "" {
-		reason = "vpc_peering_container_link"
+		reason = manifest.StructuralReasonVPCPeeringContainerLink
 		targetID = dstCID
 	}
 	return manifest.StructuralEdge{
@@ -318,11 +342,11 @@ func (eb *edgeBuilder) handleSpecialStructuralEdge(e extract.FactEdge) (manifest
 
 func (eb *edgeBuilder) attachVPCPeeringContainer(cid, peerName, edgeID string) {
 	if ct, ok := eb.cb.byID[cid]; ok {
-		appendUniqueStr(&ct.FoldedEdgeIDs, edgeID)
+		ct.FoldedEdgeIDs = extract.AppendUnique(ct.FoldedEdgeIDs, edgeID)
 		if peerName != "" {
-			appendUniqueStr(&ct.Badges, "Peering: "+peerName)
+			ct.Badges = extract.AppendUnique(ct.Badges, "Peering: "+peerName)
 		} else {
-			appendUniqueStr(&ct.Badges, labelVPCPeering)
+			ct.Badges = extract.AppendUnique(ct.Badges, labelVPCPeering)
 		}
 	}
 }
@@ -331,12 +355,12 @@ func (eb *edgeBuilder) handleUnmappedEndpointEdge(
 	e extract.FactEdge,
 	fromNID, toNID string,
 ) manifest.StructuralEdge {
-	fromCID := cmp.Or(eb.cb.containerByBackedURI[eb.resolveRep(e.FromURI)], eb.cb.containerByBackedURI[e.FromURI])
-	toCID := cmp.Or(eb.cb.containerByBackedURI[eb.resolveRep(e.ToURI)], eb.cb.containerByBackedURI[e.ToURI])
+	fromCID := eb.cb.containerByBackedURI[e.FromURI]
+	toCID := eb.cb.containerByBackedURI[e.ToURI]
 	eb.attachContainerEndpointEdge(e, eb.nodeAt(fromNID), eb.nodeAt(toNID), fromCID, toCID)
-	reason := "structural_link"
+	reason := manifest.StructuralReasonStructuralLink
 	if fromCID != "" || toCID != "" {
-		reason = "container_attachment"
+		reason = manifest.StructuralReasonContainerAttachment
 	}
 	return manifest.StructuralEdge{
 		EdgeID: e.ID, Kind: string(e.Kind), FromURI: e.FromURI, ToURI: e.ToURI,
@@ -356,18 +380,18 @@ func (eb *edgeBuilder) attachContainerEndpointEdge(
 		if !ok {
 			return
 		}
-		appendUniqueStr(&ct.FoldedEdgeIDs, e.ID)
+		ct.FoldedEdgeIDs = extract.AppendUnique(ct.FoldedEdgeIDs, e.ID)
 		switch {
 		case det == "private_zone":
-			appendUniqueStr(&ct.Badges, "DNS: "+peerR.DisplayName)
+			ct.Badges = extract.AppendUnique(ct.Badges, "DNS: "+peerR.DisplayName)
 		case det == "psc_network":
-			appendUniqueStr(&ct.Badges, "PSC Network")
+			ct.Badges = extract.AppendUnique(ct.Badges, "PSC Network")
 		case det == "ncc_spoke":
-			appendUniqueStr(&ct.Badges, "NCC Spoke")
+			ct.Badges = extract.AppendUnique(ct.Badges, "NCC Spoke")
 		case det == "mgmt_transit":
-			appendUniqueStr(&ct.Badges, "Mgmt Transit: "+peerR.DisplayName)
+			ct.Badges = extract.AppendUnique(ct.Badges, "Mgmt Transit: "+peerR.DisplayName)
 		case peerR.DisplayName != "":
-			appendUniqueStr(&ct.Badges, shortAssetType(peerR.AssetType)+": "+peerR.DisplayName)
+			ct.Badges = extract.AppendUnique(ct.Badges, extract.ShortResourceName(peerR.AssetType)+": "+peerR.DisplayName)
 		}
 	}
 	if fromCID != "" {
@@ -428,7 +452,8 @@ func (eb *edgeBuilder) accumulateSkeletonEdge(
 		return manifest.StructuralEdge{}, false
 	}
 	return manifest.StructuralEdge{
-		EdgeID: e.ID, Kind: string(e.Kind), FromURI: e.FromURI, ToURI: e.ToURI, Reason: "heuristic_correlation", TargetID: toNID,
+		EdgeID: e.ID, Kind: string(e.Kind), FromURI: e.FromURI, ToURI: e.ToURI,
+		Reason: manifest.StructuralReasonHeuristicCorrelation, TargetID: toNID,
 	}, true
 }
 
@@ -455,10 +480,10 @@ func mergeSkeletonEdge(agg *skeletonEdge, e extract.FactEdge, toR extract.FactRe
 		return
 	}
 	agg.IsRetryOrDLQ = true
-	if strings.Contains(strings.ToLower(e.Detail), "dead_letter") || strings.Contains(strings.ToLower(toR.DisplayName), "dlq") {
-		agg.SemanticTag = "dlq"
-	} else if agg.SemanticTag != "dlq" {
-		agg.SemanticTag = "retry"
+	if isDLQName(e.Detail) || isDLQName(toR.DisplayName) {
+		agg.SemanticTag = manifest.SemanticTagDLQ
+	} else if agg.SemanticTag != manifest.SemanticTagDLQ {
+		agg.SemanticTag = manifest.SemanticTagRetry
 	}
 }
 
@@ -541,7 +566,7 @@ func (a *orphanEdgeAdder) addInferred(fromID, toID, verb, semTag string, fk mani
 		ID:                 fmt.Sprintf("edge_%03d", len(a.edges)+1),
 		FromNodeID:         fromID,
 		ToNodeID:           toID,
-		Verb:               clampVerb(verb, 14),
+		Verb:               clampVerb(verb),
 		FlowKind:           fk,
 		SemanticTag:        semTag,
 		Provenance:         manifest.ProvenanceInferred,
@@ -564,20 +589,20 @@ func (a *orphanEdgeAdder) connectContainerBridgedEdges(sortedEdges []extract.Fac
 }
 
 func (a *orphanEdgeAdder) connectNCCSpoke(e extract.FactEdge) {
-	fromNID := a.eb.uriToNodeID[a.eb.resolveRep(e.FromURI)]
+	fromNID := a.eb.uriToNodeID[e.FromURI]
 	toCID := a.eb.cb.containerByBackedURI[e.ToURI]
 	if fromNID == "" || toCID == "" {
 		return
 	}
 	if rep := pickRepresentativeNode(a.nodesInCont[toCID], fromNID); rep != nil {
-		a.addInferred(fromNID, rep.ID, "NCC spoke", "peering", manifest.FlowRuntime,
+		a.addInferred(fromNID, rep.ID, "NCC spoke", manifest.SemanticTagPeering, manifest.FlowRuntime,
 			fmt.Sprintf("NCC hub spoke attachment to VPC %s", a.eb.resByURI[e.ToURI].DisplayName))
 	}
 }
 
 func (a *orphanEdgeAdder) connectVPCPeeringGateways(e extract.FactEdge) {
 	fromCID := a.eb.cb.containerByBackedURI[e.FromURI]
-	toNID := a.eb.uriToNodeID[a.eb.resolveRep(e.ToURI)]
+	toNID := a.eb.uriToNodeID[e.ToURI]
 	if fromCID == "" || toNID == "" {
 		return
 	}
@@ -586,13 +611,13 @@ func (a *orphanEdgeAdder) connectVPCPeeringGateways(e extract.FactEdge) {
 		if hn.AssetType == "compute.googleapis.com/InterconnectAttachment" {
 			verb = "Interconnect"
 		}
-		a.addInferred(hn.ID, toNID, verb, "hybrid", manifest.FlowRuntime,
-			fmt.Sprintf("Hybrid gateway %s in peered VPC %s (%s)", hn.Title, a.eb.resByURI[e.FromURI].DisplayName, cmp.Or(e.Detail, "vpc_peering")))
+		a.addInferred(hn.ID, toNID, verb, manifest.SemanticTagHybrid, manifest.FlowRuntime,
+			fmt.Sprintf("Hybrid gateway %s in peered VPC %s (%s)", hn.Title, a.eb.resByURI[e.FromURI].DisplayName, cmp.Or(e.Detail, manifest.StructuralReasonVPCPeering)))
 	}
 }
 
 func (a *orphanEdgeAdder) connectPrivateDNSZone(e extract.FactEdge) {
-	zoneNID := a.eb.uriToNodeID[a.eb.resolveRep(e.FromURI)]
+	zoneNID := a.eb.uriToNodeID[e.FromURI]
 	vpcCID := a.eb.cb.containerByBackedURI[e.ToURI]
 	if zoneNID == "" || vpcCID == "" || a.deg[zoneNID] > 0 {
 		return
@@ -609,7 +634,7 @@ func (a *orphanEdgeAdder) connectPrivateDNSZone(e extract.FactEdge) {
 	if rep.TopoRank < zoneNode.TopoRank {
 		fromID, toID = rep.ID, zoneNID
 	}
-	a.addInferred(fromID, toID, "Private DNS", "traffic", manifest.FlowRuntime,
+	a.addInferred(fromID, toID, "Private DNS", manifest.SemanticTagTraffic, manifest.FlowRuntime,
 		fmt.Sprintf("Private DNS zone %s attached to VPC %s", zoneNode.Title, a.eb.resByURI[e.ToURI].DisplayName))
 }
 
@@ -621,7 +646,7 @@ func (a *orphanEdgeAdder) connectPureNetworkNodes() {
 			routers = append(routers, n)
 		case "compute.googleapis.com/Subnetwork":
 			subnets = append(subnets, n)
-		case assetComputeNetwork:
+		case assetTypeComputeNetwork:
 			vpcs = append(vpcs, n)
 		}
 	}
@@ -636,21 +661,22 @@ func (a *orphanEdgeAdder) connectPureNetworkRouters(routers, subnets, vpcs []ske
 	for _, rtr := range routers {
 		if len(subnets) > 0 {
 			for _, sub := range a.matchingNetworkTargets(rtr, subnets, true) {
-				a.addInferred(rtr.ID, sub.ID, "Routes NAT", "traffic", manifest.FlowRuntime,
+				a.addInferred(rtr.ID, sub.ID, "Routes NAT", manifest.SemanticTagTraffic, manifest.FlowRuntime,
 					fmt.Sprintf("Cloud Router %s provides routing/NAT for subnet %s", rtr.Title, sub.Title))
 			}
 			continue
 		}
 		for _, vpc := range a.matchingNetworkTargets(rtr, vpcs, false) {
-			a.addInferred(rtr.ID, vpc.ID, "Cloud Router", "traffic", manifest.FlowRuntime,
+			a.addInferred(rtr.ID, vpc.ID, "Cloud Router", manifest.SemanticTagTraffic, manifest.FlowRuntime,
 				fmt.Sprintf("Cloud Router %s attached to VPC %s", rtr.Title, vpc.Title))
 		}
 	}
 	for _, sub := range subnets {
 		if a.deg[sub.ID] == 0 {
-			peers := a.matchingNetworkTargets(sub, routers, false)
-			a.addInferred(peers[0].ID, sub.ID, "Routes NAT", "traffic", manifest.FlowRuntime,
-				fmt.Sprintf("Cloud Router %s provides routing for subnet %s", peers[0].Title, sub.Title))
+			if peers := a.matchingNetworkTargets(sub, routers, false); len(peers) > 0 {
+				a.addInferred(peers[0].ID, sub.ID, "Routes NAT", manifest.SemanticTagTraffic, manifest.FlowRuntime,
+					fmt.Sprintf("Cloud Router %s provides routing for subnet %s", peers[0].Title, sub.Title))
+			}
 		}
 	}
 }
@@ -661,13 +687,16 @@ func (a *orphanEdgeAdder) connectPureNetworkSubnetsToVPCs(subnets, vpcs []skelet
 	}
 	for _, sub := range subnets {
 		for _, vpc := range a.matchingNetworkTargets(sub, vpcs, false) {
-			a.addInferred(sub.ID, vpc.ID, "In VPC", "traffic", manifest.FlowRuntime,
+			a.addInferred(sub.ID, vpc.ID, "In VPC", manifest.SemanticTagTraffic, manifest.FlowRuntime,
 				fmt.Sprintf("Subnetwork %s belongs to VPC %s", sub.Title, vpc.Title))
 		}
 	}
 }
 
 func (a *orphanEdgeAdder) matchingNetworkTargets(src skeletonNode, targets []skeletonNode, preferSameRegion bool) []skeletonNode {
+	if len(targets) == 0 {
+		return nil
+	}
 	srcVPC, srcReg := a.nodeVPCAndRegion(src)
 	var sameVPCReg, sameVPC, sameProj []skeletonNode
 	for _, t := range targets {
@@ -699,17 +728,17 @@ func (a *orphanEdgeAdder) nodeVPCAndRegion(n skeletonNode) (vpcURI, region strin
 		return "", ""
 	}
 	r := a.eb.resByURI[n.BackedBy[0].URI]
-	if r.AssetType == assetComputeNetwork {
-		return r.URI, regionFromLocation(r.Location)
+	if r.AssetType == assetTypeComputeNetwork {
+		return r.URI, regionOrGlobal(r.Location)
 	}
-	return cmp.Or(attrStr(r.Attributes, "vpc"), r.ParentURI), regionFromLocation(r.Location)
+	return cmp.Or(attrStr(r.Attributes, "vpc"), r.ParentURI), regionOrGlobal(r.Location)
 }
 
 func (a *orphanEdgeAdder) connectSharedSAOrphans() {
 	tiByNode := make(map[string][]manifest.TransversalItem)
-	execOwnerCount := a.countNonCohortExecutionOwners()
+	execOwnerCount := a.countExecutionOwners()
 	for _, ti := range a.eb.transversalItems {
-		if ti.Category != "IAM_SA" || ti.AssetType != "iam.googleapis.com/ServiceAccount" {
+		if ti.Category != manifest.TransversalCategoryIAMSA || ti.AssetType != "iam.googleapis.com/ServiceAccount" {
 			continue
 		}
 		for _, nid := range ti.AttachedNodeIDs {
@@ -724,14 +753,14 @@ func (a *orphanEdgeAdder) connectSharedSAOrphans() {
 	}
 }
 
-func (a *orphanEdgeAdder) countNonCohortExecutionOwners() map[string]int {
+func (a *orphanEdgeAdder) countExecutionOwners() map[string]int {
 	counts := make(map[string]int)
 	for _, ti := range a.eb.transversalItems {
-		if ti.Category != "IAM_SA" || ti.AssetType != "iam.googleapis.com/ServiceAccount" {
+		if ti.Category != manifest.TransversalCategoryIAMSA || ti.AssetType != "iam.googleapis.com/ServiceAccount" {
 			continue
 		}
 		for _, n := range a.eb.nodes {
-			if (n.ComponentKind == manifest.KindWorkload || n.ComponentKind == manifest.KindPipeline) && a.isExecutionSA(n, ti) {
+			if a.isExecutionSA(n, ti) {
 				counts[ti.ID]++
 			}
 		}
@@ -754,9 +783,9 @@ func (a *orphanEdgeAdder) connectOrphanViaSharedSA(
 		return
 	}
 	from, to := a.orientSharedSAPairWithExec(n, cand.peer, cand.ti)
-	fk, tag, verb := manifest.FlowRuntime, "traffic", "Shared SA"
+	fk, tag, verb := manifest.FlowRuntime, manifest.SemanticTagTraffic, "Shared SA"
 	if from.RoleTag == "cicd" {
-		fk, tag, verb = manifest.FlowCICD, "cicd", "Build staging"
+		fk, tag, verb = manifest.FlowCICD, manifest.SemanticTagCICD, "Build staging"
 	}
 	a.addInferred(from.ID, to.ID, verb, tag, fk,
 		fmt.Sprintf("Shared service account %s connects %s to %s", cand.ti.DisplayName, from.Title, to.Title))
@@ -769,7 +798,7 @@ func (a *orphanEdgeAdder) pickBestSharedSACandidate(
 ) (sharedSACandidate, bool) {
 	var best sharedSACandidate
 	hasBest := false
-	orphanActive := isActiveSharedSAActor(orphan.ComponentKind)
+	orphanActive := isActiveSharedSAActor(effectiveComponentKind(&orphan))
 
 	for _, ti := range items {
 		if ti.AssetType != "iam.googleapis.com/ServiceAccount" {
@@ -780,12 +809,12 @@ func (a *orphanEdgeAdder) pickBestSharedSACandidate(
 			if peer == nil || peerID == orphan.ID || isExternalComponentKind(peer.ComponentKind) {
 				continue
 			}
-			if !orphanActive && !isActiveSharedSAActor(peer.ComponentKind) {
+			if !orphanActive && !isActiveSharedSAActor(effectiveComponentKind(peer)) {
 				continue
 			}
 			from, to := a.orientSharedSAPairWithExec(orphan, *peer, ti)
 			if !a.isExecutionSA(from, ti) || a.isExecutionSA(to, ti) ||
-				!hasUniqueExecutionOwner(from, ti, execOwnerCount) ||
+				!a.hasUniqueExecutionOwner(from, to, ti, execOwnerCount) ||
 				a.isBlockedSharedSA(ti, from, to) {
 				continue
 			}
@@ -799,14 +828,21 @@ func (a *orphanEdgeAdder) pickBestSharedSACandidate(
 	return best, hasBest
 }
 
-func hasUniqueExecutionOwner(from skeletonNode, ti manifest.TransversalItem, execOwnerCount map[string]int) bool {
-	if from.ComponentKind == manifest.KindCohort {
-		return execOwnerCount[ti.ID] == 0
+func (a *orphanEdgeAdder) hasUniqueExecutionOwner(
+	from, to skeletonNode,
+	ti manifest.TransversalItem,
+	execOwnerCount map[string]int,
+) bool {
+	if execOwnerCount[ti.ID] == 1 {
+		return true
 	}
-	if from.ComponentKind == manifest.KindWorkload || from.ComponentKind == manifest.KindPipeline {
-		return execOwnerCount[ti.ID] == 1
-	}
-	return execOwnerCount[ti.ID] <= 1
+	// Multiple Cloud Build trigger cohorts in a project routinely share the default
+	// cloudbuild runner SA to access the project's build staging bucket.
+	return from.ComponentKind == manifest.KindCohort &&
+		from.RoleTag == "cicd" &&
+		effectiveComponentKind(&to) == manifest.KindDatastore &&
+		from.ProjectID == to.ProjectID &&
+		strings.Contains(saSearchText(ti, a.eb.resByURI), "cloudbuild")
 }
 
 func (a *orphanEdgeAdder) orientSharedSAPairWithExec(orphan, peer skeletonNode, ti manifest.TransversalItem) (from, to skeletonNode) {
@@ -822,64 +858,23 @@ func (a *orphanEdgeAdder) orientSharedSAPairWithExec(orphan, peer skeletonNode, 
 }
 
 func (a *orphanEdgeAdder) isExecutionSA(n skeletonNode, ti manifest.TransversalItem) bool {
-	if a.eb.execSAByNode[n.ID][ti.ID] {
-		return true
-	}
-	if len(ti.BackedBy) == 0 {
-		return false
-	}
-	tiURI := strings.ToLower(ti.BackedBy[0].URI)
-	tiEmail := strings.ToLower(serviceAccountEmail(a.eb.resByURI[ti.BackedBy[0].URI]))
-	tiShort := strings.ToLower(shortSA(cmp.Or(tiEmail, tiURI)))
-	for _, br := range n.BackedBy {
-		rawSA := attrStr(a.eb.resByURI[br.URI].Attributes, "service_account")
-		if rawSA == "" {
-			continue
-		}
-		low := strings.ToLower(rawSA)
-		if low == tiURI || "//iam.googleapis.com/"+strings.TrimPrefix(low, "/") == tiURI {
-			return true
-		}
-		base := low
-		if slash := strings.LastIndexByte(base, '/'); slash >= 0 {
-			base = base[slash+1:]
-		}
-		if tiEmail != "" && base == tiEmail {
-			return true
-		}
-		if tiShort != "" && !strings.Contains(rawSA, "@") && strings.ToLower(shortSA(rawSA)) == tiShort && n.ProjectID == ti.ProjectID {
-			return true
-		}
-	}
-	return false
+	return a.eb.execSAByNode[n.ID][ti.ID]
 }
 
 func (a *orphanEdgeAdder) isBlockedSharedSA(ti manifest.TransversalItem, from, to skeletonNode) bool {
-	if ti.AssetType != "iam.googleapis.com/ServiceAccount" {
+	saText := saSearchText(ti, a.eb.resByURI)
+	if hasAlwaysBlockedDeployerKeyword(saText) {
 		return true
 	}
-	raw := ti.DisplayName
-	if len(ti.BackedBy) > 0 {
-		if em := serviceAccountEmail(a.eb.resByURI[ti.BackedBy[0].URI]); em != "" {
-			raw = em
-		}
-	}
-	low := strings.ToLower(shortSA(raw) + " " + raw)
-	for _, kw := range []string{"deployer", "terraform", "gitlab"} {
-		if strings.Contains(low, kw) {
-			return true
-		}
-	}
-	if strings.Contains(low, "atlantis") {
+	if strings.Contains(saText, "atlantis") {
 		return !strings.Contains(strings.ToLower(from.Title), "atlantis") ||
 			effectiveComponentKind(&to) != manifest.KindDatastore ||
 			from.ProjectID != to.ProjectID
 	}
-	if strings.Contains(low, "cloudbuild") {
-		if from.RoleTag == "cicd" && effectiveComponentKind(&to) == manifest.KindDatastore {
-			return false
-		}
-		return true
+	if strings.Contains(saText, "cloudbuild") {
+		return from.RoleTag != "cicd" ||
+			effectiveComponentKind(&to) != manifest.KindDatastore ||
+			from.ProjectID != to.ProjectID
 	}
 	return false
 }
@@ -905,7 +900,7 @@ func (a *orphanEdgeAdder) betterSharedSACandidate(cand, best sharedSACandidate, 
 
 func isActiveSharedSAActor(k manifest.ComponentKind) bool {
 	switch k {
-	case manifest.KindWorkload, manifest.KindPipeline, manifest.KindIngress, manifest.KindCohort:
+	case manifest.KindWorkload, manifest.KindPipeline, manifest.KindIngress:
 		return true
 	default:
 		return false
@@ -913,7 +908,7 @@ func isActiveSharedSAActor(k manifest.ComponentKind) bool {
 }
 
 func sharedSAActorRank(n skeletonNode) int {
-	if !isActiveSharedSAActor(n.ComponentKind) {
+	if !isActiveSharedSAActor(effectiveComponentKind(&n)) {
 		return 2
 	}
 	switch n.RoleTag {
@@ -925,8 +920,8 @@ func sharedSAActorRank(n skeletonNode) int {
 }
 
 func orientSharedSAPair(orphan, peer skeletonNode) (from, to skeletonNode) {
-	orphanActive := isActiveSharedSAActor(orphan.ComponentKind)
-	peerActive := isActiveSharedSAActor(peer.ComponentKind)
+	orphanActive := isActiveSharedSAActor(effectiveComponentKind(&orphan))
+	peerActive := isActiveSharedSAActor(effectiveComponentKind(&peer))
 	if orphanActive && !peerActive {
 		return orphan, peer
 	}
@@ -940,19 +935,13 @@ func orientSharedSAPair(orphan, peer skeletonNode) (from, to skeletonNode) {
 }
 
 func indexNodesUnderContainers(nodes []skeletonNode, cb *containerBuilder) map[string][]skeletonNode {
+	parentOf := cb.parentMap()
 	byCont := make(map[string][]skeletonNode)
 	for _, n := range nodes {
-		cur := n.ContainerID
-		seen := make(map[string]bool)
-		for cur != "" && !seen[cur] {
-			seen[cur] = true
-			byCont[cur] = append(byCont[cur], n)
-			if ct, ok := cb.byID[cur]; ok {
-				cur = ct.ParentContainerID
-			} else {
-				break
-			}
-		}
+		manifest.WalkContainerAncestors(n.ContainerID, parentOf, func(id string) bool {
+			byCont[id] = append(byCont[id], n)
+			return true
+		})
 	}
 	for cid := range byCont {
 		slices.SortFunc(byCont[cid], func(a, b skeletonNode) int {
@@ -972,7 +961,8 @@ func pickRepresentativeNode(candidates []skeletonNode, excludeID string) *skelet
 		if fallback == nil {
 			fallback = c
 		}
-		if c.ComponentKind != manifest.KindDatastore && c.ComponentKind != manifest.KindExternalTarget {
+		kind := effectiveComponentKind(c)
+		if kind != manifest.KindDatastore && kind != manifest.KindExternalTarget {
 			return c
 		}
 	}
@@ -982,11 +972,7 @@ func pickRepresentativeNode(candidates []skeletonNode, excludeID string) *skelet
 func gatewayNodesInContainer(candidates []skeletonNode) []skeletonNode {
 	var out []skeletonNode
 	for _, c := range candidates {
-		switch c.AssetType {
-		case "compute.googleapis.com/VpnGateway",
-			"compute.googleapis.com/TargetVpnGateway",
-			"compute.googleapis.com/VpnTunnel",
-			"compute.googleapis.com/InterconnectAttachment":
+		if isHybridGatewayAsset(c.AssetType) {
 			out = append(out, c)
 		}
 	}
@@ -995,16 +981,15 @@ func gatewayNodesInContainer(candidates []skeletonNode) []skeletonNode {
 
 func isRetryOrDLQEdge(e extract.FactEdge, fromR, toR extract.FactResource) bool {
 	det := strings.ToLower(e.Detail)
-	if strings.Contains(det, "dead_letter") || strings.Contains(det, "retry") {
+	if strings.Contains(det, "dead_letter") || strings.Contains(det, "dead-letter") || strings.Contains(det, "retry") {
 		return true
 	}
-	toLower := strings.ToLower(toR.DisplayName)
 	fromLower := strings.ToLower(fromR.DisplayName)
 	if (toR.AssetType == "pubsub.googleapis.com/Topic" || toR.AssetType == "pubsub.googleapis.com/Subscription") &&
-		(strings.Contains(toLower, "dlq") || strings.Contains(toLower, "dead-letter")) {
+		isDLQName(toR.DisplayName) {
 		return true
 	}
-	if (strings.Contains(fromLower, "dlq") || strings.Contains(fromLower, "replay")) &&
+	if (isDLQName(fromR.DisplayName) || strings.Contains(fromLower, "replay")) &&
 		(strings.Contains(det, "republish") || (toR.AssetType == "pubsub.googleapis.com/Topic" && strings.Contains(det, "pubsub.publish"))) {
 		return true
 	}
@@ -1013,48 +998,48 @@ func isRetryOrDLQEdge(e extract.FactEdge, fromR, toR extract.FactResource) bool 
 
 func defaultEdgeAnnotation(e extract.FactEdge, fromN, toN *skeletonNode, retryDLQ bool) (string, string, manifest.FlowKind) {
 	if retryDLQ {
-		if strings.Contains(strings.ToLower(e.Detail), "dead_letter") || (toN != nil && strings.Contains(strings.ToLower(toN.Title), "dlq")) {
-			return "Dead-letter", "dlq", manifest.FlowRuntime
+		if isDLQName(e.Detail) || (toN != nil && isDLQName(toN.Title)) {
+			return "Dead-letter", manifest.SemanticTagDLQ, manifest.FlowRuntime
 		}
-		return "Retry publish", "retry", manifest.FlowRuntime
+		return "Retry publish", manifest.SemanticTagRetry, manifest.FlowRuntime
 	}
 	switch e.Kind {
 	case extract.EdgeCloudBuildRepo:
-		return "Git push", "cicd", manifest.FlowCICD
+		return "Git push", manifest.SemanticTagCICD, manifest.FlowCICD
 	case extract.EdgeCloudBuildStepRef:
 		if strings.Contains(e.Detail, "--project=") {
-			return "Deploys to", "cicd", manifest.FlowCICD
+			return "Deploys to", manifest.SemanticTagCICD, manifest.FlowCICD
 		}
-		return "Pushes image", "cicd", manifest.FlowCICD
+		return "Pushes image", manifest.SemanticTagCICD, manifest.FlowCICD
 	case extract.EdgeK8sIngressBackend, extract.EdgeK8sNEGBackend:
-		return "Routes HTTP", "ingress", manifest.FlowRuntime
+		return "Routes HTTP", manifest.SemanticTagIngress, manifest.FlowRuntime
 	case extract.EdgeBQLineage:
-		return "ETL lineage", "data", manifest.FlowRuntime
-	case extract.EdgePSAPeering, extract.EdgeVPCPeering:
-		return "VPC peering", "peering", manifest.FlowRuntime
+		return "ETL lineage", manifest.SemanticTagData, manifest.FlowRuntime
+	case extract.EdgeVPCPeering:
+		return "Peers with", manifest.SemanticTagPeering, manifest.FlowRuntime
 	case extract.EdgeMonitoringTraffic:
-		return "Invokes", "traffic", manifest.FlowRuntime
+		return "Invokes", manifest.SemanticTagTraffic, manifest.FlowRuntime
 	}
 	det := strings.ToLower(e.Detail)
 	switch {
 	case strings.Contains(det, "pubsub_publish"):
-		return "Publishes", "async", manifest.FlowRuntime
+		return "Publishes", manifest.SemanticTagAsync, manifest.FlowRuntime
 	case strings.Contains(det, "pubsub_subscription"), strings.Contains(det, "pubsub.push"), strings.Contains(det, "pubsub.pull"):
-		return "Delivers", "async", manifest.FlowRuntime
+		return "Delivers", manifest.SemanticTagAsync, manifest.FlowRuntime
 	case strings.Contains(det, "datastream"):
-		return "CDC stream", "data", manifest.FlowRuntime
+		return "CDC stream", manifest.SemanticTagData, manifest.FlowRuntime
 	case strings.Contains(det, "vertex"):
-		return "Predicts", "data", manifest.FlowRuntime
+		return "Predicts", manifest.SemanticTagData, manifest.FlowRuntime
 	case strings.Contains(det, "https:"):
-		return "HTTPS :443", "ingress", manifest.FlowRuntime
+		return "HTTPS :443", manifest.SemanticTagIngress, manifest.FlowRuntime
 	case strings.Contains(det, "ipsec"), strings.Contains(det, "dedicated_10g"):
-		return "Hybrid link", "hybrid", manifest.FlowRuntime
-	case toN != nil && toN.ComponentKind == manifest.KindDatastore:
-		return "Reads/Writes", "data", manifest.FlowRuntime
-	case fromN != nil && fromN.ComponentKind == manifest.KindExternalCaller:
-		return "Ingress", "ingress", manifest.FlowRuntime
+		return "Hybrid link", manifest.SemanticTagHybrid, manifest.FlowRuntime
+	case toN != nil && effectiveComponentKind(toN) == manifest.KindDatastore:
+		return "Reads/Writes", manifest.SemanticTagData, manifest.FlowRuntime
+	case fromN != nil && effectiveComponentKind(fromN) == manifest.KindExternalCaller:
+		return "Ingress", manifest.SemanticTagIngress, manifest.FlowRuntime
 	}
-	return "Calls", "traffic", manifest.FlowRuntime
+	return "Calls", manifest.SemanticTagTraffic, manifest.FlowRuntime
 }
 
 func allKindsPermissionOnly(kinds []extract.FactEdgeKind) bool {
@@ -1062,7 +1047,7 @@ func allKindsPermissionOnly(kinds []extract.FactEdgeKind) bool {
 		return false
 	}
 	for _, k := range kinds {
-		if k != extract.EdgeIAMResourceBinding && k != extract.EdgeWorkloadIdentity {
+		if !extract.IsPermissionOnlyEdgeKind(k) {
 			return false
 		}
 	}

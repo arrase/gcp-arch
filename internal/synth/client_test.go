@@ -153,120 +153,131 @@ func TestVertexClientGenerateJSONWithUsageAndThinking(t *testing.T) {
 	}
 }
 
+func waitUntilRequestDone(r *http.Request) {
+	select {
+	case <-r.Context().Done():
+	case <-time.After(2 * time.Second):
+	}
+}
+
 func TestVertexClientRetryOn429_503_504AndTimeout(t *testing.T) {
-	t.Run("retries 429 and 503 then succeeds", func(t *testing.T) {
-		var attempts atomic.Int32
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			switch attempts.Add(1) {
-			case 1:
-				http.Error(w, "rate limited", http.StatusTooManyRequests)
-			case 2:
-				http.Error(w, "unavailable", http.StatusServiceUnavailable)
-			default:
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"{\"ok\":true}"}]}}]}`))
-			}
-		}))
-		defer srv.Close()
+	t.Run("retries 429 and 503 then succeeds", testRetry429And503)
+	t.Run("retries timeout and 504 then succeeds", testRetryTimeoutAnd504)
+	t.Run("does not retry HTTP 400", testNoRetryHTTP400)
+	t.Run("exhausts retries cleanly on persistent timeout", testExhaustsPersistentTimeout)
+}
 
-		vc, err := NewVertexClient(context.Background(), VertexClientOptions{
-			Project:        "p1",
-			RetryBaseDelay: 5 * time.Millisecond,
-			HTTPClient:     srv.Client(),
-			BaseURL:        srv.URL,
-		})
-		if err != nil {
-			t.Fatal(err)
+func testRetry429And503(t *testing.T) {
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		switch attempts.Add(1) {
+		case 1:
+			http.Error(w, "rate limited", http.StatusTooManyRequests)
+		case 2:
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"{\"ok\":true}"}]}}]}`))
 		}
-		raw, err := vc.GenerateJSON(context.Background(), "sys", "usr", &genai.Schema{Type: genai.TypeObject})
-		if err != nil {
-			t.Fatalf("expected retry success, got %v", err)
-		}
-		if string(raw) != `{"ok":true}` || attempts.Load() != 3 {
-			t.Fatalf("got raw=%s attempts=%d", raw, attempts.Load())
-		}
+	}))
+	defer srv.Close()
+
+	vc, err := NewVertexClient(context.Background(), VertexClientOptions{
+		Project:        "p1",
+		RetryBaseDelay: 5 * time.Millisecond,
+		HTTPClient:     srv.Client(),
+		BaseURL:        srv.URL,
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := vc.GenerateJSON(context.Background(), "sys", "usr", &genai.Schema{Type: genai.TypeObject})
+	if err != nil {
+		t.Fatalf("expected retry success, got %v", err)
+	}
+	if string(raw) != `{"ok":true}` || attempts.Load() != 3 {
+		t.Fatalf("got raw=%s attempts=%d", raw, attempts.Load())
+	}
+}
 
-	t.Run("retries timeout and 504 then succeeds", func(t *testing.T) {
-		var attempts atomic.Int32
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			switch attempts.Add(1) {
-			case 1:
-				time.Sleep(120 * time.Millisecond)
-				http.Error(w, "slow", http.StatusOK)
-			case 2:
-				http.Error(w, "timeout", http.StatusGatewayTimeout)
-			default:
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"{\"ok\":true}"}]}}]}`))
-			}
-		}))
-		defer srv.Close()
+func testRetryTimeoutAnd504(t *testing.T) {
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch attempts.Add(1) {
+		case 1:
+			waitUntilRequestDone(r)
+		case 2:
+			http.Error(w, "timeout", http.StatusGatewayTimeout)
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"{\"ok\":true}"}]}}]}`))
+		}
+	}))
+	defer srv.Close()
 
-		vc, err := NewVertexClient(context.Background(), VertexClientOptions{
-			Project:        "p1",
-			AttemptTimeout: 50 * time.Millisecond,
-			RetryBaseDelay: 5 * time.Millisecond,
-			HTTPClient:     srv.Client(),
-			BaseURL:        srv.URL,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		raw, err := vc.GenerateJSON(context.Background(), "sys", "usr", &genai.Schema{Type: genai.TypeObject})
-		if err != nil {
-			t.Fatalf("expected timeout+504 retry success, got %v", err)
-		}
-		if string(raw) != `{"ok":true}` || attempts.Load() != 3 {
-			t.Fatalf("got raw=%s attempts=%d", raw, attempts.Load())
-		}
+	vc, err := NewVertexClient(context.Background(), VertexClientOptions{
+		Project:        "p1",
+		AttemptTimeout: 100 * time.Millisecond,
+		RetryBaseDelay: 5 * time.Millisecond,
+		HTTPClient:     srv.Client(),
+		BaseURL:        srv.URL,
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := vc.GenerateJSON(context.Background(), "sys", "usr", &genai.Schema{Type: genai.TypeObject})
+	if err != nil {
+		t.Fatalf("expected timeout+504 retry success, got %v", err)
+	}
+	if string(raw) != `{"ok":true}` || attempts.Load() != 3 {
+		t.Fatalf("got raw=%s attempts=%d", raw, attempts.Load())
+	}
+}
 
-	t.Run("does not retry HTTP 400", func(t *testing.T) {
-		var attempts atomic.Int32
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			attempts.Add(1)
-			http.Error(w, "invalid schema", http.StatusBadRequest)
-		}))
-		defer srv.Close()
+func testNoRetryHTTP400(t *testing.T) {
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		attempts.Add(1)
+		http.Error(w, "invalid schema", http.StatusBadRequest)
+	}))
+	defer srv.Close()
 
-		vc, err := NewVertexClient(context.Background(), VertexClientOptions{
-			Project:        "p1",
-			RetryBaseDelay: 5 * time.Millisecond,
-			HTTPClient:     srv.Client(),
-			BaseURL:        srv.URL,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := vc.GenerateJSON(context.Background(), "sys", "usr", &genai.Schema{Type: genai.TypeObject}); err == nil {
-			t.Fatal("expected HTTP 400 error")
-		}
-		if attempts.Load() != 1 {
-			t.Fatalf("expected 1 attempt on HTTP 400, got %d", attempts.Load())
-		}
+	vc, err := NewVertexClient(context.Background(), VertexClientOptions{
+		Project:        "p1",
+		RetryBaseDelay: 5 * time.Millisecond,
+		HTTPClient:     srv.Client(),
+		BaseURL:        srv.URL,
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vc.GenerateJSON(context.Background(), "sys", "usr", &genai.Schema{Type: genai.TypeObject}); err == nil {
+		t.Fatal("expected HTTP 400 error")
+	}
+	if attempts.Load() != 1 {
+		t.Fatalf("expected 1 attempt on HTTP 400, got %d", attempts.Load())
+	}
+}
 
-	t.Run("exhausts retries cleanly on persistent timeout", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
-			time.Sleep(120 * time.Millisecond)
-		}))
-		defer srv.Close()
+func testExhaustsPersistentTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		waitUntilRequestDone(r)
+	}))
+	defer srv.Close()
 
-		vc, err := NewVertexClient(context.Background(), VertexClientOptions{
-			Project:        "p1",
-			AttemptTimeout: 35 * time.Millisecond,
-			RetryBaseDelay: 5 * time.Millisecond,
-			HTTPClient:     srv.Client(),
-			BaseURL:        srv.URL,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := vc.GenerateJSON(context.Background(), "sys", "usr", &genai.Schema{Type: genai.TypeObject}); err == nil {
-			t.Fatal("expected timeout exhaustion error")
-		}
+	vc, err := NewVertexClient(context.Background(), VertexClientOptions{
+		Project:        "p1",
+		AttemptTimeout: 50 * time.Millisecond,
+		RetryBaseDelay: 5 * time.Millisecond,
+		HTTPClient:     srv.Client(),
+		BaseURL:        srv.URL,
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vc.GenerateJSON(context.Background(), "sys", "usr", &genai.Schema{Type: genai.TypeObject}); err == nil {
+		t.Fatal("expected timeout exhaustion error")
+	}
 }
 
 func TestProbeVertexModel(t *testing.T) {

@@ -7,58 +7,10 @@ import (
 	"github.com/arrase/gcp-arch/internal/extract"
 )
 
-// TransversalAccountingAssetTypes lists the 5 core governance/transversal asset types
-// excluded from FactsPrimaryCount and tracked in UnrepresentedTransversalURIs,
-// matching e2e/catalog_fixtures_test.go.
-var TransversalAccountingAssetTypes = map[string]bool{
-	"iam.googleapis.com/ServiceAccount":     true,
-	"cloudkms.googleapis.com/CryptoKey":     true,
-	"secretmanager.googleapis.com/Secret":   true,
-	"logging.googleapis.com/LogSink":        true,
-	"monitoring.googleapis.com/AlertPolicy": true,
-}
-
 var transversalAccountingEdgeDetails = map[string]bool{
 	"cmek":            true,
 	"secret_ref":      true,
 	"service_account": true,
-}
-
-var structuralContainerAssetTypes = map[string]bool{
-	"compute.googleapis.com/Network":    true,
-	"compute.googleapis.com/Subnetwork": true,
-	"container.googleapis.com/Cluster":  true,
-}
-
-var transversalEligiblePrimaryAssetTypes = map[string]bool{
-	"compute.googleapis.com/Router":                   true,
-	"vpcaccess.googleapis.com/Connector":              true,
-	"compute.googleapis.com/Firewall":                 true,
-	"compute.googleapis.com/Policy":                   true,
-	"compute.googleapis.com/SecurityPolicy":           true,
-	"compute.googleapis.com/Route":                    true,
-	"logging.googleapis.com/LogBucket":                true,
-	"iam.googleapis.com/Role":                         true,
-	"iam.googleapis.com/WorkloadIdentityPool":         true,
-	"iam.googleapis.com/WorkloadIdentityPoolProvider": true,
-	"identitytoolkit.googleapis.com/Config":           true,
-	"apikeys.googleapis.com/Key":                      true,
-	"modelarmor.googleapis.com/Template":              true,
-	"dlp.googleapis.com/InspectTemplate":              true,
-	"dlp.googleapis.com/DeidentifyTemplate":           true,
-	"monitoring.googleapis.com/NotificationChannel":   true,
-	"monitoring.googleapis.com/UptimeCheckConfig":     true,
-}
-
-var validStructuralEdgeReasons = map[string]bool{
-	"1to1_plumbing_fold":         true,
-	"intra_component_fold":       true,
-	"psa_container_boundary":     true,
-	"vpc_peering":                true,
-	"vpc_peering_container_link": true,
-	"container_attachment":       true,
-	"heuristic_correlation":      true,
-	"structural_link":            true,
 }
 
 // ConservationReport captures deterministic conservation invariants between a FactsFile
@@ -136,14 +88,10 @@ func (r ConservationReport) Issues() []ValidationIssue {
 	return issues
 }
 
-// IsManifestFunctionalEdge reports whether e is a non-heuristic functional edge
-// required by conservation accounting (matching e2e/catalog_fixtures_test.go).
-func IsManifestFunctionalEdge(e extract.FactEdge, resByURI map[string]extract.FactResource) bool {
-	if e.Heuristic {
-		return false
-	}
-	switch e.Kind {
-	case extract.EdgeIAMResourceBinding, extract.EdgeWorkloadIdentity, extract.EdgeMonitoringTraffic:
+// isManifestFunctionalEdge reports whether e is a non-heuristic functional edge
+// required by conservation accounting.
+func isManifestFunctionalEdge(e extract.FactEdge, resByURI map[string]extract.FactResource) bool {
+	if !extract.IsFunctionalFactEdge(e) {
 		return false
 	}
 	fromRes, okFrom := resByURI[e.FromURI]
@@ -151,7 +99,8 @@ func IsManifestFunctionalEdge(e extract.FactEdge, resByURI map[string]extract.Fa
 	if !okFrom || !okTo {
 		return false
 	}
-	if TransversalAccountingAssetTypes[fromRes.AssetType] || TransversalAccountingAssetTypes[toRes.AssetType] {
+	if (!fromRes.IsExternal && IsTransversalAccountingAssetType(fromRes.AssetType)) ||
+		(!toRes.IsExternal && IsTransversalAccountingAssetType(toRes.AssetType)) {
 		return false
 	}
 	if e.Kind == extract.EdgeConfigRef && transversalAccountingEdgeDetails[e.Detail] {
@@ -174,8 +123,10 @@ type conservationManifestIndex struct {
 	representedPrimary     map[string]bool
 	representedTransversal map[string]bool
 	transversalURIs        map[string]bool
+	containerURIs          map[string]bool
 	hallucinated           map[string]bool
 	compOwnerByURI         map[string]string
+	validComponents        map[string]bool
 	validContainers        map[string]bool
 	validTransversals      map[string]bool
 }
@@ -199,7 +150,7 @@ func VerifyConservation(m *Manifest, facts *extract.FactsFile) ConservationRepor
 	if m == nil || facts == nil {
 		return failConservationReport()
 	}
-	evIdx := NewEvidenceIndex(m.Components, m.Containers, facts.Edges)
+	evIdx := NewEvidenceIndexForManifest(m, facts.Edges)
 	return verifyConservationWithIndex(m, facts, evIdx)
 }
 
@@ -213,9 +164,9 @@ func verifyConservationWithIndex(m *Manifest, facts *extract.FactsFile, evIdx *E
 
 	accountedView0 := collectAccountedView0Edges(m, fi.factEdgeByID, mi.compOwnerByURI, evIdx)
 	accountedStructural := collectAccountedStructuralEdges(m, fi, mi)
-	accountedTransEdges := collectAccountedTransEdges(m, fi.factEdgeByID, mi.compOwnerByURI, accountedStructural)
+	accountedTransEdges := collectAccountedTransEdges(m, fi.factEdgeByID, mi.compOwnerByURI)
 
-	missingEdgeIDs := collectMissingFunctionalEdges(fi, mi.compOwnerByURI, accountedView0, accountedStructural)
+	missingEdgeIDs := collectMissingFunctionalEdges(fi, mi.compOwnerByURI, accountedView0, accountedStructural, accountedTransEdges)
 	missingTransEdgeIDs := collectMissingTransEdges(fi, accountedTransEdges, accountedView0, accountedStructural)
 	view0Missing := collectView0MissingNodes(m)
 
@@ -261,12 +212,12 @@ func buildConservationFactsIndex(facts *extract.FactsFile) conservationFactsInde
 	}
 	for _, r := range facts.Resources {
 		fi.resByURI[r.URI] = r
-		if TransversalAccountingAssetTypes[r.AssetType] {
+		if !r.IsExternal && IsTransversalAccountingAssetType(r.AssetType) {
 			fi.expectedTransversal[r.URI] = true
 			fi.transversalURIs[r.URI] = true
 		} else {
 			fi.expectedPrimary[r.URI] = true
-			if transversalEligiblePrimaryAssetTypes[r.AssetType] {
+			if !r.IsExternal && IsTransversalEligiblePrimaryAssetType(r.AssetType) {
 				fi.transversalURIs[r.URI] = true
 			}
 		}
@@ -281,7 +232,12 @@ func buildConservationFactsIndex(facts *extract.FactsFile) conservationFactsInde
 		if e.Heuristic {
 			continue
 		}
-		if IsManifestFunctionalEdge(e, fi.resByURI) {
+		_, okFrom := fi.resByURI[e.FromURI]
+		_, okTo := fi.resByURI[e.ToURI]
+		if !okFrom || !okTo {
+			continue
+		}
+		if isManifestFunctionalEdge(e, fi.resByURI) {
 			fi.expectedFuncEdges[id] = true
 		} else if e.Kind != extract.EdgeMonitoringTraffic {
 			fi.expectedTransEdges[id] = true
@@ -303,12 +259,17 @@ func buildConservationManifestIndex(m *Manifest, fi conservationFactsIndex) cons
 		representedPrimary:     make(map[string]bool),
 		representedTransversal: make(map[string]bool),
 		transversalURIs:        make(map[string]bool),
+		containerURIs:          make(map[string]bool),
 		hallucinated:           make(map[string]bool),
 		compOwnerByURI:         make(map[string]string),
+		validComponents:        make(map[string]bool, len(m.Components)),
 		validContainers:        make(map[string]bool, len(m.Containers)),
 		validTransversals:      make(map[string]bool, len(m.TransversalItems)),
 	}
 	for _, c := range m.Components {
+		if c.ID != "" {
+			mi.validComponents[c.ID] = true
+		}
 		mi.recordBackedBy(c.BackedBy, uriOwnerComponent, c.ID, fi)
 	}
 	for _, ct := range m.Containers {
@@ -323,6 +284,14 @@ func buildConservationManifestIndex(m *Manifest, fi conservationFactsIndex) cons
 		}
 		mi.recordBackedBy(ti.BackedBy, uriOwnerTransversal, "", fi)
 	}
+	for _, ex := range m.ExcludedResources {
+		if ex.URI == "" {
+			continue
+		}
+		if _, exists := fi.resByURI[ex.URI]; !exists {
+			mi.hallucinated[ex.URI] = true
+		}
+	}
 	return mi
 }
 
@@ -334,6 +303,8 @@ func (mi *conservationManifestIndex) recordBackedBy(backed []BackedResource, own
 		switch owner {
 		case uriOwnerComponent:
 			mi.compOwnerByURI[br.URI] = ownerID
+		case uriOwnerContainer:
+			mi.containerURIs[br.URI] = true
 		case uriOwnerTransversal:
 			mi.transversalURIs[br.URI] = true
 		}
@@ -342,9 +313,6 @@ func (mi *conservationManifestIndex) recordBackedBy(backed []BackedResource, own
 }
 
 func recordConservedURI(uri string, owner uriOwnerKind, fi conservationFactsIndex, mi *conservationManifestIndex) {
-	if uri == "" {
-		return
-	}
 	r, exists := fi.resByURI[uri]
 	if !exists {
 		mi.hallucinated[uri] = true
@@ -360,11 +328,11 @@ func recordConservedURI(uri string, owner uriOwnerKind, fi conservationFactsInde
 	case uriOwnerComponent:
 		mi.representedPrimary[uri] = true
 	case uriOwnerContainer:
-		if structuralContainerAssetTypes[r.AssetType] && !r.IsExternal {
+		if IsStructuralContainerAssetType(r.AssetType) && !r.IsExternal {
 			mi.representedPrimary[uri] = true
 		}
 	case uriOwnerTransversal:
-		if transversalEligiblePrimaryAssetTypes[r.AssetType] && !r.IsExternal {
+		if IsTransversalEligiblePrimaryAssetType(r.AssetType) && !r.IsExternal {
 			mi.representedPrimary[uri] = true
 		}
 	}
@@ -476,42 +444,65 @@ func miBothOwned(compOwnerByURI map[string]string, fe extract.FactEdge) bool {
 
 func isValidStructuralEdge(se StructuralEdge, fi conservationFactsIndex, mi conservationManifestIndex) bool {
 	fe, ok := fi.factEdgeByID[se.EdgeID]
-	if !ok || !validStructuralEdgeReasons[se.Reason] {
+	if !ok || !IsValidStructuralEdgeReason(se.Reason) {
 		return false
 	}
 	if se.FromURI != fe.FromURI || se.ToURI != fe.ToURI {
 		return false
 	}
-	if se.Reason == "heuristic_correlation" && !fe.Heuristic {
+	if se.Kind != "" && se.Kind != string(fe.Kind) {
 		return false
+	}
+	if se.Reason == StructuralReasonHeuristicCorrelation {
+		return fe.Heuristic
 	}
 	compFrom := mi.compOwnerByURI[fe.FromURI]
 	compTo := mi.compOwnerByURI[fe.ToURI]
-	if se.Reason == "intra_component_fold" || se.Reason == "1to1_plumbing_fold" {
-		return compFrom != "" && compFrom == compTo
+	if se.Reason == StructuralReasonIntraComponentFold || se.Reason == StructuralReasonOneToOnePlumbingFold {
+		return compFrom != "" && compFrom == compTo && (se.TargetID == "" || se.TargetID == compFrom)
 	}
 	if compFrom != "" && compTo != "" {
 		return false
 	}
-	if se.Reason == "structural_link" {
-		return isValidStructuralLink(se, fe, fi, mi)
-	}
-	return true
-}
-
-func isValidStructuralLink(se StructuralEdge, fe extract.FactEdge, fi conservationFactsIndex, mi conservationManifestIndex) bool {
-	if se.TargetID == "" || (!mi.validContainers[se.TargetID] && !mi.validTransversals[se.TargetID]) {
+	if isTransversalEdgeEndpoint(fe, fi, mi) {
 		return false
 	}
-	return !fi.transversalURIs[fe.FromURI] && !fi.transversalURIs[fe.ToURI] &&
-		!mi.transversalURIs[fe.FromURI] && !mi.transversalURIs[fe.ToURI]
+	return isValidNonFoldStructuralEdge(se, fe, mi)
+}
+
+func isTransversalEdgeEndpoint(fe extract.FactEdge, fi conservationFactsIndex, mi conservationManifestIndex) bool {
+	return fi.transversalURIs[fe.FromURI] || fi.transversalURIs[fe.ToURI] ||
+		mi.transversalURIs[fe.FromURI] || mi.transversalURIs[fe.ToURI]
+}
+
+func isValidNonFoldStructuralEdge(se StructuralEdge, fe extract.FactEdge, mi conservationManifestIndex) bool {
+	switch se.Reason {
+	case StructuralReasonStructuralLink:
+		return se.TargetID != "" && (mi.validContainers[se.TargetID] || mi.validTransversals[se.TargetID])
+	case StructuralReasonContainerAttachment:
+		return (mi.containerURIs[fe.FromURI] || mi.containerURIs[fe.ToURI]) &&
+			(se.TargetID == "" || mi.validContainers[se.TargetID])
+	case StructuralReasonPSAContainerBoundary:
+		return fe.Kind == extract.EdgePSAPeering &&
+			(mi.containerURIs[fe.FromURI] || mi.containerURIs[fe.ToURI] || mi.validContainers[se.TargetID]) &&
+			(se.TargetID == "" || mi.validContainers[se.TargetID] || mi.validComponents[se.TargetID])
+	case StructuralReasonVPCPeering:
+		return fe.Kind == extract.EdgeVPCPeering &&
+			(mi.containerURIs[fe.FromURI] || mi.containerURIs[fe.ToURI]) &&
+			(se.TargetID == "" || mi.validContainers[se.TargetID] || mi.validComponents[se.TargetID])
+	case StructuralReasonVPCPeeringContainerLink:
+		return fe.Kind == extract.EdgeVPCPeering &&
+			mi.containerURIs[fe.FromURI] && mi.containerURIs[fe.ToURI] &&
+			mi.validContainers[se.TargetID]
+	default:
+		return false
+	}
 }
 
 func collectAccountedTransEdges(
 	m *Manifest,
 	factEdgeByID map[string]extract.FactEdge,
 	compOwnerByURI map[string]string,
-	accountedStructural map[string]bool,
 ) map[string]bool {
 	accounted := make(map[string]bool)
 	for _, ti := range m.TransversalItems {
@@ -528,7 +519,6 @@ func collectAccountedTransEdges(
 				continue
 			}
 			accounted[eid] = true
-			accountedStructural[eid] = true
 		}
 	}
 	return accounted
@@ -537,7 +527,7 @@ func collectAccountedTransEdges(
 func collectMissingFunctionalEdges(
 	fi conservationFactsIndex,
 	compOwnerByURI map[string]string,
-	accountedView0, accountedStructural map[string]bool,
+	accountedView0, accountedStructural, accountedTrans map[string]bool,
 ) []string {
 	missing := make([]string, 0)
 	for eid := range fi.expectedFuncEdges {
@@ -550,7 +540,7 @@ func collectMissingFunctionalEdges(
 			}
 			continue
 		}
-		if !accountedView0[eid] && !accountedStructural[eid] {
+		if !accountedView0[eid] && !accountedStructural[eid] && !accountedTrans[eid] {
 			missing = append(missing, eid)
 		}
 	}
@@ -607,8 +597,10 @@ func sortedMissingURIs(expected, present map[string]bool) []string {
 
 func sortedTrueKeys(set map[string]bool) []string {
 	out := make([]string, 0, len(set))
-	for k := range set {
-		out = append(out, k)
+	for k, v := range set {
+		if v {
+			out = append(out, k)
+		}
 	}
 	slices.Sort(out)
 	return out

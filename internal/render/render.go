@@ -32,6 +32,7 @@ type RenderOptions struct {
 	ChromePath          string
 	ConfigChromePath    string
 	Runner              BrowserRunner
+	FindRunner          func(explicitPath, configPath string) (BrowserRunner, error)
 	WarningWriter       io.Writer
 	Conservation        *manifest.ConservationReport
 	WriteGeometryReport bool
@@ -47,8 +48,31 @@ type RenderSummary struct {
 	UsedChrome     bool
 }
 
-// Render validates m structurally, generates the offline HTML bundle, runs headless Chrome via
-// BrowserRunner (or falls back gracefully when only FormatHTML is requested without Chrome),
+// ParseFormats parses a comma-separated format specification (pdf, png, html) into a
+// deduplicated list of Format values.
+func ParseFormats(raw string) ([]Format, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, fmt.Errorf("render format cannot be empty (allowed: pdf, png, html)")
+	}
+	var out []Format
+	seen := make(map[Format]bool, 3)
+	for _, part := range strings.Split(raw, ",") {
+		f := Format(strings.ToLower(strings.TrimSpace(part)))
+		switch f {
+		case FormatPDF, FormatPNG, FormatHTML:
+		default:
+			return nil, fmt.Errorf("unsupported render format %q (allowed: pdf, png, html)", part)
+		}
+		if !seen[f] {
+			seen[f] = true
+			out = append(out, f)
+		}
+	}
+	return out, nil
+}
+
+// Render validates m structurally, resolves Chrome/BrowserRunner before generating the offline
+// HTML bundle (falling back gracefully when only FormatHTML is requested without Chrome),
 // verifies all rendered PNGs with streaming pixel checks, and atomically writes all requested
 // artifacts into opts.OutputDir.
 func Render(ctx context.Context, m *manifest.Manifest, reg *icons.Registry, opts RenderOptions) (*RenderSummary, error) {
@@ -65,26 +89,32 @@ func Render(ctx context.Context, m *manifest.Manifest, reg *icons.Registry, opts
 		return nil, err
 	}
 
-	rawHTML, err := BuildHTML(m, reg)
-	if err != nil {
-		return nil, err
-	}
-
 	runner, chromePath, err := resolveRenderRunner(opts)
 	if err != nil {
 		if strings.TrimSpace(opts.ChromePath) != "" {
 			return nil, err
 		}
 		if wantHTML && !wantPDF && !wantPNG {
+			rawHTML, htmlErr := BuildHTML(m, reg)
+			if htmlErr != nil {
+				return nil, htmlErr
+			}
 			return writeHTMLOnlyFallback(outDir, rawHTML, opts.WarningWriter, err)
 		}
 		return nil, fmt.Errorf("Chrome/Chromium binary required for pdf/png output: %w", err)
 	}
 
+	rawHTML, err := BuildHTML(m, reg)
+	if err != nil {
+		return nil, err
+	}
+
 	var streamed pngStreamCollector
 	var onPNG func(filename string, pngData []byte, vr *ViewReport) error
 	if wantPNG {
+		streamed.outDir = outDir
 		streamed.viewsDir = filepath.Join(outDir, "views")
+		defer streamed.cleanup()
 		onPNG = streamed.handlePNG
 	}
 
@@ -119,69 +149,132 @@ func Render(ctx context.Context, m *manifest.Manifest, reg *icons.Registry, opts
 	if summary.GeometryReport != nil && !summary.GeometryReport.AllPass() {
 		return summary, &GeometryReportError{
 			Path:   summary.GeometryPath,
-			Report: summary.GeometryReport,
 			Detail: summarizeGeometryFailures(summary.GeometryReport),
 		}
 	}
 	return summary, nil
 }
 
+func safeViewPNGFilename(index int, viewID string) string {
+	var b strings.Builder
+	trimmed := strings.TrimSpace(viewID)
+	b.Grow(len(trimmed))
+	for _, r := range trimmed {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	clean := b.String()
+	for strings.Contains(clean, "..") {
+		clean = strings.ReplaceAll(clean, "..", "_")
+	}
+	clean = strings.Trim(clean, "._")
+	if clean == "" {
+		clean = "view"
+	}
+	return fmt.Sprintf("%02d-%s.png", index, clean)
+}
+
+func validatePNGFilename(name string) error {
+	if name == "" || name == "." || name == ".." {
+		return fmt.Errorf("invalid view PNG filename %q", name)
+	}
+	if strings.ContainsAny(name, `/\`) || strings.ContainsRune(name, 0) || strings.Contains(name, "..") {
+		return fmt.Errorf("invalid view PNG filename %q: path traversal not allowed", name)
+	}
+	if filepath.Base(name) != name {
+		return fmt.Errorf("invalid view PNG filename %q: must be a base filename", name)
+	}
+	if !strings.EqualFold(filepath.Ext(name), ".png") {
+		return fmt.Errorf("invalid view PNG filename %q: must end with .png", name)
+	}
+	return nil
+}
+
 type streamedPNGItem struct {
-	path     string
-	filename string
-	vr       *ViewReport
+	stagePath string
+	filename  string
+	vr        *ViewReport
 }
 
 type pngStreamCollector struct {
+	outDir   string
 	viewsDir string
-	cleaned  bool
-	paths    []string
+	stageDir string
 	items    []streamedPNGItem
 }
 
 func (c *pngStreamCollector) handlePNG(filename string, pngData []byte, vr *ViewReport) error {
-	if !c.cleaned {
-		cleanStalePNGs(c.viewsDir)
-		c.cleaned = true
-	}
-	pngPath := filepath.Join(c.viewsDir, filename)
-	if err := atomicfile.Write(pngPath, pngData, 0o644, 0o755); err != nil {
+	if err := validatePNGFilename(filename); err != nil {
 		return err
 	}
-	c.paths = append(c.paths, pngPath)
-	c.items = append(c.items, streamedPNGItem{path: pngPath, filename: filename, vr: vr})
+	if c.stageDir == "" {
+		if err := os.MkdirAll(c.outDir, 0o755); err != nil {
+			return fmt.Errorf("create output directory %s: %w", c.outDir, err)
+		}
+		dir, err := os.MkdirTemp(c.outDir, ".views-staging-*")
+		if err != nil {
+			return fmt.Errorf("create PNG staging directory: %w", err)
+		}
+		c.stageDir = dir
+	}
+	stagePath := filepath.Join(c.stageDir, filename)
+	if err := atomicfile.Write(stagePath, pngData, 0o644, 0o755); err != nil {
+		return err
+	}
+	for i := range c.items {
+		if c.items[i].filename == filename {
+			c.items[i].stagePath = stagePath
+			c.items[i].vr = vr
+			return nil
+		}
+	}
+	c.items = append(c.items, streamedPNGItem{stagePath: stagePath, filename: filename, vr: vr})
 	return nil
 }
 
-func (c *pngStreamCollector) verifyAll() []ViewReport {
-	var fallbackViews []ViewReport
-	for _, item := range c.items {
-		if item.vr != nil {
-			*item.vr = normalizeViewReport(*item.vr)
-			if item.vr.PNGPath == "" {
-				item.vr.PNGPath = filepath.ToSlash(filepath.Join("views", item.filename))
-			}
-			ValidateViewPNGFile(item.vr, item.path)
-			applyViewDimensionChecks(item.vr)
-			continue
-		}
-		stem := strings.TrimSuffix(item.filename, ".png")
-		fb := normalizeViewReport(ViewReport{
-			ID:      stem,
-			Title:   stem,
-			PNGPath: filepath.ToSlash(filepath.Join("views", item.filename)),
-			Status:  "PASS",
-		})
-		ValidateViewPNGFile(&fb, item.path)
-		applyViewDimensionChecks(&fb)
-		fallbackViews = append(fallbackViews, fb)
+func (c *pngStreamCollector) commit() ([]writtenPNG, []string, error) {
+	if err := os.MkdirAll(c.viewsDir, 0o755); err != nil {
+		return nil, nil, fmt.Errorf("create views directory %s: %w", c.viewsDir, err)
 	}
-	return fallbackViews
+	keep := make(map[string]bool, len(c.items))
+	written := make([]writtenPNG, 0, len(c.items))
+	paths := make([]string, 0, len(c.items))
+	for _, item := range c.items {
+		finalPath := filepath.Join(c.viewsDir, item.filename)
+		if err := os.Rename(item.stagePath, finalPath); err != nil {
+			return nil, nil, fmt.Errorf("commit view PNG %s: %w", item.filename, err)
+		}
+		keep[item.filename] = true
+		paths = append(paths, finalPath)
+		written = append(written, writtenPNG{
+			filename: item.filename,
+			path:     finalPath,
+			vr:       item.vr,
+		})
+	}
+	cleanStalePNGsExcept(c.viewsDir, keep)
+	c.cleanup()
+	slices.Sort(paths)
+	return written, paths, nil
 }
 
-func cleanStalePNGs(viewsDir string) {
+func (c *pngStreamCollector) cleanup() {
+	if c.stageDir != "" {
+		_ = os.RemoveAll(c.stageDir)
+		c.stageDir = ""
+	}
+}
+
+func cleanStalePNGsExcept(viewsDir string, keep map[string]bool) {
 	if existing, err := filepath.Glob(filepath.Join(viewsDir, "*.png")); err == nil {
 		for _, old := range existing {
+			if keep[filepath.Base(old)] {
+				continue
+			}
 			_ = os.Remove(old)
 		}
 	}
@@ -190,6 +283,13 @@ func cleanStalePNGs(viewsDir string) {
 func resolveRenderRunner(opts RenderOptions) (BrowserRunner, string, error) {
 	if opts.Runner != nil {
 		return opts.Runner, opts.ChromePath, nil
+	}
+	if opts.FindRunner != nil {
+		r, err := opts.FindRunner(opts.ChromePath, opts.ConfigChromePath)
+		if err != nil {
+			return nil, "", err
+		}
+		return r, opts.ChromePath, nil
 	}
 	found, err := FindChrome(opts.ChromePath, opts.ConfigChromePath)
 	if err != nil {
@@ -239,6 +339,17 @@ func writeRenderArtifacts(a *renderArtifactContext, summary *RenderSummary) erro
 		if err := finalizePNGAndGeometry(a.outDir, a.out, a.streamed, a.opts.Conservation, a.opts.WriteGeometryReport, summary); err != nil {
 			return err
 		}
+	} else if a.opts.WriteGeometryReport || a.opts.Conservation != nil {
+		views := buildNonPNGViewReports(a.out)
+		if len(views) > 0 || a.opts.Conservation != nil {
+			rep := &GeometryReport{
+				Views:        views,
+				Conservation: normalizeConservationCopy(a.opts.Conservation),
+			}
+			if err := finalizeGeometryReport(a.outDir, rep, a.opts.WriteGeometryReport, summary); err != nil {
+				return err
+			}
+		}
 	}
 
 	if a.wantPDF {
@@ -252,6 +363,13 @@ func writeRenderArtifacts(a *renderArtifactContext, summary *RenderSummary) erro
 	return nil
 }
 
+type writtenPNG struct {
+	filename string
+	path     string
+	data     []byte
+	vr       *ViewReport
+}
+
 func finalizePNGAndGeometry(
 	outDir string,
 	out *BrowserOutput,
@@ -260,27 +378,43 @@ func finalizePNGAndGeometry(
 	writeReport bool,
 	summary *RenderSummary,
 ) error {
-	var rep *GeometryReport
-	if len(streamed.paths) > 0 {
-		fallbackViews := streamed.verifyAll()
-		slices.Sort(streamed.paths)
-		summary.PNGPaths = streamed.paths
-		rep = buildStreamedGeometryReport(out, fallbackViews, conservation)
+	var (
+		written []writtenPNG
+		paths   []string
+		err     error
+	)
+	if len(streamed.items) > 0 {
+		written, paths, err = streamed.commit()
 	} else {
-		var err error
-		rep, err = writeBufferedPNGsAndBuildReport(outDir, out, conservation, summary)
-		if err != nil {
-			return err
-		}
+		written, paths, err = writeBufferedPNGs(filepath.Join(outDir, "views"), out.PNGs)
 	}
+	if err != nil {
+		return err
+	}
+	summary.PNGPaths = paths
+
+	views := buildVerifiedViewReports(out, written)
+	if len(views) == 0 && conservation == nil {
+		return nil
+	}
+	rep := &GeometryReport{
+		Views:        views,
+		Conservation: normalizeConservationCopy(conservation),
+	}
+	return finalizeGeometryReport(outDir, rep, writeReport, summary)
+}
+
+func finalizeGeometryReport(outDir string, rep *GeometryReport, writeReport bool, summary *RenderSummary) error {
 	if rep == nil {
 		return nil
+	}
+	if rep.Views == nil {
+		rep.Views = []ViewReport{}
 	}
 	summary.GeometryReport = rep
 	if !writeReport {
 		return nil
 	}
-
 	repBytes, err := json.MarshalIndent(rep, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal geometry report: %w", err)
@@ -294,103 +428,137 @@ func finalizePNGAndGeometry(
 	return nil
 }
 
-func buildStreamedGeometryReport(out *BrowserOutput, fallbackViews []ViewReport, conservation *manifest.ConservationReport) *GeometryReport {
-	var views []ViewReport
-	if len(out.Result.ViewReports) > 0 {
-		views = make([]ViewReport, len(out.Result.ViewReports))
-		for i, vr := range out.Result.ViewReports {
-			views[i] = normalizeViewReport(vr)
+func writeBufferedPNGs(viewsDir string, pngs map[string][]byte) ([]writtenPNG, []string, error) {
+	names := make([]string, 0, len(pngs))
+	for name := range pngs {
+		if err := validatePNGFilename(name); err != nil {
+			return nil, nil, err
 		}
-	} else {
-		views = fallbackViews
-	}
-	if len(views) == 0 {
-		return nil
-	}
-	return &GeometryReport{
-		Views:        views,
-		Conservation: normalizeConservationCopy(conservation),
-	}
-}
-
-func writeBufferedPNGsAndBuildReport(
-	outDir string,
-	out *BrowserOutput,
-	conservation *manifest.ConservationReport,
-	summary *RenderSummary,
-) (*GeometryReport, error) {
-	viewsDir := filepath.Join(outDir, "views")
-	cleanStalePNGs(viewsDir)
-
-	names := make([]string, 0, len(out.PNGs))
-	for name := range out.PNGs {
 		names = append(names, name)
 	}
 	slices.Sort(names)
+
+	keep := make(map[string]bool, len(names))
+	written := make([]writtenPNG, 0, len(names))
+	paths := make([]string, 0, len(names))
 	for _, name := range names {
 		pngPath := filepath.Join(viewsDir, name)
-		if err := atomicfile.Write(pngPath, out.PNGs[name], 0o644, 0o755); err != nil {
-			return nil, err
+		if err := atomicfile.Write(pngPath, pngs[name], 0o644, 0o755); err != nil {
+			return nil, nil, err
 		}
-		summary.PNGPaths = append(summary.PNGPaths, pngPath)
+		keep[name] = true
+		paths = append(paths, pngPath)
+		written = append(written, writtenPNG{
+			filename: name,
+			path:     pngPath,
+			data:     pngs[name],
+		})
 	}
-
-	var views []ViewReport
-	if len(out.Result.ViewReports) > 0 {
-		views = buildReportedViewReports(out, names)
-	} else if len(names) > 0 {
-		views = buildFallbackViewReports(out, names)
-	}
-	if len(views) == 0 {
-		return nil, nil
-	}
-	return &GeometryReport{
-		Views:        views,
-		Conservation: normalizeConservationCopy(conservation),
-	}, nil
+	cleanStalePNGsExcept(viewsDir, keep)
+	return written, paths, nil
 }
 
-func buildReportedViewReports(out *BrowserOutput, sortedPNGNames []string) []ViewReport {
-	views := make([]ViewReport, len(out.Result.ViewReports))
-	for i := range views {
-		nvr := normalizeViewReport(out.Result.ViewReports[i])
-		if nvr.PNGPath == "" && i < len(sortedPNGNames) {
-			nvr.PNGPath = filepath.ToSlash(filepath.Join("views", sortedPNGNames[i]))
+func buildVerifiedViewReports(out *BrowserOutput, written []writtenPNG) []ViewReport {
+	slices.SortFunc(written, func(a, b writtenPNG) int {
+		return strings.Compare(a.filename, b.filename)
+	})
+	byName := make(map[string]int, len(written))
+	byPtr := make(map[*ViewReport]int, len(written))
+	for i, w := range written {
+		byName[w.filename] = i
+		if w.vr != nil {
+			byPtr[w.vr] = i
 		}
-		ValidateViewPNGReport(&nvr, findViewPNGBytes(nvr, i, sortedPNGNames, out.PNGs))
+	}
+	matched := make([]bool, len(written))
+
+	views := make([]ViewReport, 0, max(len(out.Result.ViewReports), len(written)))
+	for i := range out.Result.ViewReports {
+		origPtr := &out.Result.ViewReports[i]
+		wIdx := matchWrittenPNG(origPtr, out.Result.ViewReports[i].PNGPath, i, byPtr, byName, matched)
+		nvr := normalizeViewReport(out.Result.ViewReports[i])
+		if wIdx >= 0 {
+			matched[wIdx] = true
+			w := written[wIdx]
+			if nvr.PNGPath == "" {
+				nvr.PNGPath = filepath.ToSlash(filepath.Join("views", w.filename))
+			}
+			verifyWrittenPNG(&nvr, w)
+		} else {
+			ValidateViewPNGReport(&nvr, nil)
+		}
+		applyViewDimensionChecks(&nvr)
+		out.Result.ViewReports[i] = nvr
+		views = append(views, nvr)
+	}
+
+	for i, w := range written {
+		if matched[i] {
+			continue
+		}
+		var nvr ViewReport
+		if w.vr != nil {
+			nvr = normalizeViewReport(*w.vr)
+			if nvr.PNGPath == "" {
+				nvr.PNGPath = filepath.ToSlash(filepath.Join("views", w.filename))
+			}
+		} else {
+			stem := strings.TrimSuffix(w.filename, filepath.Ext(w.filename))
+			nvr = normalizeViewReport(ViewReport{
+				ID:      stem,
+				Title:   stem,
+				PNGPath: filepath.ToSlash(filepath.Join("views", w.filename)),
+				Status:  "PASS",
+			})
+		}
+		verifyWrittenPNG(&nvr, w)
+		applyViewDimensionChecks(&nvr)
+		views = append(views, nvr)
+	}
+	return views
+}
+
+func matchWrittenPNG(
+	origPtr *ViewReport,
+	pngPath string,
+	idx int,
+	byPtr map[*ViewReport]int,
+	byName map[string]int,
+	matched []bool,
+) int {
+	if wIdx, ok := byPtr[origPtr]; ok && !matched[wIdx] {
+		return wIdx
+	}
+	if pngPath != "" {
+		base := filepath.Base(pngPath)
+		if validatePNGFilename(base) == nil {
+			if wIdx, ok := byName[base]; ok && !matched[wIdx] {
+				return wIdx
+			}
+		}
+	}
+	if idx < len(matched) && !matched[idx] {
+		return idx
+	}
+	return -1
+}
+
+func verifyWrittenPNG(vr *ViewReport, w writtenPNG) {
+	if len(w.data) > 0 {
+		ValidateViewPNGReport(vr, w.data)
+		return
+	}
+	ValidateViewPNGFile(vr, w.path)
+}
+
+func buildNonPNGViewReports(out *BrowserOutput) []ViewReport {
+	views := make([]ViewReport, len(out.Result.ViewReports))
+	for i, vr := range out.Result.ViewReports {
+		nvr := normalizeViewReport(vr)
 		applyViewDimensionChecks(&nvr)
 		views[i] = nvr
 	}
 	return views
-}
-
-func buildFallbackViewReports(out *BrowserOutput, sortedPNGNames []string) []ViewReport {
-	views := make([]ViewReport, len(sortedPNGNames))
-	for i, name := range sortedPNGNames {
-		stem := strings.TrimSuffix(name, ".png")
-		vr := normalizeViewReport(ViewReport{
-			ID:      stem,
-			Title:   stem,
-			PNGPath: filepath.ToSlash(filepath.Join("views", name)),
-			Status:  "PASS",
-		})
-		ValidateViewPNGReport(&vr, out.PNGs[name])
-		applyViewDimensionChecks(&vr)
-		views[i] = vr
-	}
-	return views
-}
-
-func findViewPNGBytes(vr ViewReport, idx int, sortedPNGNames []string, pngs map[string][]byte) []byte {
-	if vr.PNGPath != "" {
-		if b, ok := pngs[filepath.Base(vr.PNGPath)]; ok {
-			return b
-		}
-	}
-	if idx < len(sortedPNGNames) {
-		return pngs[sortedPNGNames[idx]]
-	}
-	return nil
 }
 
 func parseFormats(formats []Format) (pdf, png, html bool, err error) {

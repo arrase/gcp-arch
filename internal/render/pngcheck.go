@@ -93,7 +93,7 @@ func applyPNGVerificationToReport(vr *ViewReport, w, h int, issues []string) {
 	if w > 0 && h > 0 && (vr.WidthPx == 0 || vr.HeightPx == 0) {
 		vr.WidthPx = w
 		vr.HeightPx = h
-		vr.AspectRatio = math.Round((float64(w)/float64(h))*1000) / 1000
+		vr.AspectRatio = roundedAspectRatio(w, h)
 	}
 	for _, msg := range issues {
 		recordViewFailure(vr, msg)
@@ -177,7 +177,6 @@ func runStreamingPass(rs io.Reader, vr *ViewReport, knownBG color.NRGBA, hasKnow
 	if err != nil {
 		return nil, fmt.Errorf("init zlib: %w", err)
 	}
-	defer func() { _ = zr.Close() }()
 
 	an := newPNGRowAnalyzer(hdr.width, hdr.height, vr, knownBG, hasKnownBG)
 	bufA := make([]byte, 1+rowBytes)
@@ -308,6 +307,8 @@ func readCheckedChunk(br *bufio.Reader, typ string, length uint32) ([]byte, erro
 	return payload, nil
 }
 
+const maxPNGDimension = 65536
+
 func parseIHDRChunk(br *bufio.Reader, length uint32, hdr *pngHeader) error {
 	if length != 13 {
 		return fmt.Errorf("invalid IHDR length %d", length)
@@ -316,11 +317,12 @@ func parseIHDRChunk(br *bufio.Reader, length uint32, hdr *pngHeader) error {
 	if err != nil {
 		return err
 	}
-	w := int(binary.BigEndian.Uint32(data[0:4]))
-	h := int(binary.BigEndian.Uint32(data[4:8]))
-	if w <= 0 || h <= 0 {
-		return fmt.Errorf("invalid png dimensions %dx%d", w, h)
+	rawW := binary.BigEndian.Uint32(data[0:4])
+	rawH := binary.BigEndian.Uint32(data[4:8])
+	if rawW == 0 || rawH == 0 || rawW > 0x7fffffff || rawH > 0x7fffffff || rawW > maxPNGDimension || rawH > maxPNGDimension {
+		return fmt.Errorf("invalid png dimensions %dx%d", rawW, rawH)
 	}
+	w, h := int(rawW), int(rawH)
 	bitDepth := data[8]
 	colorType := data[9]
 	compression := data[10]
@@ -387,16 +389,24 @@ func parseTRNSChunk(br *bufio.Reader, length uint32, hdr *pngHeader) error {
 		if len(data) != 2 {
 			return fmt.Errorf("invalid grayscale tRNS length %d", len(data))
 		}
+		v := binary.BigEndian.Uint16(data)
+		if v > 255 {
+			return fmt.Errorf("grayscale tRNS value %d exceeds 8-bit range", v)
+		}
 		hdr.hasTRNS = true
-		hdr.trnsGray = uint8(binary.BigEndian.Uint16(data))
+		hdr.trnsGray = uint8(v)
 	case 2:
 		if len(data) != 6 {
 			return fmt.Errorf("invalid RGB tRNS length %d", len(data))
 		}
+		r := binary.BigEndian.Uint16(data[0:2])
+		g := binary.BigEndian.Uint16(data[2:4])
+		b := binary.BigEndian.Uint16(data[4:6])
+		if r > 255 || g > 255 || b > 255 {
+			return fmt.Errorf("RGB tRNS value (%d,%d,%d) exceeds 8-bit range", r, g, b)
+		}
 		hdr.hasTRNS = true
-		hdr.trnsR = uint8(binary.BigEndian.Uint16(data[0:2]))
-		hdr.trnsG = uint8(binary.BigEndian.Uint16(data[2:4]))
-		hdr.trnsB = uint8(binary.BigEndian.Uint16(data[4:6]))
+		hdr.trnsR, hdr.trnsG, hdr.trnsB = uint8(r), uint8(g), uint8(b)
 	case 3:
 		if len(data) > hdr.paletteLen {
 			return fmt.Errorf("tRNS exceeds palette size")
@@ -411,10 +421,13 @@ func parseTRNSChunk(br *bufio.Reader, length uint32, hdr *pngHeader) error {
 }
 
 type idatStreamReader struct {
-	r    *bufio.Reader
-	rem  uint32
-	crc  hash.Hash32
-	done bool
+	r       *bufio.Reader
+	rem     uint32
+	crc     hash.Hash32
+	done    bool
+	nextTyp string
+	nextLen uint32
+	hasNext bool
 }
 
 func (s *idatStreamReader) Read(p []byte) (int, error) {
@@ -445,18 +458,19 @@ func (s *idatStreamReader) verifyAndAdvance() error {
 	if err := s.verifyChunkCRC(); err != nil {
 		return err
 	}
-	var hdr [8]byte
-	if _, err := io.ReadFull(s.r, hdr[:]); err != nil {
+	typ, length, rawType, err := readPNGChunkHeader(s.r)
+	if err != nil {
 		return fmt.Errorf("read next png chunk after IDAT: %w", err)
 	}
-	length := binary.BigEndian.Uint32(hdr[:4])
-	typ := string(hdr[4:8])
 	if typ == "IDAT" {
 		s.crc.Reset()
-		_, _ = s.crc.Write(hdr[4:8])
+		_, _ = s.crc.Write(rawType[:])
 		s.rem = length
 		return nil
 	}
+	s.nextTyp = typ
+	s.nextLen = length
+	s.hasNext = true
 	s.done = true
 	return nil
 }
@@ -473,17 +487,63 @@ func (s *idatStreamReader) verifyChunkCRC() error {
 }
 
 func (s *idatStreamReader) finish() error {
-	if s.done {
-		return nil
-	}
-	if s.rem > 0 {
-		if _, err := io.CopyN(s.crc, s.r, int64(s.rem)); err != nil {
-			return fmt.Errorf("drain IDAT payload: %w", err)
+	for !s.done {
+		if s.rem > 0 {
+			if _, err := io.CopyN(s.crc, s.r, int64(s.rem)); err != nil {
+				return fmt.Errorf("drain IDAT payload: %w", err)
+			}
+			s.rem = 0
 		}
-		s.rem = 0
+		if err := s.verifyAndAdvance(); err != nil {
+			return err
+		}
 	}
-	s.done = true
-	return s.verifyChunkCRC()
+	if !s.hasNext {
+		return fmt.Errorf("missing IEND chunk")
+	}
+	typ, length := s.nextTyp, s.nextLen
+	for {
+		if typ == "IEND" {
+			if length != 0 {
+				return fmt.Errorf("invalid IEND length %d", length)
+			}
+			_, err := readCheckedChunk(s.r, "IEND", 0)
+			return err
+		}
+		if typ == "IDAT" {
+			return fmt.Errorf("non-consecutive IDAT chunk")
+		}
+		if _, err := io.CopyN(io.Discard, s.r, int64(length)+4); err != nil {
+			return fmt.Errorf("skip trailing chunk %q: %w", typ, err)
+		}
+		var err error
+		typ, length, _, err = readPNGChunkHeader(s.r)
+		if err != nil {
+			return fmt.Errorf("missing IEND chunk: %w", err)
+		}
+	}
+}
+
+func paethPredictor(a, b, c uint8) uint8 {
+	pa := int(b) - int(c)
+	pb := int(a) - int(c)
+	pc := pa + pb
+	if pa < 0 {
+		pa = -pa
+	}
+	if pb < 0 {
+		pb = -pb
+	}
+	if pc < 0 {
+		pc = -pc
+	}
+	if pa <= pb && pa <= pc {
+		return a
+	}
+	if pb <= pc {
+		return b
+	}
+	return c
 }
 
 func unfilterScanline(filterType byte, cur, prev []byte, bpp int) error {
@@ -510,25 +570,12 @@ func unfilterScanline(filterType byte, cur, prev []byte, bpp int) error {
 		for i := bpp; i < n; i++ {
 			cur[i] += uint8((int(cur[i-bpp]) + int(prev[i])) >> 1)
 		}
-	case 4: // Paeth (branchless RFC 2083 predictor to keep tight loops fast and branch-free)
+	case 4: // Paeth (RFC 2083 predictor)
 		for i := range bpp {
 			cur[i] += prev[i]
 		}
 		for i := bpp; i < n; i++ {
-			a, b, c := int32(cur[i-bpp]), int32(prev[i]), int32(prev[i-bpp])
-			pa := b - c
-			pb := a - c
-			pc := pa + pb
-			ma := pa >> 31
-			pa = (pa ^ ma) - ma
-			mb := pb >> 31
-			pb = (pb ^ mb) - mb
-			mc := pc >> 31
-			pc = (pc ^ mc) - mc
-			useA := ((pa - pb - 1) & (pa - pc - 1)) >> 31
-			useB := ^useA & ((pb - pc - 1) >> 31)
-			useC := ^(useA | useB)
-			cur[i] += uint8((a & useA) | (b & useB) | (c & useC))
+			cur[i] += paethPredictor(cur[i-bpp], prev[i], prev[i-bpp])
 		}
 	default:
 		return fmt.Errorf("invalid PNG filter type %d", filterType)
@@ -604,9 +651,13 @@ func (c *bgSampleCollector) sampleRing(y int, cur []byte, hdr *pngHeader, inset,
 }
 
 func (c *bgSampleCollector) dominant() color.NRGBA {
+	return dominantPackedColor(c.counts)
+}
+
+func dominantPackedColor(counts map[uint32]int) color.NRGBA {
 	var bestKey uint32
 	bestCount := -1
-	for k, cnt := range c.counts {
+	for k, cnt := range counts {
 		if cnt > bestCount || (cnt == bestCount && k < bestKey) {
 			bestCount = cnt
 			bestKey = k
@@ -720,41 +771,6 @@ func (a *pngRowAnalyzer) consumeRow(y int, cur []byte, hdr *pngHeader) {
 }
 
 func (a *pngRowAnalyzer) scanRowContent(cur []byte, hdr *pngHeader) {
-	switch {
-	case hdr.colorType == 6:
-		a.scanRowContentRGBA(cur)
-	case hdr.colorType == 2 && !hdr.hasTRNS:
-		a.scanRowContentRGB(cur)
-	default:
-		a.scanRowContentGeneric(cur, hdr)
-	}
-}
-
-func (a *pngRowAnalyzer) scanRowContentRGBA(cur []byte) {
-	bg := a.bg
-	byteStep := a.stride * 4
-	for i := 0; i < len(cur); i += byteStep {
-		a.sampled++
-		c := color.NRGBA{R: cur[i], G: cur[i+1], B: cur[i+2], A: cur[i+3]}
-		if c != bg {
-			a.accumulatePixel(c)
-		}
-	}
-}
-
-func (a *pngRowAnalyzer) scanRowContentRGB(cur []byte) {
-	bg := a.bg
-	byteStep := a.stride * 3
-	for i := 0; i < len(cur); i += byteStep {
-		a.sampled++
-		c := color.NRGBA{R: cur[i], G: cur[i+1], B: cur[i+2], A: 255}
-		if c != bg {
-			a.accumulatePixel(c)
-		}
-	}
-}
-
-func (a *pngRowAnalyzer) scanRowContentGeneric(cur []byte, hdr *pngHeader) {
 	bg := a.bg
 	for x := 0; x < a.w; x += a.stride {
 		a.sampled++
@@ -872,18 +888,9 @@ func (a *pngRowAnalyzer) clippedEdges() []string {
 }
 
 func (a *pngRowAnalyzer) buildIssues() []string {
-	var issues []string
-	if a.w < PNGMinWidth || a.h < PNGMinHeight {
-		issues = append(issues, fmt.Sprintf("png_dimensions %dx%d below %dx%d", a.w, a.h, PNGMinWidth, PNGMinHeight))
-	}
+	issues := validatePNGDimensionsAndAR(a.w, a.h, 0)
 	if a.w <= 0 || a.h <= 0 {
 		return issues
-	}
-
-	rawAR := float64(a.w) / float64(a.h)
-	roundedAR := math.Round(rawAR*1000) / 1000
-	if rawAR < PNGMinAspectRatio || rawAR > PNGMaxAspectRatio {
-		issues = append(issues, fmt.Sprintf("aspect_ratio %.3f outside [%.2f, %.2f]", roundedAR, PNGMinAspectRatio, PNGMaxAspectRatio))
 	}
 
 	ftotal := float64(max(1, a.sampled))
@@ -923,15 +930,7 @@ func dominantRowColor(cur []byte, hdr *pngHeader) color.NRGBA {
 	for x := 0; x < hdr.width; x += step {
 		counts[packPNGNRGBA(decodeRowPixel(cur, x, hdr))]++
 	}
-	var bestKey uint32
-	bestCount := -1
-	for k, cnt := range counts {
-		if cnt > bestCount || (cnt == bestCount && k < bestKey) {
-			bestCount = cnt
-			bestKey = k
-		}
-	}
-	return unpackPNGNRGBA(bestKey)
+	return dominantPackedColor(counts)
 }
 
 func decodeRowPixel(cur []byte, x int, hdr *pngHeader) color.NRGBA {

@@ -9,39 +9,44 @@ import (
 	"github.com/arrase/gcp-arch/internal/extract"
 )
 
-// permissionEdgeKinds are FactEdge kinds that prove access or identity, not traffic.
-var permissionEdgeKinds = map[extract.FactEdgeKind]bool{
-	extract.EdgeIAMResourceBinding: true,
-	extract.EdgeWorkloadIdentity:   true,
-}
-
 // EvidenceIndex resolves VERIFIED edge evidence against facts.json FactEdges and the manifest's
 // resource ownership. A walk may only pass through URIs owned by its two endpoint components or
-// by no component/container at all (excluded resources), so it can never shortcut a third
-// component or route through a VPC/cluster container.
+// by no component/container/transversal item at all (excluded resources), so it can never
+// shortcut a third component, route through a VPC/cluster container, or launder a walk through a
+// transversal resource such as a ServiceAccount.
 type EvidenceIndex struct {
-	factEdges     map[string]extract.FactEdge
-	sortedEdges   []extract.FactEdge
-	adjByFrom     map[string][]extract.FactEdge
-	owner         map[string]string
-	containerURIs map[string]bool
-	backed        map[string]map[string]bool
+	factEdges       map[string]extract.FactEdge
+	sortedEdges     []extract.FactEdge
+	adjByFrom       map[string][]extract.FactEdge
+	owner           map[string]string
+	containerURIs   map[string]bool
+	transversalURIs map[string]bool
+	backed          map[string]map[string]bool
 }
 
 // NewEvidenceIndex indexes components, containers, and facts edges for evidence checks.
 func NewEvidenceIndex(components []Component, containers []Container, edges []extract.FactEdge) *EvidenceIndex {
 	x := &EvidenceIndex{
-		factEdges:     make(map[string]extract.FactEdge, len(edges)),
-		adjByFrom:     make(map[string][]extract.FactEdge),
-		owner:         make(map[string]string),
-		containerURIs: make(map[string]bool),
-		backed:        make(map[string]map[string]bool, len(components)),
+		factEdges:       make(map[string]extract.FactEdge, len(edges)),
+		adjByFrom:       make(map[string][]extract.FactEdge),
+		owner:           make(map[string]string),
+		containerURIs:   make(map[string]bool),
+		transversalURIs: make(map[string]bool),
+		backed:          make(map[string]map[string]bool, len(components)),
 	}
 	for _, fe := range edges {
+		if fe.ID == "" {
+			fe.ID = extract.EdgeID(fe.Kind, fe.FromURI, fe.ToURI, fe.Detail)
+		}
 		x.factEdges[fe.ID] = fe
 	}
 	x.sortedEdges = slices.SortedFunc(maps.Values(x.factEdges), func(a, b extract.FactEdge) int {
-		return cmp.Or(cmp.Compare(a.FromURI, b.FromURI), cmp.Compare(a.ToURI, b.ToURI), cmp.Compare(a.ID, b.ID))
+		return cmp.Or(
+			cmp.Compare(a.FromURI, b.FromURI),
+			cmp.Compare(a.ToURI, b.ToURI),
+			compareBool(extract.IsPermissionOnlyEdgeKind(a.Kind), extract.IsPermissionOnlyEdgeKind(b.Kind)),
+			cmp.Compare(a.ID, b.ID),
+		)
 	})
 	for _, fe := range x.sortedEdges {
 		if !fe.Heuristic {
@@ -51,6 +56,9 @@ func NewEvidenceIndex(components []Component, containers []Container, edges []ex
 	for _, c := range components {
 		set := make(map[string]bool, len(c.BackedBy))
 		for _, br := range c.BackedBy {
+			if br.URI == "" {
+				continue
+			}
 			set[br.URI] = true
 			x.owner[br.URI] = c.ID
 		}
@@ -58,15 +66,42 @@ func NewEvidenceIndex(components []Component, containers []Container, edges []ex
 	}
 	for _, ct := range containers {
 		for _, br := range ct.BackedBy {
-			x.containerURIs[br.URI] = true
+			if br.URI != "" {
+				x.containerURIs[br.URI] = true
+			}
 		}
 	}
 	return x
 }
 
+// NewEvidenceIndexForManifest indexes components, containers, transversal items, and facts edges
+// for manifest evidence checks. Transversal item URIs are blocked from component-to-component walks.
+func NewEvidenceIndexForManifest(m *Manifest, edges []extract.FactEdge) *EvidenceIndex {
+	if m == nil {
+		return NewEvidenceIndex(nil, nil, edges)
+	}
+	idx := NewEvidenceIndex(m.Components, m.Containers, edges)
+	idx.BlockTransversals(m.TransversalItems)
+	return idx
+}
+
+// BlockTransversals marks every URI backed by items as ineligible on component-to-component walks.
+func (x *EvidenceIndex) BlockTransversals(items []TransversalItem) {
+	if x == nil {
+		return
+	}
+	for _, ti := range items {
+		for _, br := range ti.BackedBy {
+			if br.URI != "" {
+				x.transversalURIs[br.URI] = true
+			}
+		}
+	}
+}
+
 // blocked reports whether uri may not appear on an evidence walk between from and to.
 func (x *EvidenceIndex) blocked(uri, from, to string) bool {
-	if x.containerURIs[uri] {
+	if x.containerURIs[uri] || x.transversalURIs[uri] {
 		return true
 	}
 	owner, owned := x.owner[uri]
@@ -97,7 +132,7 @@ func (x *EvidenceIndex) WalkIssue(e Edge) (code, msg string) {
 			return ErrInvalidEdgeProvenance, fmt.Sprintf("evidence edge %q is heuristic (%s) and can only back an INFERRED edge", id, fe.Kind)
 		}
 		if !x.usable(fe, e.From, e.To) {
-			return ErrInvalidEdgeProvenance, fmt.Sprintf("evidence edge %q passes through a resource owned by another component or a container", id)
+			return ErrInvalidEdgeProvenance, fmt.Sprintf("evidence edge %q passes through a resource owned by another component, a container, or a transversal item", id)
 		}
 		cited = append(cited, fe)
 	}
@@ -112,7 +147,7 @@ func (x *EvidenceIndex) WalkIssue(e Edge) (code, msg string) {
 
 func permissionOnly(edges []extract.FactEdge) bool {
 	for _, fe := range edges {
-		if !permissionEdgeKinds[fe.Kind] {
+		if !extract.IsPermissionOnlyEdgeKind(fe.Kind) {
 			return false
 		}
 	}
@@ -133,9 +168,83 @@ func reconstructWalk(parent map[string]walkStep, cur, lastEdgeID string) []strin
 	return path
 }
 
+type walkState struct {
+	uri        string
+	hasNonPerm bool
+}
+
+type stateWalkStep struct {
+	prev   walkState
+	edgeID string
+}
+
+func reconstructStateWalk(parent map[walkState]stateWalkStep, cur walkState, lastEdgeID string) []string {
+	path := []string{lastEdgeID}
+	for s, ok := parent[cur]; ok; s, ok = parent[s.prev] {
+		path = append(path, s.edgeID)
+	}
+	slices.Reverse(path)
+	return path
+}
+
 // ShortestWalk returns the evidence edge IDs of the shortest usable directed walk from component
-// from to component to, or nil when none exists.
+// from to component to, preferring non-permission-only walks when available, or nil when none exists.
 func (x *EvidenceIndex) ShortestWalk(from, to string) []string {
+	return x.ShortestWalkForFlow(from, to, FlowRuntime)
+}
+
+// ShortestWalkForFlow returns the evidence edge IDs of the shortest usable directed walk from
+// component from to component to for flowKind. When flowKind is not FlowAdmin, a shortest walk
+// containing at least one non-permission-only edge is preferred over permission-only walks; if no
+// such walk exists, it falls back to the shortest usable walk (or nil when none exists).
+func (x *EvidenceIndex) ShortestWalkForFlow(from, to string, flowKind FlowKind) []string {
+	if flowKind != FlowAdmin {
+		if walk := x.shortestNonPermissionWalk(from, to); len(walk) > 0 {
+			return walk
+		}
+	}
+	return x.shortestAnyWalk(from, to)
+}
+
+func (x *EvidenceIndex) shortestNonPermissionWalk(from, to string) []string {
+	starts := slices.Sorted(maps.Keys(x.backed[from]))
+	queue := make([]walkState, 0, len(starts))
+	visited := make(map[walkState]bool, len(starts))
+	parent := make(map[walkState]stateWalkStep)
+	for _, u := range starts {
+		st := walkState{uri: u}
+		visited[st] = true
+		queue = append(queue, st)
+	}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, fe := range x.adjByFrom[cur.uri] {
+			if !x.usable(fe, from, to) {
+				continue
+			}
+			nextHasNonPerm := cur.hasNonPerm || !extract.IsPermissionOnlyEdgeKind(fe.Kind)
+			if x.backed[to][fe.ToURI] {
+				if nextHasNonPerm {
+					return reconstructStateWalk(parent, cur, fe.ID)
+				}
+				continue
+			}
+			if x.backed[from][fe.ToURI] {
+				continue
+			}
+			next := walkState{uri: fe.ToURI, hasNonPerm: nextHasNonPerm}
+			if !visited[next] {
+				visited[next] = true
+				parent[next] = stateWalkStep{prev: cur, edgeID: fe.ID}
+				queue = append(queue, next)
+			}
+		}
+	}
+	return nil
+}
+
+func (x *EvidenceIndex) shortestAnyWalk(from, to string) []string {
 	queue := slices.Sorted(maps.Keys(x.backed[from]))
 	visited := maps.Clone(x.backed[from])
 	parent := make(map[string]walkStep)

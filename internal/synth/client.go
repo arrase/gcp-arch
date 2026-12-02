@@ -118,13 +118,16 @@ func newGenAIClient(ctx context.Context, opts VertexClientOptions) (*genai.Clien
 	}
 
 	creds := opts.Credentials
-	if creds == nil && opts.HTTPClient == nil {
-		var err error
-		creds, err = credentials.DetectDefault(&credentials.DetectOptions{
+	if creds == nil {
+		detected, err := credentials.DetectDefault(&credentials.DetectOptions{
 			Scopes: []string{cloudPlatformScope},
 		})
 		if err != nil {
-			return nil, vertexTarget{}, fmt.Errorf("load Vertex AI credentials (%s): %w", cloudPlatformScope, err)
+			if opts.HTTPClient == nil {
+				return nil, vertexTarget{}, fmt.Errorf("load Vertex AI credentials (%s): %w", cloudPlatformScope, err)
+			}
+		} else {
+			creds = detected
 		}
 	}
 
@@ -228,6 +231,10 @@ func (c *VertexClient) GenerateJSONWithUsage(ctx context.Context, systemPrompt, 
 	}
 	durMs := time.Since(start).Milliseconds()
 
+	if err := checkGenerateResponse(c.model, resp); err != nil {
+		return nil, UsageStats{}, err
+	}
+
 	text := strings.TrimSpace(resp.Text())
 	if text == "" {
 		return nil, UsageStats{}, fmt.Errorf("vertex generate content (%s): empty JSON response", c.model)
@@ -249,6 +256,32 @@ func (c *VertexClient) GenerateJSONWithUsage(ctx context.Context, systemPrompt, 
 	return []byte(text), stats, nil
 }
 
+func checkGenerateResponse(model string, resp *genai.GenerateContentResponse) error {
+	if resp == nil {
+		return fmt.Errorf("vertex generate content (%s): nil response", model)
+	}
+	if pf := resp.PromptFeedback; pf != nil && pf.BlockReason != "" && pf.BlockReason != genai.BlockedReasonUnspecified {
+		if msg := strings.TrimSpace(pf.BlockReasonMessage); msg != "" {
+			return fmt.Errorf("vertex generate content (%s): prompt blocked (%s: %s)", model, pf.BlockReason, msg)
+		}
+		return fmt.Errorf("vertex generate content (%s): prompt blocked (%s)", model, pf.BlockReason)
+	}
+	if len(resp.Candidates) > 0 && resp.Candidates[0] != nil {
+		cand := resp.Candidates[0]
+		switch cand.FinishReason {
+		case "", genai.FinishReasonStop, genai.FinishReasonUnspecified:
+		case genai.FinishReasonMaxTokens:
+			return fmt.Errorf("vertex generate content (%s): response truncated due to %s", model, cand.FinishReason)
+		default:
+			if msg := strings.TrimSpace(cand.FinishMessage); msg != "" {
+				return fmt.Errorf("vertex generate content (%s): generation stopped with finish_reason=%s (%s)", model, cand.FinishReason, msg)
+			}
+			return fmt.Errorf("vertex generate content (%s): generation stopped with finish_reason=%s", model, cand.FinishReason)
+		}
+	}
+	return nil
+}
+
 func (c *VertexClient) doGenerateAttempt(ctx context.Context, contents []*genai.Content, cfg *genai.GenerateContentConfig) (*genai.GenerateContentResponse, error) {
 	attemptCtx, cancel := context.WithTimeout(ctx, c.attemptTimeout)
 	defer cancel()
@@ -258,9 +291,15 @@ func (c *VertexClient) doGenerateAttempt(ctx context.Context, contents []*genai.
 func isRetryableVertexErr(err error) bool {
 	var apiErr genai.APIError
 	if errors.As(err, &apiErr) {
-		return apiErr.Code == http.StatusTooManyRequests ||
-			apiErr.Code == http.StatusServiceUnavailable ||
-			apiErr.Code == http.StatusGatewayTimeout
+		switch apiErr.Code {
+		case http.StatusTooManyRequests,
+			http.StatusInternalServerError,
+			http.StatusBadGateway,
+			http.StatusServiceUnavailable,
+			http.StatusGatewayTimeout:
+			return true
+		}
+		return false
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true

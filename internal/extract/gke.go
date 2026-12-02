@@ -48,7 +48,6 @@ type k8sIngressBackend struct {
 }
 
 type k8sIngressMeta struct {
-	uri                 string
 	clusterURI          string
 	namespace           string
 	projectID           string
@@ -110,7 +109,7 @@ func extractK8sName(canonURI string, data *structpb.Struct) string {
 	if name := strings.TrimSpace(getStringField(getStructField(data, "metadata"), "name")); name != "" {
 		return name
 	}
-	return shortResourceName(canonURI)
+	return ShortResourceName(canonURI)
 }
 
 func (g *gkeState) indexK8sServiceAccount(clusterURI, ns, name string, data *structpb.Struct) {
@@ -154,7 +153,7 @@ func (g *gkeState) indexK8sWorkload(uri, assetType, clusterURI, ns, projID strin
 	podSpec := getStructField(podTemplate, "spec")
 
 	var csql, cmNames []string
-	extractContainerAndInitRefs(podSpec, projID, projIdx, &envRefs, &secRefs, &csql, &cmNames)
+	extractContainerAndInitRefs(podSpec, projID, projIdx, false, &envRefs, &secRefs, &csql, &cmNames)
 	for _, u := range csql {
 		appendUnique(&envRefs, u)
 	}
@@ -206,7 +205,6 @@ func (g *gkeState) indexK8sIngress(uri, clusterURI, ns, projID string, data *str
 	spec := getStructField(data, "spec")
 
 	im := &k8sIngressMeta{
-		uri:        uri,
 		clusterURI: clusterURI,
 		namespace:  ns,
 		projectID:  projID,
@@ -301,62 +299,173 @@ func parseNEGStatusAnnotation(raw string) map[string]string {
 	return out
 }
 
+func sortedK8sObjKeys[V any](m map[k8sObjKey]V) []k8sObjKey {
+	keys := slices.Collect(maps.Keys(m))
+	slices.SortFunc(keys, func(a, b k8sObjKey) int {
+		return cmp.Or(
+			cmp.Compare(a.clusterURI, b.clusterURI),
+			cmp.Compare(a.namespace, b.namespace),
+			cmp.Compare(a.name, b.name),
+		)
+	})
+	return keys
+}
+
 func (g *gkeState) rekey(projIdx map[string]string) {
+	g.rekeyK8sConfigAndSAs(projIdx)
+	g.rekeyK8sWorkloadsAndServices(projIdx)
+	g.rekeyK8sIngressesAndIGs(projIdx)
+}
+
+func (g *gkeState) rekeyK8sConfigAndSAs(projIdx map[string]string) {
 	rekeyKSA := make(map[k8sObjKey]string, len(g.serviceAccounts))
-	for k, v := range g.serviceAccounts {
+	for _, k := range sortedK8sObjKeys(g.serviceAccounts) {
+		v := g.serviceAccounts[k]
 		k.clusterURI = CanonicalizeAIP122(k.clusterURI, projIdx)
-		rekeyKSA[k] = v
+		if rekeyKSA[k] == "" && v != "" {
+			rekeyKSA[k] = v
+		}
 	}
 	g.serviceAccounts = rekeyKSA
 
-	rekeyCMEnv := make(map[k8sObjKey][]string, len(g.configMapEnvRefs))
-	for k, refs := range g.configMapEnvRefs {
-		k.clusterURI = CanonicalizeAIP122(k.clusterURI, projIdx)
-		rekeyCMEnv[k] = canonicalizeSlice(refs, projIdx)
-	}
-	g.configMapEnvRefs = rekeyCMEnv
+	g.configMapEnvRefs = rekeyK8sRefMap(g.configMapEnvRefs, projIdx)
+	g.configMapSecRefs = rekeyK8sRefMap(g.configMapSecRefs, projIdx)
+}
 
-	rekeyCMSec := make(map[k8sObjKey][]string, len(g.configMapSecRefs))
-	for k, refs := range g.configMapSecRefs {
+func rekeyK8sRefMap(src map[k8sObjKey][]string, projIdx map[string]string) map[k8sObjKey][]string {
+	dst := make(map[k8sObjKey][]string, len(src))
+	for _, k := range sortedK8sObjKeys(src) {
+		refs := canonicalizeSlice(src[k], projIdx)
 		k.clusterURI = CanonicalizeAIP122(k.clusterURI, projIdx)
-		rekeyCMSec[k] = canonicalizeSlice(refs, projIdx)
+		for _, r := range refs {
+			appendUniqueMap(dst, k, r)
+		}
 	}
-	g.configMapSecRefs = rekeyCMSec
+	for k := range dst {
+		slices.Sort(dst[k])
+	}
+	return dst
+}
 
+func (g *gkeState) rekeyK8sWorkloadsAndServices(projIdx map[string]string) {
 	rekeyWL := make(map[string]*k8sWorkloadMeta, len(g.workloads))
-	for _, w := range g.workloads {
+	for _, rawURI := range slices.Sorted(maps.Keys(g.workloads)) {
+		w := g.workloads[rawURI]
 		w.uri = CanonicalizeAIP122(w.uri, projIdx)
 		w.clusterURI = CanonicalizeAIP122(w.clusterURI, projIdx)
+		if existing := rekeyWL[w.uri]; existing != nil {
+			mergeK8sWorkload(existing, w)
+			continue
+		}
 		rekeyWL[w.uri] = w
 	}
 	g.workloads = rekeyWL
 
 	rekeySvc := make(map[string]*k8sServiceMeta, len(g.services))
-	for _, s := range g.services {
+	for _, rawURI := range slices.Sorted(maps.Keys(g.services)) {
+		s := g.services[rawURI]
 		s.uri = CanonicalizeAIP122(s.uri, projIdx)
 		s.clusterURI = CanonicalizeAIP122(s.clusterURI, projIdx)
 		s.projectID = mapProject(s.projectID, projIdx)
+		if existing := rekeySvc[s.uri]; existing != nil {
+			mergeK8sService(existing, s)
+			continue
+		}
 		rekeySvc[s.uri] = s
 	}
 	g.services = rekeySvc
+}
 
+func mergeK8sWorkload(dst, src *k8sWorkloadMeta) {
+	dst.serviceAccountName = cmp.Or(dst.serviceAccountName, src.serviceAccountName)
+	if len(src.podLabels) > 0 {
+		if dst.podLabels == nil {
+			dst.podLabels = make(map[string]string, len(src.podLabels))
+		}
+		for k, v := range src.podLabels {
+			if _, exists := dst.podLabels[k]; !exists {
+				dst.podLabels[k] = v
+			}
+		}
+	}
+	for _, cm := range src.configMapNames {
+		appendUnique(&dst.configMapNames, cm)
+	}
+}
+
+func mergeK8sService(dst, src *k8sServiceMeta) {
+	if len(src.selector) > 0 {
+		if dst.selector == nil {
+			dst.selector = make(map[string]string, len(src.selector))
+		}
+		for k, v := range src.selector {
+			if _, exists := dst.selector[k]; !exists {
+				dst.selector[k] = v
+			}
+		}
+	}
+	if len(src.negPorts) > 0 {
+		if dst.negPorts == nil {
+			dst.negPorts = make(map[string]string, len(src.negPorts))
+		}
+		for k, v := range src.negPorts {
+			if _, exists := dst.negPorts[k]; !exists {
+				dst.negPorts[k] = v
+			}
+		}
+	}
+	for _, ip := range src.lbIPs {
+		appendUnique(&dst.lbIPs, ip)
+	}
+	slices.Sort(dst.lbIPs)
+}
+
+func (g *gkeState) rekeyK8sIngressesAndIGs(projIdx map[string]string) {
 	rekeyIng := make(map[string]*k8sIngressMeta, len(g.ingresses))
-	for _, im := range g.ingresses {
-		im.uri = CanonicalizeAIP122(im.uri, projIdx)
+	for _, rawURI := range slices.Sorted(maps.Keys(g.ingresses)) {
+		im := g.ingresses[rawURI]
+		canonURI := CanonicalizeAIP122(rawURI, projIdx)
 		im.clusterURI = CanonicalizeAIP122(im.clusterURI, projIdx)
 		im.projectID = mapProject(im.projectID, projIdx)
-		rekeyIng[im.uri] = im
+		if existing := rekeyIng[canonURI]; existing != nil {
+			mergeK8sIngress(existing, im)
+			continue
+		}
+		rekeyIng[canonURI] = im
 	}
 	g.ingresses = rekeyIng
 
 	rekeyIG := make(map[string][]string, len(g.clusterIGURLs))
-	for cURI, urls := range g.clusterIGURLs {
+	for _, cURI := range slices.Sorted(maps.Keys(g.clusterIGURLs)) {
 		canonC := CanonicalizeAIP122(cURI, projIdx)
-		for _, u := range urls {
+		for _, u := range g.clusterIGURLs[cURI] {
 			appendUniqueMap(rekeyIG, canonC, CanonicalizeAIP122WithService(u, svcCompute, projIdx))
 		}
 	}
+	for k := range rekeyIG {
+		slices.Sort(rekeyIG[k])
+	}
 	g.clusterIGURLs = rekeyIG
+}
+
+func mergeK8sIngress(dst, src *k8sIngressMeta) {
+	for _, h := range src.hosts {
+		appendUnique(&dst.hosts, h)
+	}
+	for _, p := range src.paths {
+		appendUnique(&dst.paths, p)
+	}
+	for _, fr := range src.forwardingRuleNames {
+		appendUnique(&dst.forwardingRuleNames, fr)
+	}
+	for _, be := range src.backends {
+		if !slices.Contains(dst.backends, be) {
+			dst.backends = append(dst.backends, be)
+		}
+	}
+	slices.Sort(dst.hosts)
+	slices.Sort(dst.paths)
+	slices.Sort(dst.forwardingRuleNames)
 }
 
 type gkeNEGTarget struct {
@@ -364,12 +473,37 @@ type gkeNEGTarget struct {
 	port   string
 }
 
+type gkeIngressBackendRef struct {
+	svcURI string
+	detail string
+}
+
+type gkeIngressRef struct {
+	uri      string
+	meta     *k8sIngressMeta
+	backends []gkeIngressBackendRef
+}
+
+type gkeLBIPIndex struct {
+	byVPC       map[string][]string // vpcURI|ip -> svcURIs
+	noVPCByProj map[string][]string // projectID|ip -> svcURIs whose cluster VPC is unknown
+	allByProj   map[string][]string // projectID|ip -> all svcURIs in project (for external LBs)
+}
+
+func newGKELBIPIndex() *gkeLBIPIndex {
+	return &gkeLBIPIndex{
+		byVPC:       make(map[string][]string),
+		noVPCByProj: make(map[string][]string),
+		allByProj:   make(map[string][]string),
+	}
+}
+
 func (st *extractState) resolveGKE() {
 	wlURIs := slices.Sorted(maps.Keys(st.gke.workloads))
 	st.resolveGKEWorkloads(wlURIs)
-	svcByObjKey, negTargetsByProj, lbIPToSvcs := st.resolveGKEServices(wlURIs)
+	svcByObjKey, negTargetsByProj, lbIPs := st.resolveGKEServices(wlURIs)
 	ingressesBySvc, ingressesByFRName := st.resolveGKEIngresses(svcByObjKey)
-	st.resolveGKEForwardingRules(negTargetsByProj, lbIPToSvcs, ingressesBySvc, ingressesByFRName)
+	st.resolveGKEForwardingRules(negTargetsByProj, lbIPs, ingressesBySvc, ingressesByFRName)
 }
 
 func (st *extractState) resolveGKEWorkloads(wlURIs []string) {
@@ -402,8 +536,9 @@ func (st *extractState) resolveGKEWorkloadIdentity(uri string, w *k8sWorkloadMet
 	if gsaEmail == "" {
 		return
 	}
-	gsaURI := st.serviceAccountURI(gsaEmail, asset.projectID)
-	asset.setAttr("service_account", gsaEmail)
+	normEmail := normalizeServiceAccountEmail(gsaEmail, asset.projectID, st.projIdx)
+	gsaURI := st.serviceAccountURI(normEmail, asset.projectID)
+	asset.setAttr("service_account", normEmail)
 	st.referencedURIs[gsaURI] = true
 
 	if st.assetsByURI[gsaURI] != nil {
@@ -413,18 +548,18 @@ func (st *extractState) resolveGKEWorkloadIdentity(uri string, w *k8sWorkloadMet
 	saProj := extractProjectID(gsaURI, nil, st.projIdx)
 	if saProj != "" && !st.inScopeProjects[saProj] {
 		if stubURI := st.registerOutOfScopeProject(saProj, uri, "iam_cross_project"); stubURI != "" {
-			st.addEdge(uri, stubURI, EdgeWorkloadIdentity, "ksa:"+w.namespace+"/"+ksaName+"->"+gsaEmail)
+			st.addEdge(uri, stubURI, EdgeWorkloadIdentity, "ksa:"+w.namespace+"/"+ksaName+"->"+normEmail)
 		}
 		return
 	}
-	st.ensureInScopeServiceAccount(gsaURI, saProj, gsaEmail)
+	st.ensureInScopeServiceAccount(gsaURI, saProj, normEmail)
 	st.addEdge(uri, gsaURI, EdgeWorkloadIdentity, "ksa:"+w.namespace+"/"+ksaName)
 }
 
 func (st *extractState) resolveGKEServices(wlURIs []string) (
 	map[k8sObjKey]*k8sServiceMeta,
 	map[string][]gkeNEGTarget,
-	map[string][]string,
+	*gkeLBIPIndex,
 ) {
 	g := st.gke
 	wlByNS := make(map[k8sNamespaceKey][]*k8sWorkloadMeta)
@@ -436,14 +571,14 @@ func (st *extractState) resolveGKEServices(wlURIs []string) (
 
 	svcByObjKey := make(map[k8sObjKey]*k8sServiceMeta, len(g.services))
 	negTargetsByProj := make(map[string][]gkeNEGTarget)
-	lbIPToSvcs := make(map[string][]string)
+	lbIPs := newGKELBIPIndex()
 
 	for _, uri := range slices.Sorted(maps.Keys(g.services)) {
 		svc := g.services[uri]
 		svcByObjKey[k8sObjKey{clusterURI: svc.clusterURI, namespace: svc.namespace, name: svc.name}] = svc
 
 		if len(svc.lbIPs) > 0 {
-			st.recordServiceLBIPs(uri, svc, lbIPToSvcs)
+			st.recordServiceLBIPs(uri, svc, lbIPs)
 		}
 		for negName, port := range svc.negPorts {
 			k := svc.projectID + "|" + negName
@@ -451,15 +586,25 @@ func (st *extractState) resolveGKEServices(wlURIs []string) (
 		}
 		st.matchServiceSelectorWorkloads(uri, svc, wlByNS[k8sNamespaceKey{clusterURI: svc.clusterURI, namespace: svc.namespace}])
 	}
-	return svcByObjKey, negTargetsByProj, lbIPToSvcs
+	return svcByObjKey, negTargetsByProj, lbIPs
 }
 
-func (st *extractState) recordServiceLBIPs(uri string, svc *k8sServiceMeta, lbIPToSvcs map[string][]string) {
-	if a := st.assetsByURI[uri]; a != nil {
-		a.setAttr("load_balancer_ips", svc.lbIPs)
+func (st *extractState) recordServiceLBIPs(uri string, svc *k8sServiceMeta, lbIPs *gkeLBIPIndex) {
+	svcAsset := st.assetsByURI[uri]
+	if svcAsset != nil {
+		svcAsset.setAttr("load_balancer_ips", svc.lbIPs)
+	}
+	svcVPC := st.assetNetworkURI(svcAsset)
+	if svcVPC == "" && svc.clusterURI != "" {
+		svcVPC = st.assetNetworkURI(st.assetsByURI[svc.clusterURI])
 	}
 	for _, ip := range svc.lbIPs {
-		appendUniqueMap(lbIPToSvcs, svc.projectID+"|"+ip, uri)
+		appendUniqueMap(lbIPs.allByProj, svc.projectID+"|"+ip, uri)
+		if svcVPC != "" {
+			appendUniqueMap(lbIPs.byVPC, svcVPC+"|"+ip, uri)
+		} else {
+			appendUniqueMap(lbIPs.noVPCByProj, svc.projectID+"|"+ip, uri)
+		}
 	}
 }
 
@@ -478,17 +623,14 @@ func (st *extractState) matchServiceSelectorWorkloads(uri string, svc *k8sServic
 
 func (st *extractState) resolveGKEIngresses(svcByObjKey map[k8sObjKey]*k8sServiceMeta) (
 	map[string][]*k8sIngressMeta,
-	map[string][]*k8sIngressMeta,
+	map[string][]gkeIngressRef,
 ) {
 	ingressesBySvc := make(map[string][]*k8sIngressMeta)
-	ingressesByFRName := make(map[string][]*k8sIngressMeta)
+	ingressesByFRName := make(map[string][]gkeIngressRef)
 	for _, ingURI := range slices.Sorted(maps.Keys(st.gke.ingresses)) {
 		im := st.gke.ingresses[ingURI]
 		attachIngressAttrs(st.assetsByURI[ingURI], im.hosts, im.paths)
-		for _, frName := range im.forwardingRuleNames {
-			k := im.projectID + "|" + frName
-			ingressesByFRName[k] = append(ingressesByFRName[k], im)
-		}
+		var resolvedBackends []gkeIngressBackendRef
 		for _, be := range im.backends {
 			svc := svcByObjKey[k8sObjKey{clusterURI: im.clusterURI, namespace: im.namespace, name: be.serviceName}]
 			if svc == nil {
@@ -500,6 +642,12 @@ func (st *extractState) resolveGKEIngresses(svcByObjKey map[k8sObjKey]*k8sServic
 			}
 			st.addEdge(ingURI, svc.uri, EdgeK8sIngressBackend, detail)
 			ingressesBySvc[svc.uri] = append(ingressesBySvc[svc.uri], im)
+			resolvedBackends = append(resolvedBackends, gkeIngressBackendRef{svcURI: svc.uri, detail: detail})
+		}
+		ref := gkeIngressRef{uri: ingURI, meta: im, backends: resolvedBackends}
+		for _, frName := range im.forwardingRuleNames {
+			k := im.projectID + "|" + frName
+			ingressesByFRName[k] = append(ingressesByFRName[k], ref)
 		}
 	}
 	return ingressesBySvc, ingressesByFRName
@@ -519,22 +667,24 @@ func attachIngressAttrs(a *ingestedAsset, hosts, paths []string) {
 
 func (st *extractState) resolveGKEForwardingRules(
 	negTargetsByProj map[string][]gkeNEGTarget,
-	lbIPToSvcs map[string][]string,
-	ingressesBySvc, ingressesByFRName map[string][]*k8sIngressMeta,
+	lbIPs *gkeLBIPIndex,
+	ingressesBySvc map[string][]*k8sIngressMeta,
+	ingressesByFRName map[string][]gkeIngressRef,
 ) {
 	for _, a := range st.assets {
-		if a.assetType != "compute.googleapis.com/ForwardingRule" && a.assetType != "compute.googleapis.com/GlobalForwardingRule" {
+		if a.assetType != assetTypeForwardingRule && a.assetType != assetTypeGlobalForwardingRule {
 			continue
 		}
-		st.resolveSingleForwardingRule(a, negTargetsByProj, lbIPToSvcs, ingressesBySvc, ingressesByFRName)
+		st.resolveSingleForwardingRule(a, negTargetsByProj, lbIPs, ingressesBySvc, ingressesByFRName)
 	}
 }
 
 func (st *extractState) resolveSingleForwardingRule(
 	a *ingestedAsset,
 	negTargetsByProj map[string][]gkeNEGTarget,
-	lbIPToSvcs map[string][]string,
-	ingressesBySvc, ingressesByFRName map[string][]*k8sIngressMeta,
+	lbIPs *gkeLBIPIndex,
+	ingressesBySvc map[string][]*k8sIngressMeta,
+	ingressesByFRName map[string][]gkeIngressRef,
 ) {
 	tr := st.traceForwardingRule(a)
 	if tr.tls {
@@ -550,8 +700,8 @@ func (st *extractState) resolveSingleForwardingRule(
 	}
 
 	linkedSvcs := st.linkForwardingRuleNEGs(a, tr.backends, negTargetsByProj)
-	st.linkForwardingRuleL4IP(a, lbIPToSvcs, linkedSvcs)
-	collectForwardingRuleIngresses(a, ingressesByFRName, ingressesBySvc, linkedSvcs, &hosts, &paths)
+	st.linkForwardingRuleL4IP(a, lbIPs, linkedSvcs)
+	st.linkAndCollectForwardingRuleIngresses(a, ingressesByFRName, ingressesBySvc, linkedSvcs, &hosts, &paths)
 
 	slices.Sort(hosts)
 	slices.Sort(paths)
@@ -579,7 +729,7 @@ func (st *extractState) linkForwardingRuleNEGGroup(
 	if negProj == "" {
 		negProj = a.projectID
 	}
-	matches := negTargetsByProj[negProj+"|"+shortResourceName(grpURI)]
+	matches := negTargetsByProj[negProj+"|"+ShortResourceName(grpURI)]
 	if len(matches) == 0 {
 		return
 	}
@@ -593,12 +743,19 @@ func (st *extractState) linkForwardingRuleNEGGroup(
 	}
 }
 
-func (st *extractState) linkForwardingRuleL4IP(a *ingestedAsset, lbIPToSvcs map[string][]string, linkedSvcs map[string]bool) {
+func (st *extractState) linkForwardingRuleL4IP(a *ingestedAsset, lbIPs *gkeLBIPIndex, linkedSvcs map[string]bool) {
 	ip := getAttrString(a.attrs, "ip_address")
 	if ip == "" {
 		return
 	}
-	for _, svcURI := range lbIPToSvcs[a.projectID+"|"+ip] {
+	var candidates []string
+	if frVPC := st.assetNetworkURI(a); frVPC != "" {
+		candidates = append(candidates, lbIPs.byVPC[frVPC+"|"+ip]...)
+		candidates = append(candidates, lbIPs.noVPCByProj[a.projectID+"|"+ip]...)
+	} else {
+		candidates = lbIPs.allByProj[a.projectID+"|"+ip]
+	}
+	for _, svcURI := range candidates {
 		if !linkedSvcs[svcURI] {
 			linkedSvcs[svcURI] = true
 			st.addEdge(a.uri, svcURI, EdgeK8sIngressBackend, "L4:"+ip)
@@ -606,9 +763,10 @@ func (st *extractState) linkForwardingRuleL4IP(a *ingestedAsset, lbIPToSvcs map[
 	}
 }
 
-func collectForwardingRuleIngresses(
+func (st *extractState) linkAndCollectForwardingRuleIngresses(
 	a *ingestedAsset,
-	ingressesByFRName, ingressesBySvc map[string][]*k8sIngressMeta,
+	ingressesByFRName map[string][]gkeIngressRef,
+	ingressesBySvc map[string][]*k8sIngressMeta,
 	linkedSvcs map[string]bool,
 	hosts, paths *[]string,
 ) {
@@ -620,8 +778,18 @@ func collectForwardingRuleIngresses(
 			appendUnique(paths, p)
 		}
 	}
-	for _, im := range ingressesByFRName[a.projectID+"|"+shortResourceName(a.uri)] {
-		collect(im)
+	for _, ref := range ingressesByFRName[a.projectID+"|"+ShortResourceName(a.uri)] {
+		collect(ref.meta)
+		if len(ref.backends) > 0 {
+			for _, be := range ref.backends {
+				if !linkedSvcs[be.svcURI] {
+					linkedSvcs[be.svcURI] = true
+					st.addEdge(a.uri, be.svcURI, EdgeK8sIngressBackend, be.detail)
+				}
+			}
+		} else if len(linkedSvcs) == 0 && st.assetsByURI[ref.uri] != nil {
+			st.addEdge(a.uri, ref.uri, EdgeK8sIngressBackend, "ingress")
+		}
 	}
 	for _, svcURI := range slices.Sorted(maps.Keys(linkedSvcs)) {
 		for _, im := range ingressesBySvc[svcURI] {

@@ -296,20 +296,24 @@ func TestHeadlessChromeNestedFlexboxContainerStyling(t *testing.T) {
 		VPCBorder string `json:"vpcBorder"`
 		PSABorder string `json:"psaBorder"`
 		GKEBg     string `json:"gkeBg"`
-		Depth     string `json:"depth"`
+		Depth     int    `json:"depth"`
 	}
 	got := evalRoutedPage[styles](t, chromePath, raw, `window.__GCP_ARCH_RENDER_PROMISE__.then(r => {
 		const box = id => document.querySelector('.arch-box[data-container-id="' + id + '"]');
 		const s = id => getComputedStyle(box(id));
+		let depth = 0;
+		for (let p = box('gke'); p; p = p.parentElement) {
+			if (p.classList && p.classList.contains('arch-box')) depth++;
+		}
 		return {
 			ok: r.ok,
 			vpcBorder: s('vpc').borderTopStyle,
 			psaBorder: s('psa').borderTopStyle,
 			gkeBg: s('gke').backgroundColor,
-			depth: box('gke').dataset.depth
+			depth
 		};
 	})`)
-	if !got.OK || got.VPCBorder != "solid" || got.PSABorder != "dashed" || got.Depth != "7" || got.GKEBg != "rgb(239, 246, 255)" {
+	if !got.OK || got.VPCBorder != "solid" || got.PSABorder != "dashed" || got.Depth != 7 || got.GKEBg != "rgb(239, 246, 255)" {
 		t.Fatalf("nested flexbox styling mismatch: %+v", got)
 	}
 }
@@ -901,7 +905,7 @@ func TestPrepareComponentCardDeduplicatesSubtitleTokens(t *testing.T) {
 		Subtitle: "Private Cloud Run Cohort (5 Services) (5x) (5x) (5x) (5x) (5x)",
 		IconKey:  "cloud_run",
 	}
-	card := resolveComponentCard(c, manifest.Placement{ComponentID: "cohort_1", Column: 1}, 0)
+	card := resolveComponentCardForView(c, manifest.Placement{ComponentID: "cohort_1", Column: 1}, 0, false)
 	want := "Private Cloud Run Cohort (5 Services) (5x)"
 	if card.Subtitle != want {
 		t.Fatalf("resolveComponentCard Subtitle = %q, want %q", card.Subtitle, want)
@@ -1268,8 +1272,8 @@ func TestHeadlessChromeGenTestDenseManagedWrappingAndSub20BusBundling(t *testing
 	// Verify PrepareDocument splits connected lanes from disconnected orphan shelf and configures wrapping.
 	doc := mustPrepare(t, m, reg)
 	managedNode := findPreparedContainer(doc.Views[0].RootContainers, "managed")
-	if managedNode == nil || managedNode.StackVertical || len(managedNode.OrphanCards) != 62 || managedNode.OrphanCols < 3 {
-		t.Fatalf("expected managed leaf container to place 62 disconnected cards in orphan shelf (>=3 cols, StackVertical=false), got %+v", managedNode)
+	if managedNode == nil || managedNode.LayoutMode == LayoutStackVertical || len(managedNode.OrphanCards) != 62 || managedNode.OrphanCols < 3 {
+		t.Fatalf("expected managed leaf container to place 62 disconnected cards in orphan shelf (>=3 cols, non-stacked), got %+v", managedNode)
 	}
 	connectedSet := map[string]bool{"bq_ds_01": true, "bq_ds_02": true, "bq_ds_03": true}
 	for idx, lane := range managedNode.DirectLanes {
@@ -1278,8 +1282,8 @@ func TestHeadlessChromeGenTestDenseManagedWrappingAndSub20BusBundling(t *testing
 		}
 	}
 	managedNode2 := findPreparedContainer(doc.Views[2].RootContainers, "managed")
-	if managedNode2 == nil || managedNode2.WrapLaneCols < 3 || managedNode2.StackVertical {
-		t.Fatalf("expected all-disconnected managed leaf container in View 2 to wrap lanes (>=3 cols, StackVertical=false), got %+v", managedNode2)
+	if managedNode2 == nil || managedNode2.WrapLaneCols < 3 || managedNode2.LayoutMode == LayoutStackVertical {
+		t.Fatalf("expected all-disconnected managed leaf container in View 2 to wrap lanes (>=3 cols, non-stacked), got %+v", managedNode2)
 	}
 
 	outDir := t.TempDir()

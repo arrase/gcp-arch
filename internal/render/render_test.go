@@ -475,6 +475,9 @@ func testFindChromeDiscovery(t *testing.T) {
 
 func requireChromeForTest(t *testing.T) string {
 	t.Helper()
+	if testing.Short() {
+		t.Skip("skipping real Chrome test in -short mode")
+	}
 	chromePath, err := FindChrome("")
 	if err != nil {
 		if os.Getenv("CI") == "true" {
@@ -1466,7 +1469,7 @@ func TestDeriveRoleTagMappings(t *testing.T) {
 			{Label: "Location", Value: "EU"},
 		},
 	}
-	card := resolveComponentCard(cohortComp, manifest.Placement{ComponentID: "bq_coh", Column: 2}, 0)
+	card := resolveComponentCardForView(cohortComp, manifest.Placement{ComponentID: "bq_coh", Column: 2}, 0, false)
 	if len(card.InlineMeta) != 1 || card.InlineMeta[0].Label != "Location" {
 		t.Fatalf("expected redundant Members InlineMeta stripped on COHORT card, got %+v", card.InlineMeta)
 	}

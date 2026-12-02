@@ -46,7 +46,6 @@ func (e *LayoutCollisionError) Error() string {
 // minimum-dimension, pixel quality, unplaced-label, or conservation checks.
 type GeometryReportError struct {
 	Path   string
-	Report *GeometryReport
 	Detail string
 }
 
@@ -91,6 +90,32 @@ type GeometryReport struct {
 	Conservation *manifest.ConservationReport `json:"conservation,omitempty"`
 }
 
+func roundedAspectRatio(w, h int) float64 {
+	if h <= 0 {
+		return 0
+	}
+	return math.Round((float64(w)/float64(h))*1000) / 1000
+}
+
+// validatePNGDimensionsAndAR enforces minimum PNG dimensions and aspect-ratio bounds against the
+// 3-decimal rounded aspect ratio so pngcheck.go and geometry.go always agree on boundary values.
+func validatePNGDimensionsAndAR(w, h int, ar float64) []string {
+	var issues []string
+	if w < PNGMinWidth || h < PNGMinHeight {
+		issues = append(issues, fmt.Sprintf("png_dimensions %dx%d below %dx%d", w, h, PNGMinWidth, PNGMinHeight))
+	}
+	if w <= 0 || h <= 0 {
+		return issues
+	}
+	if ar == 0 {
+		ar = roundedAspectRatio(w, h)
+	}
+	if ar < PNGMinAspectRatio || ar > PNGMaxAspectRatio {
+		issues = append(issues, fmt.Sprintf("aspect_ratio %.3f outside [%.2f, %.2f]", ar, PNGMinAspectRatio, PNGMaxAspectRatio))
+	}
+	return issues
+}
+
 // CheckViewGeometry validates a single ViewReport's status, layout diagnostics, minimum PNG
 // dimensions, and aspect-ratio bounds, returning any failure descriptions.
 func CheckViewGeometry(vr *ViewReport) []string {
@@ -121,18 +146,7 @@ func checkViewDimensions(vr *ViewReport) []string {
 	if vr.WidthPx <= 0 && vr.HeightPx <= 0 {
 		return nil
 	}
-	ar := vr.AspectRatio
-	if ar == 0 && vr.HeightPx > 0 {
-		ar = math.Round((float64(vr.WidthPx)/float64(vr.HeightPx))*1000) / 1000
-	}
-	var issues []string
-	if vr.WidthPx < PNGMinWidth || vr.HeightPx < PNGMinHeight {
-		issues = append(issues, fmt.Sprintf("png_dimensions %dx%d below %dx%d", vr.WidthPx, vr.HeightPx, PNGMinWidth, PNGMinHeight))
-	}
-	if ar < PNGMinAspectRatio || ar > PNGMaxAspectRatio {
-		issues = append(issues, fmt.Sprintf("aspect_ratio %.3f outside [%.2f, %.2f]", ar, PNGMinAspectRatio, PNGMaxAspectRatio))
-	}
-	return issues
+	return validatePNGDimensionsAndAR(vr.WidthPx, vr.HeightPx, vr.AspectRatio)
 }
 
 // AllPass reports whether every view in the geometry report passed and conservation (if present) passed.
@@ -155,10 +169,27 @@ func summarizeGeometryFailures(rep *GeometryReport) string {
 	var parts []string
 	for i := range rep.Views {
 		v := &rep.Views[i]
-		if len(CheckViewGeometry(v)) > 0 {
-			parts = append(parts, fmt.Sprintf("view %s (%dx%d ar=%.3f status=%s overlaps=%v unplaced=%v)",
-				v.ID, v.WidthPx, v.HeightPx, v.AspectRatio, v.Status, v.Overlaps, v.UnplacedLabels))
+		issues := CheckViewGeometry(v)
+		if len(issues) == 0 {
+			continue
 		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "view %s (%dx%d ar=%.3f issues=[%s]",
+			v.ID, v.WidthPx, v.HeightPx, v.AspectRatio, strings.Join(issues, ", "))
+		if len(v.Overlaps) > 0 {
+			fmt.Fprintf(&b, " overlaps=%v", v.Overlaps)
+		}
+		if len(v.ClippedTexts) > 0 {
+			fmt.Fprintf(&b, " clipped=%v", v.ClippedTexts)
+		}
+		if len(v.OverflowTexts) > 0 {
+			fmt.Fprintf(&b, " overflow=%v", v.OverflowTexts)
+		}
+		if len(v.UnplacedLabels) > 0 {
+			fmt.Fprintf(&b, " unplaced=%v", v.UnplacedLabels)
+		}
+		b.WriteByte(')')
+		parts = append(parts, b.String())
 	}
 	if rep.Conservation != nil && !strings.EqualFold(strings.TrimSpace(rep.Conservation.Status), "PASS") {
 		parts = append(parts, fmt.Sprintf("conservation=%s", rep.Conservation.Status))
@@ -177,19 +208,15 @@ func recordViewFailure(vr *ViewReport, msg string) {
 }
 
 func applyViewDimensionChecks(vr *ViewReport) {
-	if vr.WidthPx == 0 && vr.HeightPx == 0 {
-		return
+	if vr.WidthPx > 0 || vr.HeightPx > 0 {
+		if vr.AspectRatio == 0 && vr.HeightPx > 0 {
+			vr.AspectRatio = roundedAspectRatio(vr.WidthPx, vr.HeightPx)
+		}
+		for _, msg := range validatePNGDimensionsAndAR(vr.WidthPx, vr.HeightPx, vr.AspectRatio) {
+			recordViewFailure(vr, msg)
+		}
 	}
-	if vr.AspectRatio == 0 && vr.HeightPx > 0 {
-		vr.AspectRatio = math.Round((float64(vr.WidthPx)/float64(vr.HeightPx))*1000) / 1000
-	}
-	if vr.WidthPx < PNGMinWidth || vr.HeightPx < PNGMinHeight {
-		recordViewFailure(vr, fmt.Sprintf("png_dimensions %dx%d below %dx%d", vr.WidthPx, vr.HeightPx, PNGMinWidth, PNGMinHeight))
-	}
-	if vr.AspectRatio < PNGMinAspectRatio || vr.AspectRatio > PNGMaxAspectRatio {
-		recordViewFailure(vr, fmt.Sprintf("aspect_ratio %.3f outside [%.2f, %.2f]", vr.AspectRatio, PNGMinAspectRatio, PNGMaxAspectRatio))
-	}
-	if len(vr.UnplacedLabels) > 0 {
+	if len(vr.Overlaps) > 0 || len(vr.ClippedTexts) > 0 || len(vr.OverflowTexts) > 0 || len(vr.UnplacedLabels) > 0 {
 		vr.Status = "FAIL"
 	}
 }
@@ -256,7 +283,7 @@ func updateViewReportGeometryFromPNG(vr *ViewReport, rect ViewRect, w, h int, pn
 	vr.WidthPx = w
 	vr.HeightPx = h
 	if h > 0 {
-		vr.AspectRatio = math.Round((float64(w)/float64(h))*1000) / 1000
+		vr.AspectRatio = roundedAspectRatio(w, h)
 	}
 	if rect.Width > 0 && rect.Height > 0 {
 		sx := float64(w) / rect.Width
@@ -275,16 +302,23 @@ func scaleBoxesToPNG(boxes []Box, sx, sy float64, maxW, maxH int) []Box {
 	fw, fh := float64(maxW), float64(maxH)
 	out := make([]Box, len(boxes))
 	for i, b := range boxes {
-		x := math.Max(0, math.Round(b.X*sx*100)/100)
-		y := math.Max(0, math.Round(b.Y*sy*100)/100)
+		rawX0 := math.Round(b.X*sx*100) / 100
+		rawY0 := math.Round(b.Y*sy*100) / 100
+		rawX1 := math.Round((b.X+b.Width)*sx*100) / 100
+		rawY1 := math.Round((b.Y+b.Height)*sy*100) / 100
+
+		x := math.Max(0, rawX0)
+		y := math.Max(0, rawY0)
 		if x >= fw {
 			x = math.Max(0, fw-1)
 		}
 		if y >= fh {
 			y = math.Max(0, fh-1)
 		}
-		w := math.Max(1, math.Round(b.Width*sx*100)/100)
-		h := math.Max(1, math.Round(b.Height*sy*100)/100)
+		x1 := math.Min(fw, rawX1)
+		y1 := math.Min(fh, rawY1)
+		w := math.Max(1, math.Round((x1-x)*100)/100)
+		h := math.Max(1, math.Round((y1-y)*100)/100)
 		if x+w > fw {
 			w = math.Max(1, fw-x)
 		}

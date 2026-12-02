@@ -1,7 +1,9 @@
 package extract
 
 import (
+	"cmp"
 	"maps"
+	"net"
 	"regexp"
 	"slices"
 	"strings"
@@ -20,7 +22,6 @@ type netIPKey struct {
 }
 
 type tracedBackend struct {
-	backendURI    string
 	backendType   string
 	bucketName    string
 	backendGroups []string
@@ -37,6 +38,7 @@ type tracedForwardingRule struct {
 var (
 	runAppHostRe        = regexp.MustCompile(`^([a-z0-9-]+)-[a-z0-9]{6,}-[a-z]{2}\.a\.run\.app$`)
 	runAppV2HostRe      = regexp.MustCompile(`^([a-z0-9-]+)-(\d+)\.([a-z]+-[a-z]+\d+)\.run\.app$`)
+	cloudFuncHostRe     = regexp.MustCompile(`^([a-z]+-[a-z]+\d+)-([a-z0-9-]+)\.cloudfunctions\.net$`)
 	iamCondResNameRe    = regexp.MustCompile(`resource\.name\s*(?:==|\.startsWith\()\s*["']([^"']+)["']`)
 	publicBuilderMirror = map[string]bool{
 		"cloud-builders":           true,
@@ -182,7 +184,6 @@ func (t *forwardingRuleTracer) finalize() tracedForwardingRule {
 		paths := t.backendPaths[bURI]
 		slices.Sort(paths)
 		t.out.backends = append(t.out.backends, tracedBackend{
-			backendURI:    bURI,
 			backendType:   b.assetType,
 			bucketName:    b.bucketName,
 			backendGroups: b.backendGroups,
@@ -199,12 +200,30 @@ func (st *extractState) suppressGKENodeInfra() {
 	if len(clusterNamesByProj) == 0 {
 		return
 	}
+	// Pass 1: suppress GKE MIGs first so Pass 2 never depends on URI sort order.
 	for _, a := range st.assets {
-		if a.suppressed {
+		if a.suppressed || a.assetType != "compute.googleapis.com/InstanceGroupManager" {
 			continue
 		}
 		if clusters := clusterNamesByProj[a.projectID]; len(clusters) > 0 {
-			st.suppressIfGKENodeAsset(a, clusters, gkeMIGURIs)
+			migURI := normalizeMIGURI(a.uri, st.projIdx)
+			if gkeMIGURIs[migURI] || matchesAnyGKEClusterPrefix(shortResourceName(a.uri), clusters) {
+				a.suppressed = true
+				st.suppressed[a.assetType]++
+				gkeMIGURIs[migURI] = true
+			}
+		}
+	}
+	// Pass 2: suppress worker VMs created by those MIGs or matching GKE cluster metadata/labels/prefixes.
+	for _, a := range st.assets {
+		if a.suppressed || a.assetType != "compute.googleapis.com/Instance" {
+			continue
+		}
+		if clusters := clusterNamesByProj[a.projectID]; len(clusters) > 0 {
+			if isGKEWorkerVM(a, clusters, gkeMIGURIs, st.projIdx) {
+				a.suppressed = true
+				st.suppressed[a.assetType]++
+			}
 		}
 	}
 }
@@ -222,23 +241,6 @@ func (st *extractState) collectGKEClusterNodeInfo() (map[string][]string, map[st
 		}
 	}
 	return clusterNamesByProj, gkeMIGURIs
-}
-
-func (st *extractState) suppressIfGKENodeAsset(a *ingestedAsset, clusters []string, gkeMIGURIs map[string]bool) {
-	switch a.assetType {
-	case "compute.googleapis.com/InstanceGroupManager":
-		migURI := normalizeMIGURI(a.uri, st.projIdx)
-		if gkeMIGURIs[migURI] || matchesAnyGKEClusterPrefix(shortResourceName(a.uri), clusters) {
-			a.suppressed = true
-			st.suppressed[a.assetType]++
-			gkeMIGURIs[migURI] = true
-		}
-	case "compute.googleapis.com/Instance":
-		if isGKEWorkerVM(a, clusters, gkeMIGURIs, st.projIdx) {
-			a.suppressed = true
-			st.suppressed[a.assetType]++
-		}
-	}
 }
 
 func matchesAnyGKEClusterPrefix(name string, clusters []string) bool {
@@ -317,28 +319,35 @@ func (st *extractState) indexVPCConnector(a *ingestedAsset) {
 	}
 }
 
+type vpcPeeringPair struct {
+	from string
+	to   string
+}
+
 // indexVPCPeerings runs a PSA pass before the regular pass so every Private Services Access tenant
 // (servicenetworking peering or tenant-ID convention) is recorded before any peer project can be
 // registered as an out-of-scope stub.
 func (st *extractState) indexVPCPeerings() {
+	inScopePeerings := make(map[vpcPeeringPair][]string)
 	for _, psaPass := range []bool{true, false} {
 		for _, a := range st.assets {
 			if a.suppressed || a.assetType != "compute.googleapis.com/Network" {
 				continue
 			}
 			for _, peer := range a.vpcPeerings {
-				st.indexSingleVPCPeering(a, peer, psaPass)
+				st.indexSingleVPCPeering(a, peer, psaPass, inScopePeerings)
 			}
 		}
 	}
+	st.emitInScopeVPCPeerings(inScopePeerings)
 }
 
-func (st *extractState) indexSingleVPCPeering(a *ingestedAsset, peer vpcPeeringInfo, psaPass bool) {
+func (st *extractState) indexSingleVPCPeering(a *ingestedAsset, peer vpcPeeringInfo, psaPass bool, inScopePeerings map[vpcPeeringPair][]string) {
 	state := strings.ToUpper(strings.TrimSpace(peer.state))
 	if (state != "" && state != "ACTIVE") || peer.network == "" {
 		return
 	}
-	peerURI := normalizeComputeNetworkURI(peer.network, a.projectID, st.projIdx)
+	peerURI := resolveComputeNetworkURI(peer.network, a.projectID, st.projIdx)
 	peerProj := extractProjectID(peerURI, nil, st.projIdx)
 	isPSA := IsPSATenantProject(peerProj) || strings.Contains(strings.ToLower(peer.name), "servicenetworking")
 	if psaPass {
@@ -353,7 +362,8 @@ func (st *extractState) indexSingleVPCPeering(a *ingestedAsset, peer vpcPeeringI
 
 	st.addVPCPeer(a.uri, peerURI)
 	if st.assetsByURI[peerURI] != nil {
-		st.addEdge(min(a.uri, peerURI), max(a.uri, peerURI), EdgeVPCPeering, peer.name)
+		pair := vpcPeeringPair{from: min(a.uri, peerURI), to: max(a.uri, peerURI)}
+		inScopePeerings[pair] = AppendUnique(inScopePeerings[pair], peer.name)
 		return
 	}
 	if peerProj == "" || st.inScopeProjects[peerProj] {
@@ -364,11 +374,22 @@ func (st *extractState) indexSingleVPCPeering(a *ingestedAsset, peer vpcPeeringI
 	}
 }
 
+func (st *extractState) emitInScopeVPCPeerings(inScopePeerings map[vpcPeeringPair][]string) {
+	pairs := slices.Collect(maps.Keys(inScopePeerings))
+	slices.SortFunc(pairs, func(a, b vpcPeeringPair) int {
+		return cmp.Or(cmp.Compare(a.from, b.from), cmp.Compare(a.to, b.to))
+	})
+	for _, pair := range pairs {
+		detail := strings.Join(UniqueSortedStrings(inScopePeerings[pair]), " / ")
+		st.addEdge(pair.from, pair.to, EdgeVPCPeering, detail)
+	}
+}
+
 func (st *extractState) recordPSATenant(vpcURI, peerProj string) {
 	if peerProj == "" {
 		return
 	}
-	st.psaTenants[vpcURI] = peerProj
+	appendUniqueMap(st.psaTenants, vpcURI, peerProj)
 	st.psaProjectSet[peerProj] = true
 	p := st.projects[peerProj]
 	p.ProjectID = peerProj
@@ -385,10 +406,10 @@ func (st *extractState) emitPSAPeeringAndSharedVPC() {
 			continue
 		}
 		vpc := st.assetNetworkURI(a)
+		st.recordSharedVPCHost(a, vpc)
 		if vpc == "" {
 			continue
 		}
-		st.recordSharedVPCHost(a, vpc)
 		switch {
 		case isPSAManagedService(a.assetType):
 			st.emitPSAPeeringEdge(a, vpc)
@@ -398,8 +419,23 @@ func (st *extractState) emitPSAPeeringAndSharedVPC() {
 	}
 }
 
+func (st *extractState) assetSharedVPCHostProject(a *ingestedAsset, vpc string) string {
+	if vpc != "" {
+		return extractProjectID(vpc, nil, st.projIdx)
+	}
+	if sub := getAttrString(a.attrs, "subnet"); sub != "" {
+		if p := extractProjectID(sub, nil, st.projIdx); p != "" {
+			return p
+		}
+	}
+	if subProj := getAttrString(a.attrs, "subnet_project"); subProj != "" {
+		return mapProject(subProj, st.projIdx)
+	}
+	return ""
+}
+
 func (st *extractState) recordSharedVPCHost(a *ingestedAsset, vpc string) {
-	vpcProj := extractProjectID(vpc, nil, st.projIdx)
+	vpcProj := st.assetSharedVPCHostProject(a, vpc)
 	if vpcProj == "" || a.projectID == "" || vpcProj == a.projectID || st.isPSATenant(vpcProj) {
 		return
 	}
@@ -416,9 +452,10 @@ func (st *extractState) recordSharedVPCHost(a *ingestedAsset, vpc string) {
 
 func (st *extractState) emitPSAPeeringEdge(a *ingestedAsset, vpc string) {
 	detail := "servicenetworking-googleapis-com"
-	if tenant := st.psaTenants[vpc]; tenant != "" {
-		detail = "servicenetworking-googleapis-com (" + tenant + ")"
-		a.setAttr("psa_tenant_project", tenant)
+	if tenants := UniqueSortedStrings(st.psaTenants[vpc]); len(tenants) > 0 {
+		joined := strings.Join(tenants, ", ")
+		detail = "servicenetworking-googleapis-com (" + joined + ")"
+		a.setAttr("psa_tenant_project", joined)
 	}
 	if st.assetsByURI[vpc] != nil {
 		st.addEdge(vpc, a.uri, EdgePSAPeering, detail)
@@ -442,7 +479,22 @@ func (st *extractState) attachAlloyDBInstanceIPs() {
 
 func (st *extractState) indexPrivateIPTargets() {
 	for _, a := range st.assets {
-		if a.suppressed || len(a.privateIPs) == 0 {
+		if a.suppressed {
+			continue
+		}
+		for _, nic := range a.nicPrivateIPs {
+			netURI := nic.network
+			if netURI == "" && nic.subnetwork != "" {
+				netURI = st.subnetToVPC[nic.subnetwork]
+			}
+			if netURI == "" {
+				netURI = st.assetNetworkURI(a)
+			}
+			if netURI != "" && nic.ip != "" {
+				appendUniqueMap(st.privateIPTargets, netIPKey{netURI: netURI, ip: nic.ip}, a.uri)
+			}
+		}
+		if len(a.privateIPs) == 0 {
 			continue
 		}
 		netURI := st.assetNetworkURI(a)
@@ -511,7 +563,7 @@ func (st *extractState) assetNetworkURI(a *ingestedAsset) string {
 		return ""
 	}
 	if vpc := getAttrString(a.attrs, "vpc"); vpc != "" {
-		return normalizeComputeNetworkURI(vpc, a.projectID, st.projIdx)
+		return resolveComputeNetworkURI(vpc, a.projectID, st.projIdx)
 	}
 	if sub := getAttrString(a.attrs, "subnet"); sub != "" {
 		if vpc := st.subnetToVPC[sub]; vpc != "" {
@@ -543,17 +595,6 @@ func (st *extractState) parentNetworkURI(a *ingestedAsset) string {
 	return ""
 }
 
-func normalizeComputeNetworkURI(raw, projID string, projIdx map[string]string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
-	if !strings.Contains(s, "/") && projID != "" {
-		return prefixComputeProjects + mapProject(projID, projIdx) + "/global/networks/" + s
-	}
-	return CanonicalizeAIP122WithService(s, svcCompute, projIdx)
-}
-
 func (st *extractState) indexCloudRunHosts() {
 	for _, a := range st.assets {
 		if !isServerlessHTTPAsset(a) {
@@ -569,7 +610,14 @@ func (st *extractState) indexCloudRunHosts() {
 }
 
 func isServerlessHTTPAsset(a *ingestedAsset) bool {
-	return !a.suppressed && (a.assetType == assetTypeRunService || a.assetType == "cloudfunctions.googleapis.com/CloudFunction")
+	return !a.suppressed && (a.assetType == assetTypeRunService || a.assetType == assetTypeCloudFunction)
+}
+
+func stripHostPort(host string) string {
+	if h, port, err := net.SplitHostPort(host); err == nil && IsAllDigits(port) {
+		return h
+	}
+	return host
 }
 
 func (st *extractState) registerCloudRunURL(rawURL, uri string) {
@@ -582,8 +630,18 @@ func (st *extractState) registerCloudRunURL(rawURL, uri string) {
 		st.runHostToURI[low] = uri
 	}
 	trimmed := stripHTTPURLScheme(low)
-	host, _, _ := strings.Cut(trimmed, "/")
+	rawHost, path, _ := strings.Cut(trimmed, "/")
+	host := stripHostPort(rawHost)
 	if host == "" {
+		return
+	}
+	if strings.HasSuffix(host, ".cloudfunctions.net") {
+		if fnName, _, _ := strings.Cut(path, "/"); fnName != "" {
+			key := host + "/" + fnName
+			if _, exists := st.runHostToURI[key]; !exists {
+				st.runHostToURI[key] = uri
+			}
+		}
 		return
 	}
 	if _, exists := st.runHostToURI[host]; !exists {
@@ -592,30 +650,36 @@ func (st *extractState) registerCloudRunURL(rawURL, uri string) {
 }
 
 func (st *extractState) resolveHTTPTarget(rawURL string) string {
-	su := strings.ToLower(SanitizeURL(rawURL))
-	if su == "" {
+	sanitized := SanitizeURL(rawURL)
+	if sanitized == "" {
 		return ""
 	}
+	su := strings.ToLower(sanitized)
 	if uri, ok := st.runHostToURI[su]; ok {
 		return uri
 	}
 	trimmed := stripHTTPURLScheme(su)
-	host, path, _ := strings.Cut(trimmed, "/")
-	if uri, ok := st.runHostToURI[host]; ok && !strings.HasSuffix(host, ".cloudfunctions.net") {
-		return uri
-	}
-	if uri := st.resolveRunAppHost(host); uri != "" {
-		return uri
-	}
-	if strings.HasSuffix(host, ".cloudfunctions.net") && path != "" {
-		fnName, _, _ := strings.Cut(path, "/")
-		if matches := st.runNameToURIs[strings.ToLower(fnName)]; len(matches) == 1 {
-			return matches[0]
+	rawHost, path, _ := strings.Cut(trimmed, "/")
+	host := stripHostPort(rawHost)
+	if !strings.HasSuffix(host, ".cloudfunctions.net") {
+		if uri, ok := st.runHostToURI[host]; ok {
+			return uri
 		}
+		if uri := st.resolveRunAppHost(host); uri != "" {
+			return uri
+		}
+	} else if uri := st.resolveCloudFunctionsHost(host, path); uri != "" {
+		return uri
 	}
-	if strings.Contains(rawURL, ".googleapis.com/") {
-		canon := st.resolveGoogleAPIsResourceURI(CanonicalizeAIP122(SanitizeURL(rawURL), st.projIdx))
-		if a := st.assetsByURI[canon]; a != nil && !a.suppressed {
+	if strings.Contains(su, ".googleapis.com/") {
+		canon := st.resolveGoogleAPIsResourceURI(CanonicalizeAIP122(sanitized, st.projIdx))
+		if a := st.assetsByURI[canon]; a != nil {
+			if a.suppressed {
+				return ""
+			}
+			return canon
+		}
+		if strings.HasPrefix(canon, "//") {
 			return canon
 		}
 	}
@@ -624,17 +688,78 @@ func (st *extractState) resolveHTTPTarget(rawURL string) string {
 
 func (st *extractState) resolveRunAppHost(host string) string {
 	if m := runAppHostRe.FindStringSubmatch(host); len(m) == 2 {
-		if matches := st.runNameToURIs[m[1]]; len(matches) == 1 {
-			return matches[0]
-		}
+		return st.resolveUniqueServerlessName(m[1], "", assetTypeRunService)
 	}
 	if m := runAppV2HostRe.FindStringSubmatch(host); len(m) == 4 {
-		cand := prefixRunProjects + mapProject(m[2], st.projIdx) + segLocations + m[3] + segServices + m[1]
+		mappedProj := mapProject(m[2], st.projIdx)
+		cand := prefixRunProjects + mappedProj + segLocations + m[3] + segServices + m[1]
 		if a := st.assetsByURI[cand]; a != nil && !a.suppressed {
 			return cand
 		}
-		if matches := st.runNameToURIs[m[1]]; len(matches) == 1 {
-			return matches[0]
+		fnCand := "//cloudfunctions.googleapis.com/projects/" + mappedProj + segLocations + m[3] + "/functions/" + m[1]
+		if a := st.assetsByURI[fnCand]; a != nil && !a.suppressed {
+			return fnCand
+		}
+		if !st.inScopeProjects[mappedProj] {
+			return ""
+		}
+		return st.resolveUniqueServerlessName(m[1], mappedProj, assetTypeRunService)
+	}
+	return ""
+}
+
+func (st *extractState) resolveCloudFunctionsHost(host, path string) string {
+	fnName, _, _ := strings.Cut(path, "/")
+	if fnName == "" {
+		return ""
+	}
+	if uri, ok := st.runHostToURI[host+"/"+fnName]; ok {
+		return uri
+	}
+	if m := cloudFuncHostRe.FindStringSubmatch(host); len(m) == 3 {
+		region := m[1]
+		proj := mapProject(m[2], st.projIdx)
+		fnCand := "//cloudfunctions.googleapis.com/projects/" + proj + segLocations + region + "/functions/" + fnName
+		if a := st.assetsByURI[fnCand]; a != nil && !a.suppressed {
+			return fnCand
+		}
+		if !st.inScopeProjects[proj] {
+			return ""
+		}
+		return st.resolveUniqueServerlessName(fnName, proj, assetTypeCloudFunction)
+	}
+	return st.resolveUniqueServerlessName(fnName, "", assetTypeCloudFunction)
+}
+
+// resolveUniqueServerlessName resolves a bare Cloud Run / Cloud Functions name when unambiguous,
+// collapsing a Gen 2 Cloud Function and its same-named backing Cloud Run service in the same
+// (project, location) into a single logical endpoint preferring preferredType.
+func (st *extractState) resolveUniqueServerlessName(name, projFilter, preferredType string) string {
+	raw := st.runNameToURIs[strings.ToLower(name)]
+	if len(raw) == 0 {
+		return ""
+	}
+	type serverlessLocKey struct {
+		proj string
+		loc  string
+	}
+	byLoc := make(map[serverlessLocKey]*ingestedAsset)
+	for _, uri := range raw {
+		a := st.assetsByURI[uri]
+		if a == nil || a.suppressed {
+			continue
+		}
+		if projFilter != "" && a.projectID != projFilter {
+			continue
+		}
+		k := serverlessLocKey{proj: a.projectID, loc: a.location}
+		if prev := byLoc[k]; prev == nil || (a.assetType == preferredType && prev.assetType != preferredType) {
+			byLoc[k] = a
+		}
+	}
+	if len(byLoc) == 1 {
+		for _, a := range byLoc {
+			return a.uri
 		}
 	}
 	return ""
@@ -684,12 +809,15 @@ func normalizeDataformRepoURI(canon string) string {
 
 func (st *extractState) resolveLoadBalancerNonGKEBackends() {
 	for _, a := range st.assets {
-		if a.suppressed || (a.assetType != "compute.googleapis.com/ForwardingRule" && a.assetType != "compute.googleapis.com/GlobalForwardingRule") {
+		if a.suppressed || (a.assetType != assetTypeForwardingRule && a.assetType != assetTypeGlobalForwardingRule) {
 			continue
 		}
 		if a.frTarget != "" && st.lbAssets[a.frTarget] == nil {
-			if tgt := st.assetsByURI[a.frTarget]; tgt != nil && !tgt.suppressed {
-				st.emitTargetEdge(a.uri, tgt.uri, EdgeConfigRef, "forwarding_rule.target", oosConfigRefCrossProject)
+			tgt := st.assetsByURI[a.frTarget]
+			if tgt == nil || !tgt.suppressed {
+				st.emitTargetEdge(a.uri, a.frTarget, EdgeConfigRef, "forwarding_rule.target", oosConfigRefCrossProject)
+			}
+			if a.frBackendSvc == "" {
 				continue
 			}
 		}
@@ -834,13 +962,23 @@ func (st *extractState) findUniqueAssetByDisplayName(assetType, name, projID str
 }
 
 func (st *extractState) resolveCloudSQLRef(targetURI, srcProj string) string {
-	if uri := cloudSQLConnNameToURI(targetURI, st.projIdx); uri != "" {
+	s := strings.TrimSpace(targetURI)
+	if s == "" {
+		return ""
+	}
+	if uri := cloudSQLConnNameToURI(s, st.projIdx); uri != "" {
 		return uri
 	}
-	if !strings.Contains(targetURI, "/") {
-		return prefixSQLProjects + srcProj + segInstances + targetURI
+	if !strings.Contains(s, "/") {
+		if proj, inst, ok := strings.Cut(s, ":"); ok && proj != "" && inst != "" && !strings.Contains(inst, ":") {
+			return prefixSQLProjects + mapProject(proj, st.projIdx) + segInstances + inst
+		}
+		if srcProj != "" {
+			return prefixSQLProjects + mapProject(srcProj, st.projIdx) + segInstances + s
+		}
+		return ""
 	}
-	return CanonicalizeAIP122WithService(targetURI, "sqladmin.googleapis.com", st.projIdx)
+	return CanonicalizeAIP122WithService(s, svcSQLAdmin, st.projIdx)
 }
 
 func (st *extractState) resolveDataStoreIDRef(targetURI, srcProj string) string {
@@ -985,7 +1123,7 @@ func (st *extractState) resolveBigQueryFoldedExternalURIs() {
 func (st *extractState) resolveSingleBigQueryExternalURI(dsURI, ext string) {
 	if hasHTTPURLScheme(ext) {
 		if tgt := st.resolveHTTPTarget(ext); tgt != "" {
-			st.addEdge(dsURI, tgt, EdgeConfigRef, "bq_remote_fn")
+			st.emitTargetEdge(dsURI, tgt, EdgeConfigRef, "bq_remote_fn", oosConfigRefCrossProject)
 		}
 		return
 	}
@@ -1009,7 +1147,7 @@ func (st *extractState) resolveEnvAndSecretRefs() {
 			st.resolveSingleConfigRef(a.uri, a.projectID, srcNet, ref, EdgeConfigRef, oosConfigRefCrossProject)
 		}
 		for _, sec := range a.secretRefs {
-			secURI := stripSecretVersion(CanonicalizeAIP122WithService(sec, "secretmanager.googleapis.com", st.projIdx))
+			secURI, _ := truncateBeforeAny(CanonicalizeAIP122WithService(sec, svcSecretManager, st.projIdx), "/versions/")
 			st.emitTargetEdge(a.uri, secURI, EdgeConfigRef, "secret_ref", oosConfigRefCrossProject)
 		}
 	}
@@ -1019,10 +1157,10 @@ func (st *extractState) resolveCloudBuildRefList(sourceURI, srcProj string, refs
 	// Capture any explicit --project=<id> target in this build so --cluster / run-deploy know target project.
 	targetProjects := extractCloudBuildTargetProjects(refs)
 	for _, ref := range refs {
-		st.resolveSingleCloudBuildRef(sourceURI, srcProj, ref, targetProjects)
+		st.resolveConfigRefWithTargets(sourceURI, srcProj, "", ref, targetProjects, EdgeCloudBuildStepRef, oosCloudBuildDeployFlag)
 	}
 	for _, sec := range secRefs {
-		secURI := stripSecretVersion(CanonicalizeAIP122WithService(sec, "secretmanager.googleapis.com", st.projIdx))
+		secURI, _ := truncateBeforeAny(CanonicalizeAIP122WithService(sec, svcSecretManager, st.projIdx), "/versions/")
 		st.emitTargetEdge(sourceURI, secURI, EdgeCloudBuildStepRef, "secret_ref", oosCloudBuildDeployFlag)
 	}
 }
@@ -1037,37 +1175,6 @@ func extractCloudBuildTargetProjects(refs []string) []string {
 	return targetProjects
 }
 
-func (st *extractState) resolveSingleCloudBuildRef(sourceURI, srcProj, ref string, targetProjects []string) {
-	switch {
-	case strings.HasPrefix(ref, flagProjectPrefix):
-		st.emitOutOfScopeProjectEdge(sourceURI, strings.TrimPrefix(ref, flagProjectPrefix), ref, EdgeCloudBuildStepRef, oosCloudBuildDeployFlag)
-	case strings.HasPrefix(ref, prefixGCR):
-		st.emitOutOfScopeProjectEdge(sourceURI, strings.TrimPrefix(ref, prefixGCR), ref, EdgeCloudBuildStepRef, oosCloudBuildDeployFlag)
-	case strings.HasPrefix(ref, flagClusterPrefix):
-		st.resolveCloudBuildClusterRef(sourceURI, srcProj, strings.TrimPrefix(ref, flagClusterPrefix))
-	case strings.HasPrefix(ref, prefixRunDeploy):
-		if tgt := st.findUniqueAssetByName(assetTypeRunService, strings.TrimPrefix(ref, prefixRunDeploy), srcProj, targetProjects); tgt != "" {
-			st.addEdge(sourceURI, tgt, EdgeCloudBuildStepRef, ref)
-		}
-	default:
-		st.resolveSingleConfigRef(sourceURI, srcProj, "", ref, EdgeCloudBuildStepRef, oosCloudBuildDeployFlag)
-	}
-}
-
-// resolveCloudBuildClusterRef links a bare --cluster name to the single same-named GKE cluster within
-// the step's --project scope (encoded by scopeStepClusterRefs as "<p1,p2>/<name>"), else the build's
-// project, else every scanned project; ambiguous or unknown names emit no edge.
-func (st *extractState) resolveCloudBuildClusterRef(sourceURI, srcProj, val string) {
-	name := val
-	var stepProjects []string
-	if scope, n, scoped := strings.Cut(val, "/"); scoped {
-		name, stepProjects = n, strings.Split(scope, ",")
-	}
-	if tgt := st.findUniqueAssetByName(assetTypeGKECluster, name, srcProj, stepProjects); tgt != "" {
-		st.addEdge(sourceURI, tgt, EdgeCloudBuildStepRef, flagClusterPrefix+name)
-	}
-}
-
 func (st *extractState) emitOutOfScopeProjectEdge(srcURI, proj, detail string, edgeKind FactEdgeKind, oosKind string) {
 	if proj == "" || st.inScopeProjects[proj] {
 		return
@@ -1078,6 +1185,10 @@ func (st *extractState) emitOutOfScopeProjectEdge(srcURI, proj, detail string, e
 }
 
 func (st *extractState) resolveSingleConfigRef(srcURI, srcProj, srcNet, rawRef string, edgeKind FactEdgeKind, oosKind string) {
+	st.resolveConfigRefWithTargets(srcURI, srcProj, srcNet, rawRef, nil, edgeKind, oosKind)
+}
+
+func (st *extractState) resolveConfigRefWithTargets(srcURI, srcProj, srcNet, rawRef string, targetProjects []string, edgeKind FactEdgeKind, oosKind string) {
 	s := strings.TrimSpace(rawRef)
 	if s == "" {
 		return
@@ -1087,12 +1198,15 @@ func (st *extractState) resolveSingleConfigRef(srcURI, srcProj, srcNet, rawRef s
 		st.emitTargetEdge(srcURI, normalizeBucketURI(s, st.projIdx), edgeKind, s, oosKind)
 	case hasHTTPURLScheme(s):
 		if tgt := st.resolveHTTPTarget(s); tgt != "" {
-			st.addEdge(srcURI, tgt, edgeKind, s)
+			st.emitTargetEdge(srcURI, tgt, edgeKind, s, oosKind)
 		}
 	case strings.HasPrefix(s, "//") || strings.HasPrefix(s, prefixProjects):
 		st.resolveAIP122ConfigRef(srcURI, s, edgeKind, oosKind)
-	case strings.HasPrefix(s, flagClusterPrefix), strings.HasPrefix(s, prefixRunDeploy), strings.HasPrefix(s, flagProjectPrefix):
-		st.resolveCommandFlagConfigRef(srcURI, srcProj, s, edgeKind, oosKind)
+	case strings.HasPrefix(s, flagClusterPrefix),
+		strings.HasPrefix(s, prefixRunDeploy),
+		strings.HasPrefix(s, flagProjectPrefix),
+		strings.HasPrefix(s, prefixGCR):
+		st.resolveCommandFlagConfigRef(srcURI, srcProj, s, targetProjects, edgeKind, oosKind)
 	default:
 		st.resolveIPOrDatasetConfigRef(srcURI, srcNet, s, edgeKind, oosKind)
 	}
@@ -1110,19 +1224,44 @@ func (st *extractState) resolveAIP122ConfigRef(srcURI, s string, edgeKind FactEd
 	st.emitTargetEdge(srcURI, canon, edgeKind, shortRefDetail(s, canon), oosKind)
 }
 
-func (st *extractState) resolveCommandFlagConfigRef(srcURI, srcProj, s string, edgeKind FactEdgeKind, oosKind string) {
+func (st *extractState) resolveCommandFlagConfigRef(srcURI, srcProj, s string, targetProjects []string, edgeKind FactEdgeKind, oosKind string) {
 	switch {
 	case strings.HasPrefix(s, flagClusterPrefix):
-		if tgt := st.findUniqueAssetByName(assetTypeGKECluster, strings.TrimPrefix(s, flagClusterPrefix), srcProj, nil); tgt != "" {
-			st.addEdge(srcURI, tgt, edgeKind, s)
-		}
+		st.resolveClusterFlagRef(srcURI, srcProj, strings.TrimPrefix(s, flagClusterPrefix), edgeKind)
 	case strings.HasPrefix(s, prefixRunDeploy):
-		if tgt := st.findUniqueAssetByName(assetTypeRunService, strings.TrimPrefix(s, prefixRunDeploy), srcProj, nil); tgt != "" {
+		name := strings.TrimPrefix(s, prefixRunDeploy)
+		if tgt := st.findUniqueAssetWithFallback(assetTypeRunService, name, srcProj, targetProjects); tgt != "" {
 			st.addEdge(srcURI, tgt, edgeKind, s)
 		}
 	case strings.HasPrefix(s, flagProjectPrefix):
 		st.emitOutOfScopeProjectEdge(srcURI, strings.TrimPrefix(s, flagProjectPrefix), s, edgeKind, oosKind)
+	case strings.HasPrefix(s, prefixGCR):
+		st.emitOutOfScopeProjectEdge(srcURI, strings.TrimPrefix(s, prefixGCR), s, edgeKind, oosKind)
 	}
+}
+
+// resolveClusterFlagRef links a bare --cluster name to the single same-named GKE cluster within
+// the step's --project scope (encoded by scopeStepClusterRefs as "<p1,p2>/<name>"), else the source
+// project, else every scanned project; ambiguous or unknown names emit no edge.
+func (st *extractState) resolveClusterFlagRef(srcURI, srcProj, val string, edgeKind FactEdgeKind) {
+	name := val
+	var stepProjects []string
+	if scope, n, scoped := strings.Cut(val, "/"); scoped {
+		name, stepProjects = n, strings.Split(scope, ",")
+	}
+	if tgt := st.findUniqueAssetWithFallback(assetTypeGKECluster, name, srcProj, stepProjects); tgt != "" {
+		st.addEdge(srcURI, tgt, edgeKind, flagClusterPrefix+name)
+	}
+}
+
+func (st *extractState) findUniqueAssetWithFallback(assetType, name, srcProj string, targetProjs []string) string {
+	if tgt := st.findUniqueAssetByName(assetType, name, srcProj, targetProjs); tgt != "" {
+		return tgt
+	}
+	if len(targetProjs) == 0 && srcProj != "" {
+		return st.findUniqueAssetByName(assetType, name, "", nil)
+	}
+	return ""
 }
 
 func (st *extractState) resolveIPOrDatasetConfigRef(srcURI, srcNet, s string, edgeKind FactEdgeKind, oosKind string) {
@@ -1207,7 +1346,7 @@ type projAssetTypeKey struct {
 	assetType string
 }
 
-func (st *extractState) resolveIAMBindings() {
+func (st *extractState) indexCandidateTargetsByProjType() map[projAssetTypeKey][]*ingestedAsset {
 	byProjType := make(map[projAssetTypeKey][]*ingestedAsset)
 	for _, a := range st.assets {
 		if a.suppressed || isCandidateDefaultAsset(a) {
@@ -1216,6 +1355,11 @@ func (st *extractState) resolveIAMBindings() {
 		k := projAssetTypeKey{project: a.projectID, assetType: a.assetType}
 		byProjType[k] = append(byProjType[k], a)
 	}
+	return byProjType
+}
+
+func (st *extractState) resolveIAMBindings() {
+	byProjType := st.indexCandidateTargetsByProjType()
 
 	for _, b := range st.iamBindings {
 		isAncestor := b.assetType == assetTypeOrganization ||
@@ -1228,6 +1372,15 @@ func (st *extractState) resolveIAMBindings() {
 }
 
 func (st *extractState) resolveSingleIAMBindingMember(b *iamBindingRecord, email string, isAncestor bool, byProjType map[projAssetTypeKey][]*ingestedAsset) {
+	if isAncestor && b.conditionExpr != "" {
+		pinnedURIs := extractConditionPinnedURIs(b.conditionExpr, st.projIdx)
+		if len(pinnedURIs) > 0 || strings.Contains(b.conditionExpr, "resource.name") {
+			if targets := st.lookupInScopeAssets(pinnedURIs); len(targets) > 0 {
+				st.emitIAMBindingEdges(b, email, targets, false)
+			}
+			return
+		}
+	}
 	if isAncestor && broadAncestorRoles[b.role] {
 		if sa := st.saByEmail[email]; sa != nil {
 			appendUnique(&sa.capabilities, b.role)
@@ -1254,21 +1407,15 @@ func (st *extractState) resolveIAMTargets(b *iamBindingRecord, isAncestor bool, 
 	if b.assetType != assetTypeProject {
 		return nil, false
 	}
-	if targets := st.resolveConditionPinnedTargets(b.conditionExpr); len(targets) > 0 {
-		return targets, false
-	}
 	if isDefaultServiceAccount(email) {
 		return nil, false
 	}
 	return resolveUnambiguousRoleTarget(b.projectID, b.role, byProjType), true
 }
 
-func (st *extractState) resolveConditionPinnedTargets(expr string) []*ingestedAsset {
-	if expr == "" {
-		return nil
-	}
+func (st *extractState) lookupInScopeAssets(uris []string) []*ingestedAsset {
 	var targets []*ingestedAsset
-	for _, tgtURI := range extractConditionPinnedURIs(expr, st.projIdx) {
+	for _, tgtURI := range uris {
 		if target := st.assetsByURI[tgtURI]; target != nil && !target.suppressed {
 			targets = append(targets, target)
 		}
@@ -1293,6 +1440,9 @@ func resolveUnambiguousRoleTarget(projectID, role string, byProjType map[projAss
 
 func (st *extractState) emitIAMBindingEdges(b *iamBindingRecord, email string, targets []*ingestedAsset, heuristic bool) {
 	saURI := st.serviceAccountURI(email, b.projectID)
+	if saURI == "" {
+		return
+	}
 	saProj := extractProjectID(saURI, nil, st.projIdx)
 	if st.assetsByURI[saURI] == nil && isDefaultServiceAccount(email) {
 		return
@@ -1316,18 +1466,32 @@ func (st *extractState) emitIAMBindingEdges(b *iamBindingRecord, email string, t
 	}
 }
 
+func normalizeConditionPinnedURI(uri string) string {
+	if !strings.HasPrefix(uri, "//") {
+		return ""
+	}
+	if strings.HasPrefix(uri, "//secretmanager.googleapis.com/") {
+		uri, _ = truncateBeforeAny(uri, "/versions/")
+		uri = strings.TrimSuffix(uri, "/versions")
+	}
+	if strings.HasPrefix(uri, prefixBQProjects) {
+		uri, _ = truncateBeforeAny(uri, "/tables/")
+		uri = strings.TrimSuffix(uri, "/tables")
+	}
+	return uri
+}
+
 func extractConditionPinnedURIs(expr string, projIdx map[string]string) []string {
 	var out []string
 	for _, m := range iamCondResNameRe.FindAllStringSubmatch(expr, -1) {
-		canon := CanonicalizeAIP122(m[1], projIdx)
-		if strings.HasPrefix(canon, "//") {
+		if canon := normalizeConditionPinnedURI(CanonicalizeAIP122(m[1], projIdx)); canon != "" {
 			appendUnique(&out, canon)
 		}
 	}
 	eR, sR := ExtractSanitizedRefs(expr, projIdx)
 	for _, r := range append(eR, sR...) {
-		if strings.HasPrefix(r, "//") {
-			appendUnique(&out, stripSecretVersion(r))
+		if canon := normalizeConditionPinnedURI(r); canon != "" {
+			appendUnique(&out, canon)
 		}
 	}
 	slices.Sort(out)
@@ -1398,25 +1562,34 @@ func (st *extractState) registerOutOfScopeProject(targetProj, referencedByURI, s
 
 func (st *extractState) serviceAccountURI(email, fallbackProj string) string {
 	fbProj := mapProject(fallbackProj, st.projIdx)
-	raw := email
-	if strings.Contains(raw, "/serviceAccounts/") {
-		raw = mapProjectSegments(raw, st.projIdx)
+	low := strings.ToLower(normalizeServiceAccountEmail(email, fbProj, st.projIdx))
+	if low == "" {
+		return ""
 	}
-	low := strings.ToLower(normalizeServiceAccountEmail(raw, fbProj))
-	if isNumeric(low) {
+	if rest, ok := strings.CutPrefix(low, prefixProjects); ok {
+		if p, name, found := strings.Cut(rest, "/serviceaccounts/"); found && p != "" && name != "" {
+			return "//iam.googleapis.com/projects/" + mapProject(p, st.projIdx) + "/serviceAccounts/" + name
+		}
+	}
+	if IsAllDigits(low) {
 		if mapped := st.saByUniqueID[low]; mapped != "" {
 			low = strings.ToLower(mapped)
 		}
 	}
 	if low == "default" {
-		if num := st.projectNumberFor(fbProj); num != "" {
-			low = num + "-compute@developer.gserviceaccount.com"
+		num := st.projectNumberFor(fbProj)
+		if num == "" {
+			return ""
 		}
+		low = num + "-compute@developer.gserviceaccount.com"
 	}
 	if sa := st.saByEmail[low]; sa != nil {
 		return sa.uri
 	}
 	saProj := saProjectID(low, fbProj, st.projIdx)
+	if saProj == "" {
+		return ""
+	}
 	return "//iam.googleapis.com/projects/" + saProj + "/serviceAccounts/" + low
 }
 
@@ -1426,16 +1599,17 @@ func saProjectID(email, fallbackProj string, projIdx map[string]string) string {
 		return mapProject(fallbackProj, projIdx)
 	}
 	switch {
-	case strings.HasPrefix(local, prefixServiceDash) && isNumeric(strings.TrimPrefix(local, prefixServiceDash)):
-		return mapProject(strings.TrimPrefix(local, prefixServiceDash), projIdx)
 	case domain == "cloudservices.gserviceaccount.com" || domain == "cloudbuild.gserviceaccount.com":
-		if isNumeric(local) {
+		if IsAllDigits(local) {
 			return mapProject(local, projIdx)
 		}
 	case strings.HasSuffix(domain, ".iam.gserviceaccount.com"):
 		projSeg := strings.TrimSuffix(domain, ".iam.gserviceaccount.com")
 		if !isGoogleManagedSAProject(projSeg) {
 			return mapProject(projSeg, projIdx)
+		}
+		if num, hasPfx := strings.CutPrefix(local, prefixServiceDash); hasPfx && IsAllDigits(num) {
+			return mapProject(num, projIdx)
 		}
 	case domain == "appspot.gserviceaccount.com":
 		return mapProject(local, projIdx)
@@ -1470,6 +1644,9 @@ func (st *extractState) markServiceAccountRef(srcURI, srcProj, email string) {
 		return
 	}
 	saURI := st.serviceAccountURI(low, srcProj)
+	if saURI == "" {
+		return
+	}
 	st.referencedURIs[saURI] = true
 	if sa := st.assetsByURI[saURI]; sa != nil && !sa.suppressed && srcURI != saURI {
 		st.addEdge(srcURI, saURI, EdgeConfigRef, "service_account")
@@ -1556,7 +1733,7 @@ func normalizeBQDatasetURI(raw, defaultProj string, projIdx map[string]string) s
 
 func parseProjectDatasetRef(s string, projIdx map[string]string) (proj, ds string, ok bool) {
 	cleaned := strings.TrimPrefix(strings.TrimSpace(s), "bq://")
-	if strings.Contains(cleaned, "/") || strings.Contains(cleaned, " ") {
+	if strings.Contains(cleaned, "/") || strings.Contains(cleaned, " ") || strings.Count(cleaned, ":") > 1 {
 		return "", "", false
 	}
 	var sep string

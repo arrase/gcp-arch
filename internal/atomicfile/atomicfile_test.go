@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -154,14 +155,17 @@ func TestWriteCreateTempFailure(t *testing.T) {
 
 type failingTempFile struct {
 	*os.File
-	writeErr error
-	syncErr  error
-	chmodErr error
-	closeErr error
-	closed   bool
+	writeErr   error
+	syncErr    error
+	chmodErr   error
+	closeErr   error
+	closed     bool
+	closeCalls int
+	ops        []string
 }
 
 func (f *failingTempFile) Write(p []byte) (int, error) {
+	f.ops = append(f.ops, "write")
 	if f.writeErr != nil {
 		return 0, f.writeErr
 	}
@@ -169,6 +173,7 @@ func (f *failingTempFile) Write(p []byte) (int, error) {
 }
 
 func (f *failingTempFile) Sync() error {
+	f.ops = append(f.ops, "sync")
 	if f.syncErr != nil {
 		return f.syncErr
 	}
@@ -176,6 +181,7 @@ func (f *failingTempFile) Sync() error {
 }
 
 func (f *failingTempFile) Chmod(mode os.FileMode) error {
+	f.ops = append(f.ops, "chmod")
 	if f.chmodErr != nil {
 		return f.chmodErr
 	}
@@ -183,12 +189,42 @@ func (f *failingTempFile) Chmod(mode os.FileMode) error {
 }
 
 func (f *failingTempFile) Close() error {
+	f.ops = append(f.ops, "close")
 	f.closed = true
+	f.closeCalls++
 	realErr := f.File.Close()
 	if f.closeErr != nil {
 		return f.closeErr
 	}
 	return realErr
+}
+
+func TestWriteChmodBeforeSyncOrder(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "ordered.json")
+	var created *failingTempFile
+
+	err := writeFunc(target, 0o600, 0o700, func(w io.Writer) error {
+		_, err := w.Write([]byte("payload"))
+		return err
+	}, func(d, pattern string) (tempFile, error) {
+		realFile, err := os.CreateTemp(d, pattern)
+		if err != nil {
+			return nil, err
+		}
+		created = &failingTempFile{File: realFile}
+		return created, nil
+	})
+	if err != nil {
+		t.Fatalf("writeFunc error: %v", err)
+	}
+	if created == nil {
+		t.Fatal("expected temp file to be created")
+	}
+	wantOps := []string{"write", "chmod", "sync", "close"}
+	if !slices.Equal(created.ops, wantOps) {
+		t.Fatalf("ops = %v, want %v", created.ops, wantOps)
+	}
 }
 
 func TestWriteTempFileFailureCleanup(t *testing.T) {
@@ -240,8 +276,11 @@ func TestWriteTempFileFailureCleanup(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.wantError) {
 				t.Fatalf("error = %v, want substring %q", err, tc.wantError)
 			}
-			if created == nil || !created.closed {
-				t.Fatalf("expected temp file to be closed on failure")
+			if created == nil {
+				t.Fatal("expected temp file to be created")
+			}
+			if !created.closed || created.closeCalls != 1 {
+				t.Fatalf("expected temp file to be closed once on failure, got closed=%v calls=%d", created.closed, created.closeCalls)
 			}
 			if _, statErr := os.Stat(created.Name()); !os.IsNotExist(statErr) {
 				t.Fatalf("expected temp file %q to be removed, stat err = %v", created.Name(), statErr)

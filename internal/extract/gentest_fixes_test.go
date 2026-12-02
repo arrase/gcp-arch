@@ -248,8 +248,8 @@ func TestNormalizeServiceAccountEmailAndWorkflowBQAttribution(t *testing.T) {
 		{"default", "p1", "default"},
 	}
 	for _, tc := range cases {
-		if got := normalizeServiceAccountEmail(tc.raw, tc.defProj); got != tc.want {
-			t.Errorf("normalizeServiceAccountEmail(%q, %q) = %q, want %q", tc.raw, tc.defProj, got, tc.want)
+		if got := normalizeServiceAccountEmail(tc.raw, tc.defProj, nil); got != tc.want {
+			t.Errorf("normalizeServiceAccountEmail(%q, %q, nil) = %q, want %q", tc.raw, tc.defProj, got, tc.want)
 		}
 	}
 

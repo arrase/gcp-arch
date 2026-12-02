@@ -17,7 +17,7 @@ type tempFile interface {
 }
 
 // Write writes data to path atomically via a sibling temporary file:
-// MkdirAll(dirPerm) -> CreateTemp -> Write -> Sync -> Chmod(filePerm) -> Close -> Rename.
+// MkdirAll(dirPerm) -> CreateTemp -> Write -> Chmod(filePerm) -> Sync -> Close -> Rename.
 func Write(path string, data []byte, filePerm, dirPerm os.FileMode) error {
 	return writeFunc(path, filePerm, dirPerm, func(w io.Writer) error {
 		_, err := w.Write(data)
@@ -70,17 +70,16 @@ func writeFunc(
 	if err := fn(tmp); err != nil {
 		return fmt.Errorf("write temp file %q: %w", tmpPath, err)
 	}
-	if err := tmp.Sync(); err != nil {
-		return fmt.Errorf("sync temp file %q: %w", tmpPath, err)
-	}
 	if err := tmp.Chmod(filePerm); err != nil {
 		return fmt.Errorf("chmod %o on temp file %q: %w", filePerm, tmpPath, err)
 	}
-	if err := tmp.Close(); err != nil {
-		closed = true
-		return fmt.Errorf("close temp file %q: %w", tmpPath, err)
+	if err := tmp.Sync(); err != nil {
+		return fmt.Errorf("sync temp file %q: %w", tmpPath, err)
 	}
 	closed = true
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close temp file %q: %w", tmpPath, err)
+	}
 
 	if err := os.Rename(tmpPath, path); err != nil {
 		return fmt.Errorf("rename temp file to %q: %w", path, err)

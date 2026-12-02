@@ -495,13 +495,13 @@ func TestAnnotationSanitization(t *testing.T) {
 		t.Fatalf("cleanAnnotation must not delete consecutive English words, got %q", got)
 	}
 
-	if got := clampVerb(`Sends data";`, 14); got != "Sends data" {
+	if got := clampVerb(`Sends data";`); got != "Sends data" {
 		t.Fatalf("clampVerb stray dquote/semi = %q", got)
 	}
-	if got := clampVerb("Truncated\u2026", 14); got != "Truncated" {
+	if got := clampVerb("Truncated\u2026"); got != "Truncated" {
 		t.Fatalf("clampVerb unicode ellipsis = %q", got)
 	}
-	if got := clampVerb("\u2026", 14); got != "Calls" {
+	if got := clampVerb("\u2026"); got != "Calls" {
 		t.Fatalf("clampVerb only ellipsis = %q, want Calls", got)
 	}
 }
@@ -757,10 +757,10 @@ func TestContainerBuilderRetainsSlicesAfterManyAppends(t *testing.T) {
 			ParentContainerID: "vpc_test",
 		})
 	}
-	appendUniqueStr(&vpc.FoldedEdgeIDs, "edge_vpc_peering_1")
-	appendUniqueStr(&vpc.Badges, "Peering: peer-vpc")
+	vpc.FoldedEdgeIDs = extract.AppendUnique(vpc.FoldedEdgeIDs, "edge_vpc_peering_1")
+	vpc.Badges = extract.AppendUnique(vpc.Badges, "Peering: peer-vpc")
 
-	finalized := cb.finalizeContainers(nil)
+	finalized := cb.finalizeContainers(nil, nil)
 	var found *manifest.Container
 	for i := range finalized {
 		if finalized[i].ID == "vpc_test" {

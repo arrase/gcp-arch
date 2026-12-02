@@ -51,7 +51,6 @@ html, body {
     display: block;
     width: auto;
     padding: 0;
-    gap: 0;
     margin: 0;
   }
 
@@ -77,11 +76,8 @@ html, body {
     width: var(--print-w, max-content);
     height: var(--print-h, auto);
     overflow: visible;
-    zoom: 1;
     transform: scale(var(--print-scale, 1));
     transform-origin: top left;
-    break-after: auto;
-    page-break-after: auto;
     break-inside: avoid;
     page-break-inside: avoid;
   }
@@ -169,7 +165,7 @@ html, body {
 .legend-line.dlq { background: repeating-linear-gradient(90deg, #dc2626 0 4px, transparent 4px 7px); }
 .legend-line.cicd { background: #7c3aed; }
 .legend-line.peering { background: repeating-linear-gradient(90deg, #9333ea 0 5px, transparent 5px 8px); }
-.legend-line.hybrid { border-top: 2px dashed #0891b2; background: transparent; height: 0; }
+.legend-line.hybrid { background: repeating-linear-gradient(90deg, #0891b2 0 5px, transparent 5px 8px); }
 .legend-line.inferred { background: repeating-linear-gradient(90deg, #64748b 0 3px, transparent 3px 6px); }
 
 .stage-banners {
@@ -213,6 +209,7 @@ html, body {
 
 .view-body.dock-bottom .gov-sections {
   display: flex;
+  flex-direction: row;
   flex-wrap: wrap;
   gap: 14px;
   align-items: flex-start;
@@ -246,8 +243,8 @@ html, body {
   display: flex;
   flex-direction: row;
   align-items: flex-start;
-  column-gap: 80px;
-  row-gap: 48px;
+  column-gap: var(--stage-col-gap, 80px);
+  row-gap: var(--stage-row-gap, 48px);
   padding: 40px 84px 48px 84px;
   background: #ffffff;
   border: 1px solid #cbd5e1;
@@ -263,8 +260,8 @@ html, body {
   position: absolute;
   top: 0;
   left: 0;
-  width: 100%;
-  height: 100%;
+  width: 0;
+  height: 0;
   pointer-events: none;
   z-index: 4;
   overflow: visible;
@@ -276,8 +273,8 @@ html, body {
   z-index: 2;
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  padding: 14px 20px 24px 20px;
+  gap: var(--box-row-gap, 16px);
+  padding: 14px 20px var(--box-pad-bottom, 24px) 20px;
   border-radius: 10px;
   border: 1.5px solid #cbd5e1;
   background: #f8fafc;
@@ -409,25 +406,16 @@ html, body {
   display: flex;
   flex-direction: row;
   align-items: flex-start;
-  gap: 88px;
+  gap: var(--body-gap, 88px);
 }
 
 .arch-box-body.wrap-lanes {
   display: grid;
   grid-template-columns: repeat(var(--lane-cols, 4), max-content);
-  gap: 32px 64px;
+  gap: var(--wrap-row-gap, 32px) var(--wrap-col-gap, 64px);
   align-items: start;
   justify-content: start;
 }
-
-.arch-box-body[data-lane-cols="3"] { --lane-cols: 3; }
-.arch-box-body[data-lane-cols="4"] { --lane-cols: 4; }
-.arch-box-body[data-lane-cols="5"] { --lane-cols: 5; }
-.arch-box-body[data-lane-cols="6"] { --lane-cols: 6; }
-.arch-box-body[data-lane-cols="7"] { --lane-cols: 7; }
-.arch-box-body[data-lane-cols="8"] { --lane-cols: 8; }
-.arch-box-body[data-lane-cols="9"] { --lane-cols: 9; }
-.arch-box-body[data-lane-cols="10"] { --lane-cols: 10; }
 
 .arch-box-body.stack-vertical,
 .vpc-regions-stack,
@@ -435,7 +423,7 @@ html, body {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 34px;
+  gap: var(--stack-gap, 34px);
 }
 
 .projects-row {
@@ -443,17 +431,16 @@ html, body {
   flex-direction: row;
   flex-wrap: wrap;
   align-items: flex-start;
-  gap: 56px;
+  gap: var(--projects-row-gap, 56px);
 }
 
 .node-lane {
   display: flex;
   flex-direction: column;
-  align-items: stretch;
-  gap: 30px;
+  gap: var(--lane-gap, 30px);
 }
 
-.node-lane:has(> .arch-card[data-wide="1"]) > .arch-card:not([data-wide="2"]) {
+.node-lane:has(> .arch-card[data-wide="1"]) > .arch-card {
   width: 320px;
 }
 
@@ -487,12 +474,6 @@ html, body {
   gap: 18px 24px;
   align-items: start;
 }
-
-.orphan-shelf-grid[data-orphan-cols="1"] { --orphan-cols: 1; }
-.orphan-shelf-grid[data-orphan-cols="2"] { --orphan-cols: 2; }
-.orphan-shelf-grid[data-orphan-cols="3"] { --orphan-cols: 3; }
-.orphan-shelf-grid[data-orphan-cols="4"] { --orphan-cols: 4; }
-.orphan-shelf-grid[data-orphan-cols="5"] { --orphan-cols: 5; }
 
 /* Resource Cards */
 .arch-card {
@@ -666,9 +647,13 @@ html, body {
   line-height: 1.25;
   overflow-wrap: anywhere;
   max-width: 100%;
+  background: #f1f5f9;
+  color: #334155;
+  border: 1px solid #cbd5e1;
 }
 
 .chip.sa { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
+.chip.iam { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
 .chip.kms { background: #fae8ff; color: #86198f; border: 1px solid #f0abfc; }
 .chip.secret { background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; }
 .chip.armor { background: #ffedd5; color: #9a3412; border: 1px solid #fdba74; }

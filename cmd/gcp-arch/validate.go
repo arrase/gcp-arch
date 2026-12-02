@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/arrase/gcp-arch/internal/extract"
 	"github.com/arrase/gcp-arch/internal/icons"
 	"github.com/arrase/gcp-arch/internal/manifest"
 )
@@ -46,7 +47,7 @@ directed-walk FactEdge provenance on VERIFIED edges, and deterministic conservat
 func executeValidate(stdout io.Writer, manifestPath, factsPath string, asJSON bool) error {
 	m, err := manifest.Load(manifestPath)
 	if err != nil {
-		return handleValidateLoadError(stdout, manifestPath, asJSON, err)
+		return handleValidateLoadError(stdout, "YAML_DECODE_ERROR", manifestPath, asJSON, err)
 	}
 
 	reg, err := icons.Load()
@@ -54,7 +55,7 @@ func executeValidate(stdout io.Writer, manifestPath, factsPath string, asJSON bo
 		return runtimeErr(err)
 	}
 
-	valErr, conservation, err := runManifestValidation(m, reg, factsPath)
+	valErr, conservation, err := runManifestValidation(stdout, m, reg, factsPath, asJSON)
 	if err != nil {
 		return err
 	}
@@ -73,6 +74,7 @@ func executeValidate(stdout io.Writer, manifestPath, factsPath string, asJSON bo
 		var ve *manifest.ValidationError
 		if asJSON && errors.As(valErr, &ve) {
 			rep := ve.Report()
+			rep.ExcludedCount = len(m.ExcludedResources)
 			rep.Conservation = conservation
 			if err := writeJSON(stdout, rep); err != nil {
 				return runtimeErr(err)
@@ -107,31 +109,34 @@ func executeValidate(stdout io.Writer, manifestPath, factsPath string, asJSON bo
 	return nil
 }
 
-func handleValidateLoadError(stdout io.Writer, manifestPath string, asJSON bool, err error) error {
+func handleValidateLoadError(stdout io.Writer, code, subject string, asJSON bool, err error) error {
 	var pathErr *os.PathError
 	if errors.As(err, &pathErr) {
 		return runtimeErr(err)
 	}
 	if asJSON {
-		_ = writeJSON(stdout, manifest.ValidationReport{
+		if writeErr := writeJSON(stdout, manifest.ValidationReport{
 			Valid: false,
 			Errors: []manifest.ValidationIssue{{
-				Code:    "YAML_DECODE_ERROR",
-				Subject: manifestPath,
+				Code:    code,
+				Subject: subject,
 				Message: err.Error(),
 			}},
-		})
+		}); writeErr != nil {
+			return runtimeErr(writeErr)
+		}
 	}
 	return usageErr(err)
 }
 
-func runManifestValidation(m *manifest.Manifest, reg *icons.Registry, factsPath string) (valErr error, conservation *manifest.ConservationReport, loadErr error) {
-	if strings.TrimSpace(factsPath) == "" {
+func runManifestValidation(stdout io.Writer, m *manifest.Manifest, reg *icons.Registry, factsPath string, asJSON bool) (valErr error, conservation *manifest.ConservationReport, loadErr error) {
+	fp := strings.TrimSpace(factsPath)
+	if fp == "" {
 		return manifest.ValidateStructure(m, reg), nil, nil
 	}
-	facts, err := loadFacts(factsPath)
+	facts, err := extract.LoadFacts(fp)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, handleValidateLoadError(stdout, "FACTS_DECODE_ERROR", fp, asJSON, err)
 	}
 	rep, err := manifest.ValidateWithFactsAndConservation(m, facts, reg)
 	return err, &rep, nil
