@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/arrase/gcp-arch/internal/extract"
@@ -31,11 +32,21 @@ const (
 	ErrInvalidContainerKind        = "INVALID_CONTAINER_KIND"
 	ErrUnknownParentContainer      = "UNKNOWN_PARENT_CONTAINER"
 	ErrContainerCycle              = "CONTAINER_CYCLE"
+	ErrEmptyTransversalID          = "EMPTY_TRANSVERSAL_ID"
+	ErrDuplicateTransversalID      = "DUPLICATE_TRANSVERSAL_ID"
+	ErrInvalidTransversalCategory  = "INVALID_TRANSVERSAL_CATEGORY"
+	ErrInvalidTransversalItem      = "INVALID_TRANSVERSAL_ITEM"
+	ErrTransversalDatastore        = "TRANSVERSAL_DATASTORE"
+	ErrUnknownTransversalNode      = "UNKNOWN_TRANSVERSAL_NODE"
+	ErrUnknownTransversalContainer = "UNKNOWN_TRANSVERSAL_CONTAINER"
+	ErrInvalidStructuralEdge       = "INVALID_STRUCTURAL_EDGE"
+	ErrInvalidSuppressedPlumbing   = "INVALID_SUPPRESSED_PLUMBING"
 	ErrInvalidExcludedResource     = "INVALID_EXCLUDED_RESOURCE"
 	ErrMissingExclusionReason      = "MISSING_EXCLUSION_REASON"
 	ErrInvalidRejectedEdge         = "INVALID_REJECTED_EDGE"
 	ErrNoViews                     = "NO_VIEWS"
 	ErrEmptyViewID                 = "EMPTY_VIEW_ID"
+	ErrInvalidViewID               = "INVALID_VIEW_ID"
 	ErrDuplicateViewID             = "DUPLICATE_VIEW_ID"
 	ErrEmptyViewTitle              = "EMPTY_VIEW_TITLE"
 	ErrMissingSystemIndexView      = "MISSING_SYSTEM_INDEX_VIEW"
@@ -62,6 +73,7 @@ const (
 	ErrUnplacedComponent           = "UNPLACED_COMPONENT"
 	ErrNilFacts                    = "NIL_FACTS"
 	ErrUnaccountedFactResource     = "UNACCOUNTED_FACT_RESOURCE"
+	ErrUnknownFactResource         = "UNKNOWN_FACT_RESOURCE"
 	ErrUnknownEvidenceEdge         = "UNKNOWN_EVIDENCE_EDGE"
 	ErrInvalidEdgeProvenance       = "INVALID_EDGE_PROVENANCE"
 	ErrExcludedDatastore           = "EXCLUDED_DATASTORE"
@@ -79,24 +91,6 @@ const (
 	maxEdgeVerbRunes  = 16
 )
 
-var statefulDatastoreAssetTypes = map[string]bool{
-	"sqladmin.googleapis.com/Instance":           true,
-	"alloydb.googleapis.com/Cluster":             true,
-	"alloydb.googleapis.com/Instance":            true,
-	"spanner.googleapis.com/Instance":            true,
-	"spanner.googleapis.com/Database":            true,
-	"bigtableadmin.googleapis.com/Instance":      true,
-	"firestore.googleapis.com/Database":          true,
-	"redis.googleapis.com/Instance":              true,
-	"redis.googleapis.com/Cluster":               true,
-	"memcache.googleapis.com/Instance":           true,
-	"storage.googleapis.com/Bucket":              true,
-	"bigquery.googleapis.com/Dataset":            true,
-	"artifactregistry.googleapis.com/Repository": true,
-	"file.googleapis.com/Instance":               true,
-	"pubsub.googleapis.com/Topic":                true,
-}
-
 // ValidateStructure verifies all offline structural invariants of m without facts.json.
 // Returns *ValidationError when one or more issues are found.
 func ValidateStructure(m *Manifest, reg *icons.Registry) error {
@@ -108,14 +102,14 @@ func ValidateStructure(m *Manifest, reg *icons.Registry) error {
 }
 
 // ValidateWithFacts runs ValidateStructure plus --facts checks: 100% FactsFile resource accounting
-// and directed-walk FactEdge provenance on all detail-view VERIFIED edges.
+// and directed-walk FactEdge provenance on all VERIFIED edges.
 // Returns *ValidationError when one or more issues are found.
 func ValidateWithFacts(m *Manifest, facts *extract.FactsFile, reg *icons.Registry) error {
 	issues, ok := validateBaseWithFactsPrecheck(m, facts, reg)
 	if !ok {
 		return &ValidationError{Issues: issues}
 	}
-	evIdx := NewEvidenceIndex(m.Components, m.Containers, facts.Edges)
+	evIdx := NewEvidenceIndexForManifest(m, facts.Edges)
 	issues = append(issues, validateFactsIssues(m, facts, evIdx)...)
 	if len(issues) > 0 {
 		return &ValidationError{Issues: issues}
@@ -130,7 +124,7 @@ func ValidateWithFactsAndConservation(m *Manifest, facts *extract.FactsFile, reg
 	if !ok {
 		return failConservationReport(), &ValidationError{Issues: issues}
 	}
-	evIdx := NewEvidenceIndex(m.Components, m.Containers, facts.Edges)
+	evIdx := NewEvidenceIndexForManifest(m, facts.Edges)
 	issues = append(issues, validateFactsIssues(m, facts, evIdx)...)
 	rep := verifyConservationWithIndex(m, facts, evIdx)
 	if len(issues) > 0 {
@@ -162,16 +156,12 @@ func validateFactsIssues(m *Manifest, facts *extract.FactsFile, evIdx *EvidenceI
 	return issues
 }
 
-// validatePlacementContainers rejects placements inside a resource-backed container (VPC, GKE
-// cluster) when the component's resources declare a parent_uri chain that never reaches it.
+// validatePlacementContainers rejects placements inside a resource-backed container (or an
+// unbacked child container such as EXPOSURE_ZONE nested under a resource-backed container)
+// when the component's resources declare a parent_uri chain that never reaches it.
 func validatePlacementContainers(m *Manifest, facts *extract.FactsFile) []ValidationIssue {
-	parentOf := ParentIndex(facts)
-	contURIsByID := make(map[string]map[string]bool, len(m.Containers))
-	for _, ct := range m.Containers {
-		if len(ct.BackedBy) > 0 {
-			contURIsByID[ct.ID] = backedURISet(ct.BackedBy)
-		}
-	}
+	parentOf := parentIndex(facts)
+	contURIsByID := effectiveContainerBackedURIs(m.Containers)
 	compByID := make(map[string]Component, len(m.Components))
 	for _, c := range m.Components {
 		compByID[c.ID] = c
@@ -197,8 +187,35 @@ func validatePlacementContainers(m *Manifest, facts *extract.FactsFile) []Valida
 	return issues
 }
 
-// ParentIndex maps each facts resource URI to its parent_uri.
-func ParentIndex(facts *extract.FactsFile) map[string]string {
+// effectiveContainerBackedURIs resolves each container to the backed_by URI set of its nearest
+// resource-backed container along its ParentContainerID chain (including itself).
+func effectiveContainerBackedURIs(containers []Container) map[string]map[string]bool {
+	contParent := ContainerParentMap(containers)
+	direct := make(map[string]map[string]bool, len(containers))
+	for _, ct := range containers {
+		if uris := backedURISet(ct.BackedBy); len(uris) > 0 {
+			direct[ct.ID] = uris
+		}
+	}
+	effective := make(map[string]map[string]bool, len(containers))
+	for _, ct := range containers {
+		var inherited map[string]bool
+		WalkContainerAncestors(ct.ID, contParent, func(id string) bool {
+			if b := direct[id]; len(b) > 0 {
+				inherited = b
+				return false
+			}
+			return true
+		})
+		if len(inherited) > 0 {
+			effective[ct.ID] = inherited
+		}
+	}
+	return effective
+}
+
+// parentIndex maps each facts resource URI to its parent_uri.
+func parentIndex(facts *extract.FactsFile) map[string]string {
 	parentOf := make(map[string]string, len(facts.Resources))
 	for _, r := range facts.Resources {
 		if r.ParentURI != "" {
@@ -206,16 +223,6 @@ func ParentIndex(facts *extract.FactsFile) map[string]string {
 		}
 	}
 	return parentOf
-}
-
-// ComponentInsideContainer reports whether c may be drawn inside ct. Containers without backing
-// resources (PROJECT, PSA_ZONE, EXTERNAL_ZONE, ...) accept any component; so do components whose
-// resources carry no parent_uri information, since they cannot be checked.
-func ComponentInsideContainer(c Component, ct Container, parentOf map[string]string) bool {
-	if len(ct.BackedBy) == 0 {
-		return true
-	}
-	return componentInsideBackedURIs(c, backedURISet(ct.BackedBy), parentOf)
 }
 
 func componentInsideBackedURIs(c Component, containerURIs map[string]bool, parentOf map[string]string) bool {
@@ -262,9 +269,18 @@ func forEachBackedURI(backed []BackedResource, owner string, fn func(uri, owner 
 }
 
 func validateFactResourceAccounting(m *Manifest, facts *extract.FactsFile) []ValidationIssue {
+	factURIs := make(map[string]bool, len(facts.Resources))
+	for _, r := range facts.Resources {
+		factURIs[r.URI] = true
+	}
+
 	accounted := make(map[string]bool, len(facts.Resources))
-	forEachAccountedURI(m, func(uri, _ string) {
+	unknownOwners := make(map[string][]string)
+	forEachAccountedURI(m, func(uri, owner string) {
 		accounted[uri] = true
+		if !factURIs[uri] {
+			unknownOwners[uri] = append(unknownOwners[uri], owner)
+		}
 	})
 
 	var unaccounted []string
@@ -275,12 +291,19 @@ func validateFactResourceAccounting(m *Manifest, facts *extract.FactsFile) []Val
 	}
 	slices.Sort(unaccounted)
 
-	issues := make([]ValidationIssue, 0, len(unaccounted))
+	issues := make([]ValidationIssue, 0, len(unaccounted)+len(unknownOwners))
 	for _, uri := range unaccounted {
 		issues = append(issues, ValidationIssue{
 			Code:    ErrUnaccountedFactResource,
 			Subject: uri,
-			Message: fmt.Sprintf("facts resource %q is not accounted for in components[].backed_by, containers[].backed_by, or excluded_resources", uri),
+			Message: fmt.Sprintf("facts resource %q is not accounted for in components[].backed_by, containers[].backed_by, transversal_items[].backed_by, or excluded_resources", uri),
+		})
+	}
+	for _, uri := range slices.Sorted(maps.Keys(unknownOwners)) {
+		issues = append(issues, ValidationIssue{
+			Code:    ErrUnknownFactResource,
+			Subject: uri,
+			Message: fmt.Sprintf("manifest resource %q (%s) does not exist in facts.json", uri, strings.Join(unknownOwners[uri], ", ")),
 		})
 	}
 	return issues
@@ -290,7 +313,7 @@ func validateFactEdgeProvenance(m *Manifest, idx *EvidenceIndex) []ValidationIss
 	var issues []ValidationIssue
 	for _, v := range m.Views {
 		for _, e := range v.Edges {
-			if v.ID == SystemIndexViewID && len(e.EvidenceEdgeIDs) == 0 && v.Archetype != ArchetypeLayeredFlow {
+			if e.Provenance != ProvenanceVerified || len(e.EvidenceEdgeIDs) == 0 || hasBlankString(e.EvidenceEdgeIDs) {
 				continue
 			}
 			if code, msg := idx.WalkIssue(e); code != "" {
@@ -306,10 +329,20 @@ func validateFactEdgeProvenance(m *Manifest, idx *EvidenceIndex) []ValidationIss
 	return issues
 }
 
+func hasBlankString(in []string) bool {
+	for _, s := range in {
+		if strings.TrimSpace(s) == "" {
+			return true
+		}
+	}
+	return false
+}
+
 type structureValidator struct {
 	issues                []ValidationIssue
 	compByID              map[string]Component
 	contByID              map[string]Container
+	transByID             map[string]TransversalItem
 	viewIDs               map[string]bool
 	detailViewIDs         map[string]bool
 	rejectedPairs         map[[2]string]bool
@@ -350,6 +383,9 @@ func validateStructureIssues(m *Manifest, reg *icons.Registry) []ValidationIssue
 
 	sv.compByID = sv.validateComponents(m.Components, reg)
 	sv.contByID = sv.validateContainers(m.Containers)
+	sv.transByID = sv.validateTransversalItems(m.TransversalItems)
+	sv.validateStructuralEdges(m.StructuralEdges)
+	sv.validateSuppressedPlumbingCounts(m.SuppressedPlumbingCounts)
 	sv.validateExcludedResources(m.ExcludedResources)
 	sv.validateAccountedURIUniqueness(m)
 	sv.rejectedPairs = sv.validateRejectedEdges(m.RejectedEdges)
@@ -445,7 +481,7 @@ func (sv *structureValidator) validateComponentBackedBy(backed []BackedResource,
 			sv.add(ErrInvalidBackedResource, "", subj, "backed_by entry requires non-empty uri, asset_type, and project_id")
 			continue
 		}
-		if statefulDatastoreAssetTypes[br.AssetType] {
+		if IsStatefulDatastoreAssetType(br.AssetType) {
 			datastoreTypes[br.AssetType] = true
 		}
 	}
@@ -480,8 +516,8 @@ func (sv *structureValidator) validateContainers(containers []Container) map[str
 		}
 		sv.validateContainerFields(ct, subj)
 	}
-	for _, ct := range containers {
-		sv.validateContainerParentChain(ct, contByID)
+	for i, ct := range containers {
+		sv.validateContainerParentChain(ct, i, contByID)
 	}
 	return contByID
 }
@@ -504,19 +540,26 @@ func hasBackedResourceFields(br BackedResource) bool {
 	return strings.TrimSpace(br.URI) != "" && strings.TrimSpace(br.AssetType) != "" && strings.TrimSpace(br.ProjectID) != ""
 }
 
-func (sv *structureValidator) validateContainerParentChain(ct Container, contByID map[string]Container) {
+func (sv *structureValidator) validateContainerParentChain(ct Container, idx int, contByID map[string]Container) {
 	if ct.ParentContainerID == "" {
 		return
 	}
+	subj := ct.ID
+	if strings.TrimSpace(subj) == "" {
+		subj = fmt.Sprintf("containers[%d]", idx)
+	}
 	if _, ok := contByID[ct.ParentContainerID]; !ok {
-		sv.add(ErrUnknownParentContainer, "", ct.ID, fmt.Sprintf("parent_container_id %q does not exist", ct.ParentContainerID))
+		sv.add(ErrUnknownParentContainer, "", subj, fmt.Sprintf("parent_container_id %q does not exist", ct.ParentContainerID))
 		return
 	}
-	seen := map[string]bool{ct.ID: true}
+	seen := make(map[string]bool)
+	if ct.ID != "" {
+		seen[ct.ID] = true
+	}
 	cur := ct.ParentContainerID
 	for cur != "" {
 		if seen[cur] {
-			sv.add(ErrContainerCycle, "", ct.ID, fmt.Sprintf("parent_container_id cycle detected involving %q", cur))
+			sv.add(ErrContainerCycle, "", subj, fmt.Sprintf("parent_container_id cycle detected involving %q", cur))
 			return
 		}
 		seen[cur] = true
@@ -528,10 +571,100 @@ func (sv *structureValidator) validateContainerParentChain(ct Container, contByI
 	}
 }
 
+func (sv *structureValidator) validateTransversalItems(items []TransversalItem) map[string]TransversalItem {
+	transByID := make(map[string]TransversalItem, len(items))
+	for i, ti := range items {
+		subj := ti.ID
+		if strings.TrimSpace(subj) == "" {
+			subj = fmt.Sprintf("transversal_items[%d]", i)
+			sv.add(ErrEmptyTransversalID, "", subj, "transversal item id must not be empty")
+		} else if _, dup := transByID[ti.ID]; dup {
+			sv.add(ErrDuplicateTransversalID, "", ti.ID, fmt.Sprintf("duplicate transversal item id %q", ti.ID))
+		} else {
+			transByID[ti.ID] = ti
+		}
+		sv.validateTransversalItemFields(ti, subj)
+	}
+	return transByID
+}
+
+func (sv *structureValidator) validateTransversalItemFields(ti TransversalItem, subj string) {
+	if !IsValidTransversalCategory(ti.Category) {
+		sv.add(ErrInvalidTransversalCategory, "", subj, fmt.Sprintf("invalid transversal category %q", ti.Category))
+	}
+	if strings.TrimSpace(ti.AssetType) == "" || strings.TrimSpace(ti.DisplayName) == "" || strings.TrimSpace(ti.ProjectID) == "" {
+		sv.add(ErrInvalidTransversalItem, "", subj, "transversal item requires non-empty asset_type, display_name, and project_id")
+	}
+	if IsStatefulDatastoreAssetType(ti.AssetType) {
+		sv.add(ErrTransversalDatastore, "", subj, fmt.Sprintf("stateful datastore asset type %q must be diagrammed in a component, not transversal_items", ti.AssetType))
+	}
+	if ti.OwnerContainerID != "" {
+		if _, ok := sv.contByID[ti.OwnerContainerID]; !ok {
+			sv.add(ErrUnknownTransversalContainer, "", subj, fmt.Sprintf("transversal owner_container_id %q does not exist", ti.OwnerContainerID))
+		}
+	}
+	for _, nid := range ti.AttachedNodeIDs {
+		if _, ok := sv.compByID[nid]; !ok {
+			sv.add(ErrUnknownTransversalNode, "", subj, fmt.Sprintf("transversal attached_node_ids references unknown component %q", nid))
+		}
+	}
+	for _, br := range ti.BackedBy {
+		if !hasBackedResourceFields(br) {
+			sv.add(ErrInvalidBackedResource, "", subj, "transversal backed_by entry requires non-empty uri, asset_type, and project_id")
+			continue
+		}
+		if IsStatefulDatastoreAssetType(br.AssetType) {
+			sv.add(ErrTransversalDatastore, "", subj, fmt.Sprintf("stateful datastore %q (%s) must be diagrammed in a component, not transversal_items", br.URI, br.AssetType))
+		}
+	}
+}
+
+func (sv *structureValidator) validateStructuralEdges(edges []StructuralEdge) {
+	for i, se := range edges {
+		subj := se.EdgeID
+		if strings.TrimSpace(subj) == "" {
+			subj = fmt.Sprintf("structural_edges[%d]", i)
+		}
+		if strings.TrimSpace(se.EdgeID) == "" || strings.TrimSpace(se.FromURI) == "" || strings.TrimSpace(se.ToURI) == "" {
+			sv.add(ErrInvalidStructuralEdge, "", subj, "structural_edges entry requires non-empty edge_id, from_uri, and to_uri")
+		}
+		if !IsValidStructuralEdgeReason(se.Reason) {
+			sv.add(ErrInvalidStructuralEdge, "", subj, fmt.Sprintf("invalid structural_edges reason %q", se.Reason))
+		}
+		if se.TargetID != "" && !sv.isKnownStructuralTarget(se.TargetID) {
+			sv.add(ErrInvalidStructuralEdge, "", subj, fmt.Sprintf("structural_edges target_id %q does not reference any container, component, or transversal item", se.TargetID))
+		}
+	}
+}
+
+func (sv *structureValidator) isKnownStructuralTarget(id string) bool {
+	if _, ok := sv.contByID[id]; ok {
+		return true
+	}
+	if _, ok := sv.compByID[id]; ok {
+		return true
+	}
+	_, ok := sv.transByID[id]
+	return ok
+}
+
+func (sv *structureValidator) validateSuppressedPlumbingCounts(counts map[string]int) {
+	for _, k := range slices.Sorted(maps.Keys(counts)) {
+		subj := k
+		if strings.TrimSpace(subj) == "" {
+			subj = "suppressed_plumbing_counts"
+			sv.add(ErrInvalidSuppressedPlumbing, "", subj, "suppressed_plumbing_counts key must not be empty")
+		}
+		if counts[k] < 0 {
+			sv.add(ErrInvalidSuppressedPlumbing, "", subj, fmt.Sprintf("suppressed_plumbing_counts[%q] = %d (must be >= 0)", k, counts[k]))
+		}
+	}
+}
+
 func (sv *structureValidator) validateExcludedResources(excluded []ExcludedResource) {
 	for i, ex := range excluded {
 		subj := ex.URI
-		if subj == "" {
+		if strings.TrimSpace(subj) == "" {
 			subj = fmt.Sprintf("excluded_resources[%d]", i)
 		}
 		if strings.TrimSpace(ex.URI) == "" || strings.TrimSpace(ex.AssetType) == "" || strings.TrimSpace(ex.ProjectID) == "" {
@@ -540,7 +673,7 @@ func (sv *structureValidator) validateExcludedResources(excluded []ExcludedResou
 		if strings.TrimSpace(ex.Reason) == "" {
 			sv.add(ErrMissingExclusionReason, "", subj, "excluded_resources entry requires non-empty reason")
 		}
-		if statefulDatastoreAssetTypes[ex.AssetType] {
+		if IsStatefulDatastoreAssetType(ex.AssetType) {
 			sv.add(ErrExcludedDatastore, "", subj, fmt.Sprintf("stateful datastore %q (%s) must be diagrammed in a component (fold several into a COHORT if needed), not excluded", ex.URI, ex.AssetType))
 		}
 	}
@@ -564,44 +697,64 @@ func (sv *structureValidator) validateViewIndex(views []View) (map[string]bool, 
 	viewIDs := make(map[string]bool, len(views))
 	detailViewIDs := make(map[string]bool, len(views))
 	view0Idx := -1
-	view0ID := ""
 	for i, v := range views {
-		switch {
-		case strings.TrimSpace(v.ID) == "":
-			sv.add(ErrEmptyViewID, "", fmt.Sprintf("views[%d]", i), "view id must not be empty")
-		case viewIDs[v.ID]:
-			sv.add(ErrDuplicateViewID, v.ID, v.ID, fmt.Sprintf("duplicate view id %q", v.ID))
-		default:
-			viewIDs[v.ID] = true
-			if v.ID == SystemIndexViewID {
-				view0Idx = i
-				view0ID = v.ID
+		viewID := v.ID
+		subj := v.ID
+		if strings.TrimSpace(subj) == "" {
+			viewID = ""
+			subj = fmt.Sprintf("views[%d]", i)
+			sv.add(ErrEmptyViewID, "", subj, "view id must not be empty")
+		} else {
+			if !isSafeViewID(v.ID) {
+				sv.add(ErrInvalidViewID, v.ID, v.ID, fmt.Sprintf("view id %q must not contain path separators, '..', whitespace, or control characters", v.ID))
+			}
+			if viewIDs[v.ID] {
+				sv.add(ErrDuplicateViewID, v.ID, v.ID, fmt.Sprintf("duplicate view id %q", v.ID))
 			} else {
-				detailViewIDs[v.ID] = true
+				viewIDs[v.ID] = true
+				if v.ID == SystemIndexViewID {
+					view0Idx = i
+				} else {
+					detailViewIDs[v.ID] = true
+				}
 			}
 		}
 		if strings.TrimSpace(v.Title) == "" {
-			sv.add(ErrEmptyViewTitle, v.ID, v.ID, "view title must not be empty")
+			sv.add(ErrEmptyViewTitle, viewID, subj, "view title must not be empty")
 		}
-		if _, clash := sv.compByID[v.ID]; clash {
-			sv.add(ErrViewComponentIDCollision, v.ID, v.ID, fmt.Sprintf("view id %q collides with a component id; View 0 placements reference both namespaces", v.ID))
+		if viewID != "" {
+			if _, clash := sv.compByID[viewID]; clash {
+				sv.add(ErrViewComponentIDCollision, viewID, subj, fmt.Sprintf("view id %q collides with a component id; View 0 placements reference both namespaces", viewID))
+			}
 		}
 	}
 	if len(detailViewIDs) > maxDetailViews {
 		sv.add(ErrTooManyDetailViews, "", "", fmt.Sprintf("manifest has %d detail views (max %d so View 0 can index every view)", len(detailViewIDs), maxDetailViews))
 	}
-	sv.validateSystemIndexPosition(view0Idx, view0ID, len(detailViewIDs))
+	sv.validateSystemIndexPosition(view0Idx, len(detailViewIDs))
 	return viewIDs, detailViewIDs
 }
 
-func (sv *structureValidator) validateSystemIndexPosition(view0Idx int, view0ID string, detailCount int) {
+func isSafeViewID(id string) bool {
+	if id == "." || strings.Contains(id, "..") {
+		return false
+	}
+	for _, r := range id {
+		if r == '/' || r == '\\' || unicode.IsControl(r) || unicode.IsSpace(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func (sv *structureValidator) validateSystemIndexPosition(view0Idx, detailCount int) {
 	if view0Idx > 0 {
-		sv.add(ErrMisplacedSystemIndexView, view0ID, view0ID, fmt.Sprintf("%s must be views[0], found at views[%d]", view0ID, view0Idx))
+		sv.add(ErrMisplacedSystemIndexView, SystemIndexViewID, SystemIndexViewID, fmt.Sprintf("%s must be views[0], found at views[%d]", SystemIndexViewID, view0Idx))
 	}
 	if detailCount >= 2 && view0Idx == -1 {
 		sv.add(ErrMissingSystemIndexView, "", SystemIndexViewID, fmt.Sprintf("views[0].id must be %s when %d detail views exist", SystemIndexViewID, detailCount))
 	}
-	if detailCount == 1 && view0ID == SystemIndexViewID {
+	if detailCount == 1 && view0Idx >= 0 {
 		sv.add(ErrUnexpectedSystemIndexView, SystemIndexViewID, SystemIndexViewID, fmt.Sprintf("%s must be omitted when only 1 detail view exists", SystemIndexViewID))
 	}
 }
@@ -653,7 +806,11 @@ func (sv *structureValidator) validateViewPlacements(
 			sv.add(ErrPlacementContainerNotInView, v.ID, p.ComponentID, fmt.Sprintf("placement container_id %q is not listed in view.container_ids", p.ContainerID))
 		}
 		if validArch && (p.Column < 0 || (maxCol >= 0 && p.Column > maxCol)) {
-			sv.add(ErrColumnOutOfBounds, v.ID, p.ComponentID, fmt.Sprintf("placement column %d out of bounds 0..%d for archetype %q", p.Column, maxCol, v.Archetype))
+			if maxCol < 0 {
+				sv.add(ErrColumnOutOfBounds, v.ID, p.ComponentID, fmt.Sprintf("placement column %d out of bounds (>= 0) for archetype %q", p.Column, v.Archetype))
+			} else {
+				sv.add(ErrColumnOutOfBounds, v.ID, p.ComponentID, fmt.Sprintf("placement column %d out of bounds 0..%d for archetype %q", p.Column, maxCol, v.Archetype))
+			}
 		}
 		sv.validateOffPageRefs(v.ID, p)
 	}
@@ -709,7 +866,7 @@ func (sv *structureValidator) validateViewEdges(v View, isView0 bool, placedInVi
 
 	for _, e := range v.Edges {
 		sv.validateSingleViewEdge(v, e, isView0, placedInView)
-		if !isView0 {
+		if !isView0 || v.Archetype == ArchetypeLayeredFlow {
 			sv.validateCrossViewConsistency(v.ID, e)
 		}
 		if e.ViaBusID != "" {
@@ -734,8 +891,8 @@ func (sv *structureValidator) validateViewEdges(v View, isView0 bool, placedInVi
 	}
 }
 
-// validateCrossViewConsistency requires the same (from, to, flow_kind) edge drawn in several
-// detail views to carry the same verb and provenance everywhere.
+// validateCrossViewConsistency requires the same (from, to, flow_kind) edge drawn across multiple
+// views (detail views and layered_flow View 0) to carry the same verb and provenance everywhere.
 func (sv *structureValidator) validateCrossViewConsistency(viewID string, e Edge) {
 	k := crossViewEdgeKey{from: e.From, to: e.To, flowKind: e.FlowKind}
 	prev, seen := sv.crossViewEdges[k]
@@ -768,7 +925,7 @@ func (sv *structureValidator) validateSingleViewEdge(v View, e Edge, isView0 boo
 	if !isValidFlowKind(e.FlowKind) {
 		sv.add(ErrInvalidFlowKind, viewID, edgeLabel, fmt.Sprintf("invalid flow_kind %q", e.FlowKind))
 	}
-	skipLegacyIndexEvidence := isView0 && v.ID == SystemIndexViewID && v.Archetype != ArchetypeLayeredFlow && len(sv.detailViewIDs) >= 2 && len(e.EvidenceEdgeIDs) == 0
+	skipLegacyIndexEvidence := isView0 && v.Archetype != ArchetypeLayeredFlow && len(sv.detailViewIDs) >= 2 && len(e.EvidenceEdgeIDs) == 0
 	sv.validateEdgeProvenanceField(viewID, edgeLabel, e, skipLegacyIndexEvidence)
 }
 
@@ -779,7 +936,7 @@ func (sv *structureValidator) validateEdgeProvenanceField(viewID, edgeLabel stri
 			return
 		}
 		if len(e.EvidenceEdgeIDs) == 0 {
-			sv.add(ErrMissingEvidenceEdgeIDs, viewID, edgeLabel, "VERIFIED edge on detail view requires non-empty evidence_edge_ids")
+			sv.add(ErrMissingEvidenceEdgeIDs, viewID, edgeLabel, fmt.Sprintf("VERIFIED edge on view %q requires non-empty evidence_edge_ids", viewID))
 			return
 		}
 		for _, eid := range e.EvidenceEdgeIDs {
@@ -819,7 +976,9 @@ func (sv *structureValidator) validateAllComponentsPlaced() {
 func backedURISet(backed []BackedResource) map[string]bool {
 	out := make(map[string]bool, len(backed))
 	for _, br := range backed {
-		out[br.URI] = true
+		if br.URI != "" {
+			out[br.URI] = true
+		}
 	}
 	return out
 }

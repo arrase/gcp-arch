@@ -3,8 +3,10 @@ package extract
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"regexp"
 	"slices"
 	"strings"
@@ -30,7 +32,7 @@ const (
 	enrichmentLookback   = 7 * 24 * time.Hour
 	dailyAlignmentSecond = 86400
 
-	bqJobListFields       = "jobs(user_email,principal_subject,configuration(query/destinationTable,load/destinationTable,copy(sourceTable,sourceTables,destinationTable)),statistics/query/referencedTables),nextPageToken"
+	bqJobListFields       = "jobs(user_email,principal_subject,status(errorResult),configuration(query/destinationTable,load/destinationTable,copy(sourceTable,sourceTables,destinationTable)),statistics/query/referencedTables),nextPageToken"
 	dataflowJobListFields = "jobs(id,location),nextPageToken"
 	dataflowJobGetFields  = "id,name,type,currentState,location,environment(serviceAccountEmail,tempStoragePrefix,dataset,workerPools(network,subnetwork)),pipelineDescription(displayData(strValue,url),originalPipelineTransform(displayData(strValue,url)))"
 
@@ -40,8 +42,7 @@ const (
 )
 
 var (
-	anonTableRe       = regexp.MustCompile(`^anon(?:_|[0-9a-f]{8,})`)
-	principalSASubjRe = regexp.MustCompile(`^serviceAccount:([^\s]+@[^\s]+)$`)
+	anonTableRe = regexp.MustCompile(`^anon[0-9a-f]{32,}$`)
 
 	// companionAPIHostMap aliases GCP companion API hosts to their canonical service host
 	// (salvaged from base_catalog.yaml).
@@ -134,6 +135,7 @@ type dataflowJobLink struct {
 	networkURI     string
 	subnetURI      string
 	resourceURIs   []string
+	secretRefs     []string
 }
 
 type consumedAPIKey struct {
@@ -194,10 +196,9 @@ func IsReadOnlyDiscoveryMethod(method string) bool {
 		strings.HasPrefix(leaf, "list") ||
 		strings.HasPrefix(leaf, "aggregatedlist") ||
 		strings.HasPrefix(leaf, "batchget") ||
-		leaf == "testiampermissions" ||
 		strings.HasSuffix(leaf, "testiampermissions") ||
-		leaf == "watch" || strings.HasPrefix(leaf, "watch") ||
-		leaf == "poll" || strings.HasPrefix(leaf, "poll")
+		strings.HasPrefix(leaf, "watch") ||
+		strings.HasPrefix(leaf, "poll")
 }
 
 // isDataPlaneReadMethod reports whether method's lowercased leaf or "<collection>.<verb>" suffix is a
@@ -208,12 +209,53 @@ func isDataPlaneReadMethod(method string) bool {
 	return n > 0 && (dataPlaneReadMethods[segs[n-1]] || (n > 1 && dataPlaneReadMethods[segs[n-2]+"."+segs[n-1]]))
 }
 
+func forEachProject[T any](
+	ctx context.Context,
+	clients *Clients,
+	label string,
+	projects []string,
+	fetch func(ctx context.Context, proj string) (T, error),
+	merge func(T),
+) error {
+	if len(projects) == 0 {
+		return nil
+	}
+	var (
+		mu        sync.Mutex
+		completed atomic.Int32
+	)
+	total := int32(len(projects))
+
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(maxEnrichWorkers)
+
+	for _, proj := range projects {
+		g.Go(func() error {
+			res, err := fetch(gctx, proj)
+			if err != nil {
+				return err
+			}
+			mu.Lock()
+			merge(res)
+			mu.Unlock()
+			done := completed.Add(1)
+			clients.ReportProgress(done == total, "%s: %d/%d projects", label, done, total)
+			return nil
+		})
+	}
+	return g.Wait()
+}
+
 func (st *extractState) runEnrichers(ctx context.Context, clients *Clients) error {
 	var (
-		bqRes   *bqEnrichResult
-		dfLinks []*dataflowJobLink
-		monRes  *monitoringResult
+		bqRes      *bqEnrichResult
+		dfLinks    []*dataflowJobLink
+		monRes     *monitoringResult
+		monQueried []string
 	)
+	if clients.Monitoring != nil {
+		monQueried = st.enabledProjects(st.monitoringCandidateProjects(), "monitoring.googleapis.com")
+	}
 
 	g, gctx := errgroup.WithContext(ctx)
 	if clients.BigQuery != nil {
@@ -230,10 +272,10 @@ func (st *extractState) runEnrichers(ctx context.Context, clients *Clients) erro
 			return err
 		})
 	}
-	if clients.Monitoring != nil {
+	if len(monQueried) > 0 {
 		g.Go(func() error {
 			var err error
-			monRes, err = st.fetchMonitoring(gctx, clients)
+			monRes, err = st.fetchMonitoringForProjects(gctx, clients, monQueried)
 			return err
 		})
 	}
@@ -241,8 +283,18 @@ func (st *extractState) runEnrichers(ctx context.Context, clients *Clients) erro
 		return err
 	}
 
-	// Apply results sequentially on the main goroutine for determinism and zero data races.
+	// Apply Dataflow links first so Dataflow-only projects also get Monitoring enrichment if not yet queried.
 	st.applyDataflowLinks(dfLinks)
+	if clients.Monitoring != nil && len(dfLinks) > 0 {
+		if extra := st.unmonitoredDataflowProjects(dfLinks, monQueried); len(extra) > 0 {
+			extraMon, err := st.fetchMonitoringForProjects(ctx, clients, extra)
+			if err != nil {
+				return err
+			}
+			monRes = mergeMonitoringResults(monRes, extraMon)
+		}
+	}
+
 	if bqRes != nil || monRes != nil {
 		saWorkloads := st.indexSAEmailToWorkloads()
 		st.applyBigQueryResult(bqRes, saWorkloads)
@@ -261,6 +313,11 @@ func (st *extractState) enabledProjects(candidates []string, serviceHost string)
 	return projects
 }
 
+type bqProjectResult struct {
+	lineage    map[bqDatasetEdgeKey]struct{}
+	principals map[bqPrincipalDSKey]struct{}
+}
+
 func (st *extractState) fetchBigQueryJobs(ctx context.Context, clients *Clients) (*bqEnrichResult, error) {
 	projects := st.enabledProjects(st.allDiscoveredProjects(), svcBigQuery)
 	if len(projects) == 0 {
@@ -269,36 +326,28 @@ func (st *extractState) fetchBigQueryJobs(ctx context.Context, clients *Clients)
 
 	endTime := st.effectiveReadTime()
 	minCreationMs := uint64(endTime.Add(-enrichmentLookback).UnixMilli())
-
-	var (
-		mu           sync.Mutex
-		lineageSet   = make(map[bqDatasetEdgeKey]struct{})
-		principalSet = make(map[bqPrincipalDSKey]struct{})
-		completed    atomic.Int32
-	)
-	total := len(projects)
-
-	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(maxEnrichWorkers)
-
-	for _, proj := range projects {
-		g.Go(func() error {
-			localLineage, localPrincipal, err := st.fetchProjectBigQueryJobs(gctx, clients, proj, minCreationMs)
-			if err != nil {
-				return err
-			}
-			if len(localLineage) > 0 || len(localPrincipal) > 0 {
-				mu.Lock()
-				maps.Copy(lineageSet, localLineage)
-				maps.Copy(principalSet, localPrincipal)
-				mu.Unlock()
-			}
-			done := completed.Add(1)
-			clients.ReportProgress(false, "Enrich BigQuery jobs: %d/%d projects", done, total)
-			return nil
-		})
+	var maxCreationMs uint64
+	if !st.readTime.IsZero() {
+		maxCreationMs = uint64(st.readTime.UTC().UnixMilli())
 	}
-	if err := g.Wait(); err != nil {
+
+	lineageSet := make(map[bqDatasetEdgeKey]struct{})
+	principalSet := make(map[bqPrincipalDSKey]struct{})
+
+	err := forEachProject(ctx, clients, "Enrich BigQuery jobs", projects,
+		func(gctx context.Context, proj string) (bqProjectResult, error) {
+			localLineage, localPrincipal, err := st.fetchProjectBigQueryJobs(gctx, clients, proj, minCreationMs, maxCreationMs)
+			if err != nil {
+				return bqProjectResult{}, err
+			}
+			return bqProjectResult{lineage: localLineage, principals: localPrincipal}, nil
+		},
+		func(res bqProjectResult) {
+			maps.Copy(lineageSet, res.lineage)
+			maps.Copy(principalSet, res.principals)
+		},
+	)
+	if err != nil {
 		return nil, err
 	}
 	if len(lineageSet) == 0 && len(principalSet) == 0 {
@@ -328,6 +377,7 @@ type bqProjectFetch struct {
 	projNum       string
 	scope         string
 	minCreationMs uint64
+	maxCreationMs uint64
 	lineage       map[bqDatasetEdgeKey]struct{}
 	principals    map[bqPrincipalDSKey]struct{}
 }
@@ -336,7 +386,7 @@ func (st *extractState) fetchProjectBigQueryJobs(
 	ctx context.Context,
 	clients *Clients,
 	proj string,
-	minCreationMs uint64,
+	minCreationMs, maxCreationMs uint64,
 ) (map[bqDatasetEdgeKey]struct{}, map[bqPrincipalDSKey]struct{}, error) {
 	fetch := &bqProjectFetch{
 		clients:       clients,
@@ -344,6 +394,7 @@ func (st *extractState) fetchProjectBigQueryJobs(
 		projNum:       st.projectNumberFor(proj),
 		scope:         prefixProjects + proj,
 		minCreationMs: minCreationMs,
+		maxCreationMs: maxCreationMs,
 		lineage:       make(map[bqDatasetEdgeKey]struct{}),
 		principals:    make(map[bqPrincipalDSKey]struct{}),
 	}
@@ -377,7 +428,7 @@ func (st *extractState) fetchProjectBigQueryPage(
 	fetch *bqProjectFetch,
 	pageToken string,
 ) (nextToken string, degraded bool, err error) {
-	resp, listErr := listBigQueryJobsPage(ctx, fetch.clients, fetch.proj, fetch.minCreationMs, pageToken)
+	resp, listErr := listBigQueryJobsPage(ctx, fetch.clients, fetch.proj, fetch.minCreationMs, fetch.maxCreationMs, pageToken)
 	if listErr != nil {
 		deg, fatalErr := st.handleEnrichError(listErr, fetch.clients, fetch.proj, fetch.projNum, fetch.scope, sourceBQJobs)
 		if fatalErr != nil {
@@ -394,27 +445,24 @@ func (st *extractState) fetchProjectBigQueryPage(
 	return resp.NextPageToken, false, nil
 }
 
-func listBigQueryJobsPage(ctx context.Context, clients *Clients, proj string, minCreationMs uint64, pageToken string) (*bigquery.JobList, error) {
-	var resp *bigquery.JobList
-	err := retryOnRateLimit(ctx, clients.retryBackoff, func() error {
-		if err := waitLimiter(ctx, clients.BQLimiter); err != nil {
-			return err
-		}
+func listBigQueryJobsPage(ctx context.Context, clients *Clients, proj string, minCreationMs, maxCreationMs uint64, pageToken string) (*bigquery.JobList, error) {
+	return doRateLimited(ctx, clients.BQLimiter, clients.retryBackoff, func() (*bigquery.JobList, error) {
 		call := clients.BigQuery.Jobs.List(proj).
 			AllUsers(true).
+			StateFilter("done").
 			Projection("full").
 			MinCreationTime(minCreationMs).
 			MaxResults(bqJobPageSize).
 			Fields(googleapi.Field(bqJobListFields)).
 			Context(ctx)
+		if maxCreationMs > 0 {
+			call = call.MaxCreationTime(maxCreationMs)
+		}
 		if pageToken != "" {
 			call = call.PageToken(pageToken)
 		}
-		var doErr error
-		resp, doErr = call.Do()
-		return doErr
+		return call.Do()
 	})
-	return resp, err
 }
 
 func recordBQJob(
@@ -423,7 +471,7 @@ func recordBQJob(
 	lineage map[bqDatasetEdgeKey]struct{},
 	principals map[bqPrincipalDSKey]struct{},
 ) {
-	if job == nil {
+	if job == nil || (job.Status != nil && job.Status.ErrorResult != nil) {
 		return
 	}
 	destDS, refDatasets := extractBQJobDatasets(job, projIdx)
@@ -528,11 +576,10 @@ func (st *extractState) resolvePrincipalSource(email string, saWorkloads map[str
 
 func extractPrincipalEmail(principalSubject, userEmail string) string {
 	s := strings.TrimSpace(principalSubject)
-	if m := principalSASubjRe.FindStringSubmatch(s); len(m) == 2 {
-		return strings.ToLower(m[1])
-	}
-	if strings.HasPrefix(strings.ToLower(s), prefixServiceAccount) {
-		return strings.ToLower(strings.TrimSpace(s[len(prefixServiceAccount):]))
+	if len(s) >= len(prefixServiceAccount) && strings.EqualFold(s[:len(prefixServiceAccount)], prefixServiceAccount) {
+		if em := strings.ToLower(strings.TrimSpace(s[len(prefixServiceAccount):])); em != "" {
+			return em
+		}
 	}
 	return strings.ToLower(strings.TrimSpace(userEmail))
 }
@@ -543,33 +590,16 @@ func (st *extractState) fetchDataflowJobs(ctx context.Context, clients *Clients)
 		return nil, nil
 	}
 
-	var (
-		mu        sync.Mutex
-		links     []*dataflowJobLink
-		completed atomic.Int32
+	var links []*dataflowJobLink
+	err := forEachProject(ctx, clients, "Enrich Dataflow jobs", projects,
+		func(gctx context.Context, proj string) ([]*dataflowJobLink, error) {
+			return st.fetchProjectDataflowJobs(gctx, clients, proj)
+		},
+		func(projLinks []*dataflowJobLink) {
+			links = append(links, projLinks...)
+		},
 	)
-	total := len(projects)
-
-	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(maxEnrichWorkers)
-
-	for _, proj := range projects {
-		g.Go(func() error {
-			projLinks, err := st.fetchProjectDataflowJobs(gctx, clients, proj)
-			if err != nil {
-				return err
-			}
-			if len(projLinks) > 0 {
-				mu.Lock()
-				links = append(links, projLinks...)
-				mu.Unlock()
-			}
-			done := completed.Add(1)
-			clients.ReportProgress(false, "Enrich Dataflow jobs: %d/%d projects", done, total)
-			return nil
-		})
-	}
-	if err := g.Wait(); err != nil {
+	if err != nil {
 		return nil, err
 	}
 
@@ -619,11 +649,7 @@ func (st *extractState) fetchProjectDataflowJobs(ctx context.Context, clients *C
 }
 
 func listDataflowJobsPage(ctx context.Context, clients *Clients, proj, pageToken string) (*dataflow.ListJobsResponse, error) {
-	var resp *dataflow.ListJobsResponse
-	err := retryOnRateLimit(ctx, clients.retryBackoff, func() error {
-		if err := waitLimiter(ctx, clients.DataflowLimiter); err != nil {
-			return err
-		}
+	return doRateLimited(ctx, clients.DataflowLimiter, clients.retryBackoff, func() (*dataflow.ListJobsResponse, error) {
 		call := clients.Dataflow.Projects.Locations.Jobs.List(proj, "-").
 			Filter("ACTIVE").
 			Fields(googleapi.Field(dataflowJobListFields)).
@@ -631,11 +657,13 @@ func listDataflowJobsPage(ctx context.Context, clients *Clients, proj, pageToken
 		if pageToken != "" {
 			call = call.PageToken(pageToken)
 		}
-		var doErr error
-		resp, doErr = call.Do()
-		return doErr
+		return call.Do()
 	})
-	return resp, err
+}
+
+func isHTTPNotFound(err error) bool {
+	var gerr *googleapi.Error
+	return errors.As(err, &gerr) && gerr.Code == http.StatusNotFound
 }
 
 func (st *extractState) fetchDataflowJobDetails(ctx context.Context, clients *Clients, proj, projNum, scope string, summaries []*dataflow.Job) ([]*dataflowJobLink, bool, error) {
@@ -647,6 +675,9 @@ func (st *extractState) fetchDataflowJobDetails(ctx context.Context, clients *Cl
 		}
 		detail, err := getDataflowJob(ctx, clients, proj, loc, summary.Id)
 		if err != nil {
+			if isHTTPNotFound(err) {
+				continue
+			}
 			if deg, fatalErr := st.handleEnrichError(err, clients, proj, projNum, scope, sourceDataflowJobs); fatalErr != nil {
 				return nil, false, fatalErr
 			} else if deg {
@@ -660,20 +691,13 @@ func (st *extractState) fetchDataflowJobDetails(ctx context.Context, clients *Cl
 }
 
 func getDataflowJob(ctx context.Context, clients *Clients, proj, loc, jobID string) (*dataflow.Job, error) {
-	var detail *dataflow.Job
-	err := retryOnRateLimit(ctx, clients.retryBackoff, func() error {
-		if err := waitLimiter(ctx, clients.DataflowLimiter); err != nil {
-			return err
-		}
-		var doErr error
-		detail, doErr = clients.Dataflow.Projects.Locations.Jobs.Get(proj, loc, jobID).
+	return doRateLimited(ctx, clients.DataflowLimiter, clients.retryBackoff, func() (*dataflow.Job, error) {
+		return clients.Dataflow.Projects.Locations.Jobs.Get(proj, loc, jobID).
 			View("JOB_VIEW_DESCRIPTION").
 			Fields(googleapi.Field(dataflowJobGetFields)).
 			Context(ctx).
 			Do()
-		return doErr
 	})
-	return detail, err
 }
 
 func extractDataflowJobLink(proj, loc string, job *dataflow.Job, projIdx map[string]string) *dataflowJobLink {
@@ -685,59 +709,47 @@ func extractDataflowJobLink(proj, loc string, job *dataflow.Job, projIdx map[str
 		jobType:   job.Type,
 		state:     job.CurrentState,
 	}
-	var refs []string
-	extractDataflowEnvironment(link, job.Environment, projIdx, &refs)
-	extractDataflowPipelineRefs(job.PipelineDescription, projIdx, &refs)
+	var refs, secRefs []string
+	extractDataflowEnvironment(link, job.Environment, projIdx, &refs, &secRefs)
+	extractDataflowPipelineRefs(job.PipelineDescription, projIdx, &refs, &secRefs)
 	slices.Sort(refs)
+	slices.Sort(secRefs)
 	link.resourceURIs = refs
+	link.secretRefs = secRefs
 	return link
 }
 
-func appendSanitizedRefs(dst *[]string, raw string, projIdx map[string]string) {
-	if raw == "" {
-		return
-	}
-	eRefs, _ := ExtractSanitizedRefs(raw, projIdx)
-	for _, r := range eRefs {
-		appendUnique(dst, r)
-	}
-}
-
-func extractDataflowEnvironment(link *dataflowJobLink, env *dataflow.Environment, projIdx map[string]string, refs *[]string) {
+func extractDataflowEnvironment(link *dataflowJobLink, env *dataflow.Environment, projIdx map[string]string, refs, secRefs *[]string) {
 	if env == nil {
 		return
 	}
-	sa := env.ServiceAccountEmail
-	if strings.Contains(sa, "/serviceAccounts/") {
-		sa = mapProjectSegments(sa, projIdx)
-	}
-	link.serviceAccount = normalizeServiceAccountEmail(sa, link.projectID)
-	appendSanitizedRefs(refs, env.TempStoragePrefix, projIdx)
-	appendSanitizedRefs(refs, env.Dataset, projIdx)
+	link.serviceAccount = normalizeServiceAccountEmail(env.ServiceAccountEmail, link.projectID, projIdx)
+	addExtractedRefs(env.TempStoragePrefix, projIdx, refs, secRefs)
+	addExtractedRefs(env.Dataset, projIdx, refs, secRefs)
 	for _, wp := range env.WorkerPools {
 		if wp.Network != "" && link.networkURI == "" {
-			link.networkURI = normalizeComputeNetworkURI(wp.Network, link.projectID, projIdx)
+			link.networkURI = resolveComputeNetworkURI(wp.Network, link.projectID, projIdx)
 		}
 		if wp.Subnetwork != "" && link.subnetURI == "" {
-			link.subnetURI = CanonicalizeAIP122WithService(wp.Subnetwork, svcCompute, projIdx)
+			link.subnetURI = resolveComputeSubnetURI(wp.Subnetwork, link.projectID, link.location, projIdx)
 		}
 	}
 }
 
-func extractDataflowPipelineRefs(desc *dataflow.PipelineDescription, projIdx map[string]string, refs *[]string) {
+func extractDataflowPipelineRefs(desc *dataflow.PipelineDescription, projIdx map[string]string, refs, secRefs *[]string) {
 	if desc == nil {
 		return
 	}
-	appendDisplayDataRefs(refs, desc.DisplayData, projIdx)
+	appendDisplayDataRefs(refs, secRefs, desc.DisplayData, projIdx)
 	for _, tr := range desc.OriginalPipelineTransform {
-		appendDisplayDataRefs(refs, tr.DisplayData, projIdx)
+		appendDisplayDataRefs(refs, secRefs, tr.DisplayData, projIdx)
 	}
 }
 
-func appendDisplayDataRefs(refs *[]string, items []*dataflow.DisplayData, projIdx map[string]string) {
+func appendDisplayDataRefs(refs, secRefs *[]string, items []*dataflow.DisplayData, projIdx map[string]string) {
 	for _, dd := range items {
-		appendSanitizedRefs(refs, dd.StrValue, projIdx)
-		appendSanitizedRefs(refs, dd.Url, projIdx)
+		addExtractedRefs(dd.StrValue, projIdx, refs, secRefs)
+		addExtractedRefs(dd.Url, projIdx, refs, secRefs)
 	}
 }
 
@@ -747,8 +759,15 @@ func (st *extractState) applyDataflowLinks(links []*dataflowJobLink) {
 		if dl.serviceAccount != "" {
 			st.markServiceAccountRef(a.uri, dl.projectID, dl.serviceAccount)
 		}
+		srcNet := st.assetNetworkURI(a)
+		a.setAttrIfEmpty("vpc", srcNet)
+		st.recordSharedVPCHost(a, srcNet)
 		for _, ref := range dl.resourceURIs {
-			st.resolveSingleConfigRef(a.uri, dl.projectID, dl.networkURI, ref, EdgeConfigRef, oosConfigRefCrossProject)
+			st.resolveSingleConfigRef(a.uri, dl.projectID, srcNet, ref, EdgeConfigRef, oosConfigRefCrossProject)
+		}
+		for _, sec := range dl.secretRefs {
+			secURI, _ := truncateBeforeAny(CanonicalizeAIP122WithService(sec, svcSecretManager, st.projIdx), "/versions/")
+			st.emitTargetEdge(a.uri, secURI, EdgeConfigRef, "secret_ref", oosConfigRefCrossProject)
 		}
 	}
 }
@@ -806,8 +825,12 @@ type monitoringQueryParams struct {
 	dailyPeriod *durationpb.Duration
 }
 
-func (st *extractState) fetchMonitoring(ctx context.Context, clients *Clients) (*monitoringResult, error) {
-	projects := st.enabledProjects(st.nonEmptyProjects(), "monitoring.googleapis.com")
+type monitoringProjectResult struct {
+	consumed map[consumedAPIKey]int64
+	pub      map[publisherModelKey]*publisherModelStat
+}
+
+func (st *extractState) fetchMonitoringForProjects(ctx context.Context, clients *Clients, projects []string) (*monitoringResult, error) {
 	if len(projects) == 0 {
 		return nil, nil
 	}
@@ -819,37 +842,42 @@ func (st *extractState) fetchMonitoring(ctx context.Context, clients *Clients) (
 	}
 	dailyPeriod := durationpb.New(dailyAlignmentSecond * time.Second)
 
-	var mu sync.Mutex
 	consumedAgg := make(map[consumedAPIKey]int64)
 	pubAgg := make(map[publisherModelKey]*publisherModelStat)
-	var completed atomic.Int32
-	total := len(projects)
 
-	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(maxEnrichWorkers)
-
-	for _, proj := range projects {
-		g.Go(func() error {
+	err := forEachProject(ctx, clients, "Enrich Monitoring", projects,
+		func(gctx context.Context, proj string) (monitoringProjectResult, error) {
 			params := monitoringQueryParams{proj: proj, interval: interval, dailyPeriod: dailyPeriod}
 			localConsumed, localPub, err := st.fetchProjectMonitoring(gctx, clients, params)
 			if err != nil {
-				return err
+				return monitoringProjectResult{}, err
 			}
-			if len(localConsumed) > 0 || len(localPub) > 0 {
-				mu.Lock()
-				mergeMonitoringMaps(consumedAgg, pubAgg, localConsumed, localPub)
-				mu.Unlock()
-			}
-			done := completed.Add(1)
-			clients.ReportProgress(false, "Enrich Monitoring: %d/%d projects", done, total)
-			return nil
-		})
-	}
-	if err := g.Wait(); err != nil {
+			return monitoringProjectResult{consumed: localConsumed, pub: localPub}, nil
+		},
+		func(res monitoringProjectResult) {
+			mergeMonitoringMaps(consumedAgg, pubAgg, res.consumed, res.pub)
+		},
+	)
+	if err != nil {
 		return nil, err
 	}
 
 	return buildMonitoringResult(consumedAgg, pubAgg), nil
+}
+
+func mergeMonitoringResults(a, b *monitoringResult) *monitoringResult {
+	if a == nil {
+		return b
+	}
+	if b == nil {
+		return a
+	}
+	merged := &monitoringResult{
+		consumed:        slices.Concat(a.consumed, b.consumed),
+		publisherModels: slices.Concat(a.publisherModels, b.publisherModels),
+	}
+	sortMonitoringResult(merged)
+	return merged
 }
 
 func (st *extractState) fetchProjectMonitoring(
@@ -868,7 +896,7 @@ func (st *extractState) fetchProjectMonitoring(
 	if err != nil {
 		return nil, nil, err
 	}
-	if !degraded && st.isServiceMaybeEnabled(params.proj, "aiplatform.googleapis.com") {
+	if !degraded && st.isServiceMaybeEnabled(params.proj, svcAIPlatform) {
 		degraded, err = st.fetchProjectPublisherMetrics(ctx, clients, params, projNum, scope, localPub)
 		if err != nil {
 			return nil, nil, err
@@ -951,22 +979,28 @@ func buildMonitoringResult(consumedAgg map[consumedAPIKey]int64, pubAgg map[publ
 			count:       cnt,
 		})
 	}
+	sortMonitoringResult(res)
+	return res
+}
+
+func sortMonitoringResult(res *monitoringResult) {
 	slices.SortFunc(res.consumed, func(a, b *consumedAPIStat) int {
 		return cmp.Or(
 			cmp.Compare(a.projectID, b.projectID),
 			cmp.Compare(a.serviceHost, b.serviceHost),
 			cmp.Compare(a.saUniqueID, b.saUniqueID),
 			cmp.Compare(a.method, b.method),
+			cmp.Compare(a.callerKind, b.callerKind),
 		)
 	})
 	slices.SortFunc(res.publisherModels, func(a, b *publisherModelStat) int {
 		return cmp.Or(
 			cmp.Compare(a.projectID, b.projectID),
 			cmp.Compare(a.location, b.location),
+			cmp.Compare(a.publisher, b.publisher),
 			cmp.Compare(a.modelID, b.modelID),
 		)
 	})
-	return res
 }
 
 func listSummedTimeSeries(
@@ -1052,7 +1086,7 @@ func queryPublisherModelMetric(
 		}
 		onPoint(k, total, mLabels["request_type"] == "dedicated")
 	})
-	if isGRPCNotFound(err) {
+	if isGRPCNotFoundOrInvalidArg(err) {
 		return nil
 	}
 	return err
@@ -1109,19 +1143,64 @@ func (st *extractState) applyMonitoringResult(res *monitoringResult, saWorkloads
 		return
 	}
 	pubByProj := st.materializePublisherModels(res.publisherModels)
-	targetsByProjType := st.indexTargetsByProjType()
+	targetsByProjType := st.indexCandidateTargetsByProjType()
 	totals, genTotals, hasNonSAGenAI := st.aggregateConsumedAPICalls(res.consumed)
 	st.emitConsumedAPIEdges(totals, targetsByProjType, saWorkloads)
 	st.emitPublisherModelEdges(genTotals, hasNonSAGenAI, pubByProj, saWorkloads)
 }
 
+type publisherModelAggKey struct {
+	proj, pub, model string
+}
+
+type publisherModelAgg struct {
+	invocations         int64
+	dedicatedThroughput bool
+	locations           []string
+}
+
 func (st *extractState) materializePublisherModels(models []*publisherModelStat) map[string][]string {
+	keys, byKey := aggregatePublisherModels(models, st.projIdx)
 	pubByProj := make(map[string][]string)
+	for _, k := range keys {
+		agg := byKey[k]
+		loc := canonicalPublisherLocation(agg.locations)
+		uri := fmt.Sprintf("//aiplatform.googleapis.com/projects/%s/locations/%s/publishers/%s/models/%s", k.proj, loc, k.pub, k.model)
+		if st.assetsByURI[uri] == nil {
+			attrs := map[string]any{
+				"publisher":   k.pub,
+				"model_id":    k.model,
+				"invocations": int(agg.invocations),
+			}
+			if agg.dedicatedThroughput {
+				attrs["dedicated_throughput"] = true
+			}
+			if len(agg.locations) > 1 {
+				attrs["locations"] = strings.Join(agg.locations, ", ")
+			}
+			rec := &ingestedAsset{
+				uri:         uri,
+				assetType:   "aiplatform.googleapis.com/PublisherModel",
+				projectID:   k.proj,
+				location:    loc,
+				displayName: k.model,
+				attrs:       attrs,
+			}
+			st.assets = append(st.assets, rec)
+			st.assetsByURI[uri] = rec
+		}
+		appendUniqueMap(pubByProj, k.proj, uri)
+	}
+	return pubByProj
+}
+
+func aggregatePublisherModels(models []*publisherModelStat, projIdx map[string]string) ([]publisherModelAggKey, map[publisherModelAggKey]*publisherModelAgg) {
+	byKey := make(map[publisherModelAggKey]*publisherModelAgg)
 	for _, pm := range models {
 		if pm.invocations <= 0 || pm.modelID == "" {
 			continue
 		}
-		proj := mapProject(pm.projectID, st.projIdx)
+		proj := mapProject(pm.projectID, projIdx)
 		loc := pm.location
 		if loc == "" {
 			loc = "global"
@@ -1130,42 +1209,35 @@ func (st *extractState) materializePublisherModels(models []*publisherModelStat)
 		if pub == "" {
 			pub = "google"
 		}
-		uri := fmt.Sprintf("//aiplatform.googleapis.com/projects/%s/locations/%s/publishers/%s/models/%s", proj, loc, pub, pm.modelID)
-		if st.assetsByURI[uri] == nil {
-			attrs := map[string]any{
-				"publisher":   pub,
-				"model_id":    pm.modelID,
-				"invocations": int(pm.invocations),
-			}
-			if pm.dedicatedThroughput {
-				attrs["dedicated_throughput"] = true
-			}
-			rec := &ingestedAsset{
-				uri:         uri,
-				assetType:   "aiplatform.googleapis.com/PublisherModel",
-				projectID:   proj,
-				location:    loc,
-				displayName: pm.modelID,
-				attrs:       attrs,
-			}
-			st.assets = append(st.assets, rec)
-			st.assetsByURI[uri] = rec
+		k := publisherModelAggKey{proj: proj, pub: pub, model: pm.modelID}
+		agg := byKey[k]
+		if agg == nil {
+			agg = &publisherModelAgg{}
+			byKey[k] = agg
 		}
-		appendUniqueMap(pubByProj, proj, uri)
+		agg.invocations += pm.invocations
+		agg.dedicatedThroughput = agg.dedicatedThroughput || pm.dedicatedThroughput
+		appendUnique(&agg.locations, loc)
 	}
-	return pubByProj
+	keys := slices.Collect(maps.Keys(byKey))
+	slices.SortFunc(keys, func(a, b publisherModelAggKey) int {
+		return cmp.Or(
+			cmp.Compare(a.proj, b.proj),
+			cmp.Compare(a.pub, b.pub),
+			cmp.Compare(a.model, b.model),
+		)
+	})
+	for _, agg := range byKey {
+		slices.Sort(agg.locations)
+	}
+	return keys, byKey
 }
 
-func (st *extractState) indexTargetsByProjType() map[projAssetTypeKey][]string {
-	targets := make(map[projAssetTypeKey][]string)
-	for _, a := range st.assets {
-		if a.suppressed || isCandidateDefaultAsset(a) {
-			continue
-		}
-		k := projAssetTypeKey{project: a.projectID, assetType: a.assetType}
-		targets[k] = append(targets[k], a.uri)
+func canonicalPublisherLocation(sortedLocs []string) string {
+	if slices.Contains(sortedLocs, "global") {
+		return "global"
 	}
-	return targets
+	return sortedLocs[0]
 }
 
 func (st *extractState) aggregateConsumedAPICalls(consumed []*consumedAPIStat) (
@@ -1188,7 +1260,7 @@ func (st *extractState) aggregateConsumedAPICalls(consumed []*consumedAPIStat) (
 		}
 		proj := mapProject(s.projectID, st.projIdx)
 
-		if canonHost == "aiplatform.googleapis.com" {
+		if canonHost == svcAIPlatform {
 			accumulateGenAICall(s, proj, canonHost, genTotals, hasNonSAGenAI)
 			continue
 		}
@@ -1202,9 +1274,21 @@ func (st *extractState) aggregateConsumedAPICalls(consumed []*consumedAPIStat) (
 	return totals, genTotals, hasNonSAGenAI
 }
 
+func isGenAIInferenceMethod(method string) bool {
+	s := strings.TrimSpace(method)
+	if idx := strings.LastIndexAny(s, "./"); idx >= 0 && idx+1 < len(s) {
+		s = s[idx+1:]
+	}
+	leaf := strings.ToLower(s)
+	return strings.Contains(leaf, "generatecontent") ||
+		strings.Contains(leaf, "embedcontent") ||
+		leaf == "predict" ||
+		leaf == "rawpredict" ||
+		leaf == "streamrawpredict"
+}
+
 func accumulateGenAICall(s *consumedAPIStat, proj, canonHost string, genTotals map[monitoringAggKey]int64, hasNonSAGenAI map[string]bool) {
-	low := strings.ToLower(s.method)
-	if !strings.Contains(low, "generatecontent") && !strings.Contains(low, "embedcontent") {
+	if !isGenAIInferenceMethod(s.method) {
 		return
 	}
 	if s.callerKind != callerKindServiceAccount || s.saUniqueID == "" {
@@ -1223,7 +1307,7 @@ func (st *extractState) resolveMonitoringSource(saUID string, saWorkloads map[st
 	return src
 }
 
-func (st *extractState) emitConsumedAPIEdges(totals map[monitoringAggKey]int64, targetsByProjType map[projAssetTypeKey][]string, saWorkloads map[string][]string) {
+func (st *extractState) emitConsumedAPIEdges(totals map[monitoringAggKey]int64, targetsByProjType map[projAssetTypeKey][]*ingestedAsset, saWorkloads map[string][]string) {
 	keys := slices.Collect(maps.Keys(totals))
 	slices.SortFunc(keys, func(a, b monitoringAggKey) int {
 		return cmp.Or(cmp.Compare(a.proj, b.proj), cmp.Compare(a.host, b.host), cmp.Compare(a.saUID, b.saUID))
@@ -1234,15 +1318,15 @@ func (st *extractState) emitConsumedAPIEdges(totals map[monitoringAggKey]int64, 
 		if srcURI == "" {
 			continue
 		}
-		var targetURIs []string
+		var targets []*ingestedAsset
 		for _, at := range consumedAPITargetTypes[k.host] {
-			targetURIs = append(targetURIs, targetsByProjType[projAssetTypeKey{project: k.proj, assetType: at}]...)
+			targets = append(targets, targetsByProjType[projAssetTypeKey{project: k.proj, assetType: at}]...)
 		}
-		if len(targetURIs) != 1 || targetURIs[0] == srcURI {
+		if len(targets) != 1 || targets[0].uri == srcURI {
 			continue
 		}
 		st.referencedURIs[srcURI] = true
-		st.putEdge(FactEdge{FromURI: srcURI, ToURI: targetURIs[0], Kind: EdgeMonitoringTraffic, Detail: fmt.Sprintf("%s (%d reqs/7d)", k.host, totals[k]), Heuristic: true})
+		st.putEdge(FactEdge{FromURI: srcURI, ToURI: targets[0].uri, Kind: EdgeMonitoringTraffic, Detail: fmt.Sprintf("%s (%d reqs/7d)", k.host, totals[k]), Heuristic: true})
 	}
 }
 
@@ -1286,11 +1370,8 @@ func (st *extractState) resolveWorkloadSAEmail(a *ingestedAsset) string {
 	if rawSA == "" {
 		return ""
 	}
-	if strings.Contains(rawSA, "/serviceAccounts/") {
-		rawSA = mapProjectSegments(rawSA, st.projIdx)
-	}
-	sa := strings.ToLower(normalizeServiceAccountEmail(rawSA, a.projectID))
-	if isNumeric(sa) {
+	sa := strings.ToLower(normalizeServiceAccountEmail(rawSA, a.projectID, st.projIdx))
+	if IsAllDigits(sa) {
 		sa = strings.ToLower(st.saByUniqueID[sa])
 	}
 	if sa == "default" {
@@ -1312,14 +1393,8 @@ func listAllTimeSeries(
 	pageToken := ""
 	for {
 		req.PageToken = pageToken
-		var resp *monitoringpb.ListTimeSeriesResponse
-		err := retryOnRateLimit(ctx, clients.retryBackoff, func() error {
-			if err := waitLimiter(ctx, clients.MonitoringLimiter); err != nil {
-				return err
-			}
-			var doErr error
-			resp, doErr = clients.Monitoring.ListTimeSeries(ctx, req)
-			return doErr
+		resp, err := doRateLimited(ctx, clients.MonitoringLimiter, clients.retryBackoff, func() (*monitoringpb.ListTimeSeriesResponse, error) {
+			return clients.Monitoring.ListTimeSeries(ctx, req)
 		})
 		if err != nil {
 			return err
@@ -1346,6 +1421,8 @@ func parseCredentialID(credID string) (callerKind, saUniqueID string) {
 
 func sumPointsInt64(points []*monitoringpb.Point) int64 {
 	var total int64
+	var floatTotal float64
+	hasPositiveFloat := false
 	for _, p := range points {
 		val := p.GetValue()
 		if val == nil {
@@ -1355,18 +1432,25 @@ func sumPointsInt64(points []*monitoringpb.Point) int64 {
 		case *monitoringpb.TypedValue_Int64Value:
 			total += v.Int64Value
 		case *monitoringpb.TypedValue_DoubleValue:
-			total += int64(v.DoubleValue)
+			if v.DoubleValue > 0 {
+				hasPositiveFloat = true
+				floatTotal += v.DoubleValue
+			}
 		}
+	}
+	total += int64(floatTotal)
+	if total == 0 && hasPositiveFloat {
+		return 1
 	}
 	return total
 }
 
-func isGRPCNotFound(err error) bool {
+func isGRPCNotFoundOrInvalidArg(err error) bool {
 	if err == nil {
 		return false
 	}
 	st, ok := status.FromError(err)
-	return ok && st.Code() == codes.NotFound
+	return ok && (st.Code() == codes.NotFound || st.Code() == codes.InvalidArgument)
 }
 
 func (st *extractState) handleEnrichError(err error, clients *Clients, projID, projNum, scope, source string) (degraded bool, fatalErr error) {
@@ -1414,6 +1498,61 @@ func (st *extractState) nonEmptyProjects() []string {
 	return slices.Sorted(maps.Keys(seen))
 }
 
+func (st *extractState) hasDegradedCAIResource(scope string) bool {
+	st.ledgerMu.Lock()
+	defer st.ledgerMu.Unlock()
+	for _, e := range st.ledger {
+		if e.Scope == scope && e.Source == "cai_resource" && e.State != CoverageOK {
+			return true
+		}
+	}
+	return false
+}
+
+// monitoringCandidateProjects returns non-empty projects plus AI-only / Dataflow-only projects
+// (enabled for aiplatform/dataflow or explicitly scanned via projects/... scopes without CAI failure)
+// so PublisherModel and Dataflow traffic are never skipped while empty org/folder projects still save quota.
+func (st *extractState) monitoringCandidateProjects() []string {
+	seen := make(map[string]struct{})
+	for _, p := range st.nonEmptyProjects() {
+		seen[p] = struct{}{}
+	}
+	for proj, svcs := range st.enabledServices {
+		if proj == "" || st.isPSATenant(proj) {
+			continue
+		}
+		if svcs[svcAIPlatform] || svcs["dataflow.googleapis.com"] {
+			seen[proj] = struct{}{}
+		}
+	}
+	for _, scope := range st.scopes {
+		rawProj, ok := strings.CutPrefix(scope, prefixProjects)
+		if !ok || st.hasDegradedCAIResource(scope) {
+			continue
+		}
+		proj := mapProject(rawProj, st.projIdx)
+		if proj != "" && !st.isPSATenant(proj) {
+			seen[proj] = struct{}{}
+		}
+	}
+	return slices.Sorted(maps.Keys(seen))
+}
+
+func (st *extractState) unmonitoredDataflowProjects(links []*dataflowJobLink, alreadyQueried []string) []string {
+	queried := make(map[string]bool, len(alreadyQueried))
+	for _, p := range alreadyQueried {
+		queried[p] = true
+	}
+	seen := make(map[string]struct{})
+	for _, dl := range links {
+		if dl.projectID == "" || queried[dl.projectID] || st.isPSATenant(dl.projectID) {
+			continue
+		}
+		seen[dl.projectID] = struct{}{}
+	}
+	return st.enabledProjects(slices.Sorted(maps.Keys(seen)), "monitoring.googleapis.com")
+}
+
 func (st *extractState) isServiceMaybeEnabled(proj, host string) bool {
 	if len(st.enabledServices) == 0 {
 		return true
@@ -1426,11 +1565,11 @@ func (st *extractState) isServiceMaybeEnabled(proj, host string) bool {
 }
 
 func (st *extractState) projectNumberFor(projID string) string {
-	if p, ok := st.projects[projID]; ok && p.ProjectNumber != "" {
+	if p, ok := st.projects[projID]; ok && IsAllDigits(p.ProjectNumber) {
 		return p.ProjectNumber
 	}
-	for num, id := range st.projIdx {
-		if id == projID {
+	for _, num := range slices.Sorted(maps.Keys(st.projIdx)) {
+		if st.projIdx[num] == projID && IsAllDigits(num) {
 			return num
 		}
 	}

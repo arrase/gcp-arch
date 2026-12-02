@@ -133,7 +133,7 @@ func executeSynthesize(cmd *cobra.Command, factsPath string, stdout io.Writer, d
 		return usageErr(fmt.Errorf("-o/--out path cannot be empty"))
 	}
 
-	facts, err := loadFacts(factsPath)
+	facts, err := loadFile(factsPath, extract.LoadFacts)
 	if err != nil {
 		return err
 	}
@@ -204,7 +204,7 @@ func (r synthesizeRun) executeDay1(ctx context.Context) error {
 }
 
 func (r synthesizeRun) executeDay2(ctx context.Context) error {
-	existing, err := loadManifest(r.reconcilePath)
+	existing, err := loadFile(r.reconcilePath, manifest.Load)
 	if err != nil {
 		return err
 	}

@@ -22,13 +22,10 @@ type PreflightReport struct {
 }
 
 type preflightCmdOpts struct {
-	scopes         scopeFlags
-	projectAliases []string
-	quotaProject   string
+	extractClientOpts
 	vertexProject  string
 	vertexLocation string
 	model          string
-	quiet          bool
 	asJSON         bool
 }
 
@@ -66,12 +63,7 @@ At least one target scope (--org, --folder, or --projects) is required.`,
 }
 
 func (o *preflightCmdOpts) applyConfigDefaults(cmd *cobra.Command, cfg *appConfig) {
-	if !o.scopes.anyChanged(cmd) {
-		o.scopes.applyConfig(cfg)
-	}
-	if !cmd.Flags().Changed("quota-project") && cfg.QuotaProject != "" {
-		o.quotaProject = cfg.QuotaProject
-	}
+	o.extractClientOpts.applyConfigDefaults(cmd, cfg)
 	if !cmd.Flags().Changed("vertex-project") && cfg.VertexProject != "" {
 		o.vertexProject = cfg.VertexProject
 	}
@@ -84,32 +76,10 @@ func (o *preflightCmdOpts) applyConfigDefaults(cmd *cobra.Command, cfg *appConfi
 }
 
 func executePreflight(cmd *cobra.Command, stdout, stderr io.Writer, deps appDeps, cfg *appConfig, opts preflightCmdOpts) error {
-	parsed, err := opts.scopes.parse()
-	if err != nil {
-		return err
-	}
-	if parsed.empty() {
-		return usageErr(fmt.Errorf("at least one of --org, --folder, or --projects is required"))
-	}
-
-	aliases, err := mergeProjectAliases(cfg.ProjectAliases, opts.projectAliases)
-	if err != nil {
-		return err
-	}
-
-	progressW := stderr
-	if opts.quiet {
-		progressW = io.Discard
-	}
-
 	ctx := cmd.Context()
-	clients, err := deps.newExtractClients(ctx, extract.ClientOptions{
-		QuotaProject:   opts.quotaProject,
-		ProjectAliases: aliases,
-		ProgressWriter: progressW,
-	})
+	scopes, clients, err := bootstrapExtractClients(ctx, stderr, deps, cfg, opts.extractClientOpts)
 	if err != nil {
-		return runtimeErr(err)
+		return err
 	}
 	if clients != nil {
 		defer func() { _ = clients.Close() }()
@@ -125,7 +95,7 @@ func executePreflight(cmd *cobra.Command, stdout, stderr io.Writer, deps appDeps
 		}
 	}
 
-	rawReport, probeErr := deps.runPreflight(ctx, clients, parsed.canonical, vertexOpts)
+	rawReport, probeErr := deps.runPreflight(ctx, clients, scopes, vertexOpts)
 	if rawReport != nil {
 		report := buildPreflightReport(rawReport)
 		if opts.asJSON {
@@ -203,12 +173,11 @@ func formatProbeDetail(p extract.PreflightProbe) string {
 
 func collectProbeRemediations(probes []extract.PreflightProbe) []string {
 	var remediations []string
-	seen := make(map[string]struct{})
 	for _, p := range probes {
 		if p.Status == extract.ProbeGranted || p.Remediation == "" {
 			continue
 		}
-		appendUnique(&remediations, seen, p.Remediation)
+		remediations = extract.AppendUnique(remediations, p.Remediation)
 	}
 	return remediations
 }

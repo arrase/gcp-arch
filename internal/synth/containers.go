@@ -12,7 +12,6 @@ import (
 )
 
 const (
-	assetComputeNetwork  = "compute.googleapis.com/Network"
 	orgResourcePrefix    = "organizations/"
 	folderResourcePrefix = "folders/"
 )
@@ -87,7 +86,7 @@ func (cb *containerBuilder) indexStructuralAssets(structuralByURI, resByURI map[
 			continue
 		}
 		switch r.AssetType {
-		case assetComputeNetwork:
+		case assetTypeComputeNetwork:
 			vpcs = append(vpcs, r)
 			cb.vpcByURI[r.URI] = r
 			if cb.vpcURIByProj[r.ProjectID] == "" || r.URI < cb.vpcURIByProj[r.ProjectID] {
@@ -118,15 +117,22 @@ func (cb *containerBuilder) addHierarchyContainers(h extract.Hierarchy, serviceP
 			OrderHint: 10,
 		})
 	}
+	// Two-pass folder registration ensures nested folders with childID < parentID resolve cleanly.
 	for _, f := range h.Folders {
 		cb.addContainer(manifest.Container{
-			ID:                "folder_" + sanitizeID(f.FolderID),
-			Kind:              manifest.ContainerFolder,
-			Title:             "Folder: " + cmp.Or(f.DisplayName, f.FolderID),
-			Subtitle:          folderResourcePrefix + f.FolderID,
-			ParentContainerID: cb.resolveHierarchyParent(f.Parent),
-			OrderHint:         20,
+			ID:        "folder_" + sanitizeID(f.FolderID),
+			Kind:      manifest.ContainerFolder,
+			Title:     "Folder: " + cmp.Or(f.DisplayName, f.FolderID),
+			Subtitle:  folderResourcePrefix + f.FolderID,
+			OrderHint: 20,
 		})
+	}
+	for _, f := range h.Folders {
+		fid := "folder_" + sanitizeID(f.FolderID)
+		parentID := cb.resolveHierarchyParent(f.Parent)
+		if parentID != "" && !cb.createsParentCycle(fid, parentID) {
+			cb.byID[fid].ParentContainerID = parentID
+		}
 	}
 	for _, p := range h.Projects {
 		if p.IsPSATenant {
@@ -151,6 +157,25 @@ func (cb *containerBuilder) addHierarchyContainers(h extract.Hierarchy, serviceP
 			OrderHint:         30,
 		})
 	}
+}
+
+func (cb *containerBuilder) createsParentCycle(childID, parentID string) bool {
+	if childID == "" || parentID == "" {
+		return false
+	}
+	seen := map[string]bool{childID: true}
+	for cur := parentID; cur != ""; {
+		if seen[cur] {
+			return true
+		}
+		seen[cur] = true
+		ct, ok := cb.byID[cur]
+		if !ok {
+			return false
+		}
+		cur = ct.ParentContainerID
+	}
+	return false
 }
 
 func (cb *containerBuilder) addContainer(c manifest.Container) *manifest.Container {
@@ -253,7 +278,7 @@ func (cb *containerBuilder) ensureRegion(vpcCID, region string) string {
 }
 
 func (cb *containerBuilder) ensureSubnet(r extract.FactResource) string {
-	region := regionFromLocation(r.Location)
+	region := regionOrGlobal(r.Location)
 	cid := fmt.Sprintf("sub_%s_%s_%s", sanitizeID(r.ProjectID), sanitizeID(region), sanitizeID(r.DisplayName))
 	if existing, ok := cb.byID[cid]; ok {
 		addUniqueBacked(&existing.BackedBy, r)
@@ -333,10 +358,11 @@ func (cb *containerBuilder) resolveClusterParentContainer(r extract.FactResource
 	if subRes, ok := cb.subnetByURI[subnetURI]; ok {
 		return cb.ensureSubnet(subRes)
 	}
-	if stubSubCID, ok := cb.ensureStubSubnetFromURI(r.ProjectID, subnetURI, attrStr(r.Attributes, "vpc")); ok {
+	vpcURI := cmp.Or(attrStr(r.Attributes, "vpc"), r.ParentURI)
+	if stubSubCID, ok := cb.ensureStubSubnetFromURI(r.ProjectID, subnetURI, vpcURI); ok {
 		return stubSubCID
 	}
-	return cb.ensureProject(r.ProjectID)
+	return cb.ensureVPCRegionOrProject(vpcURI, r.ProjectID, regionOrGlobal(r.Location))
 }
 
 func (cb *containerBuilder) ensureZone(parentCID string, kind manifest.ContainerKind, exp, qualifier, title, subtitle string, order int) string {
@@ -409,23 +435,23 @@ func (cb *containerBuilder) placePrimaryResource(r extract.FactResource, reg *ic
 		return cid, exp
 	}
 	projCID := cb.ensureProject(r.ProjectID)
+	if exp := classifyResourceExposure(r, "PRIVATE"); exp == "PUBLIC" {
+		return cb.ensureZone(projCID, manifest.ContainerExposureZone, "PUBLIC", "", "Public Exposure", "", 61), "PUBLIC"
+	}
 	return cb.ensureZone(projCID, manifest.ContainerExposureZone, "PRIVATE", "", "Managed Services & Messaging", "", 80), "PRIVATE"
 }
 
 func (cb *containerBuilder) placeHybridGatewayOrHub(r extract.FactResource) (string, string, bool) {
-	if r.AssetType == "compute.googleapis.com/VpnGateway" ||
-		r.AssetType == "compute.googleapis.com/TargetVpnGateway" ||
-		r.AssetType == "compute.googleapis.com/VpnTunnel" ||
-		r.AssetType == "compute.googleapis.com/InterconnectAttachment" {
+	if isHybridGatewayAsset(r.AssetType) {
 		vpcURI := cmp.Or(attrStr(r.Attributes, "vpc"), r.ParentURI)
 		if vpcRes, ok := cb.vpcByURI[vpcURI]; ok {
 			vpcCID := cb.ensureVPC(vpcRes, nil)
-			regCID := cb.ensureRegion(vpcCID, regionFromLocation(r.Location))
+			regCID := cb.ensureRegion(vpcCID, regionOrGlobal(r.Location))
 			return cb.ensureZone(regCID, manifest.ContainerHybridZone, "PRIVATE", "", "Hybrid Connectivity (VPN / Interconnect)", "", 58), "PRIVATE", true
 		}
 		if hostProj, vpcName, ok := parseNetworkURI(vpcURI); ok && cb.resByURI[vpcURI].URI == "" {
 			vpcCID := cb.ensureStubVPC(r.ProjectID, hostProj, vpcName)
-			regCID := cb.ensureRegion(vpcCID, regionFromLocation(r.Location))
+			regCID := cb.ensureRegion(vpcCID, regionOrGlobal(r.Location))
 			return cb.ensureZone(regCID, manifest.ContainerHybridZone, "PRIVATE", "", "Hybrid Connectivity (VPN / Interconnect)", "", 58), "PRIVATE", true
 		}
 	}
@@ -442,7 +468,7 @@ func (cb *containerBuilder) placePSADatastore(r extract.FactResource) (string, s
 		return "", "", false
 	}
 	vpcURI := cmp.Or(attrStr(r.Attributes, "vpc"), r.ParentURI)
-	parentCID := cb.ensureVPCRegionOrProject(vpcURI, r.ProjectID, regionFromLocation(r.Location))
+	parentCID := cb.ensureVPCRegionOrProject(vpcURI, r.ProjectID, regionOrGlobal(r.Location))
 	return cb.ensureZone(parentCID, manifest.ContainerPSAZone, "PRIVATE", psaTenant, "PSA Private Service Access", "Tenant: "+psaTenant, 75), "PRIVATE", true
 }
 
@@ -495,27 +521,54 @@ func (cb *containerBuilder) placeLoadBalancerResource(r extract.FactResource) (s
 	if strings.HasPrefix(lbScheme, "EXTERNAL") {
 		exp, zoneTitle = "PUBLIC", "Public Edge Ingress"
 	}
-	if vpcURI := cb.findProjectVPC(r.ProjectID); vpcURI != "" {
-		if vpcRes, okV := cb.vpcByURI[vpcURI]; okV {
-			vpcCID := cb.ensureVPC(vpcRes, nil)
-			return cb.ensureZone(vpcCID, manifest.ContainerExposureZone, exp, lbScheme, zoneTitle, lbScheme, 45), exp, true
+	parentCID := cb.resolveLBParentContainer(r)
+	return cb.ensureZone(parentCID, manifest.ContainerExposureZone, exp, lbScheme, zoneTitle, lbScheme, 45), exp, true
+}
+
+func (cb *containerBuilder) resolveLBParentContainer(r extract.FactResource) string {
+	rawSubnet, rawVPC := cb.extractRawNetworkURIs(r)
+	if subCID, ok := cb.ensureStubSubnetFromURI(r.ProjectID, rawSubnet, rawVPC); ok {
+		return subCID
+	}
+	vpcURI := rawVPC
+	if vpcURI == "" {
+		if _, ok := cb.vpcByURI[r.ParentURI]; ok {
+			vpcURI = r.ParentURI
 		}
 	}
-	projCID := cb.ensureProject(r.ProjectID)
-	return cb.ensureZone(projCID, manifest.ContainerExposureZone, exp, lbScheme, zoneTitle, lbScheme, 45), exp, true
+	if vpcRes, ok := cb.vpcByURI[vpcURI]; ok {
+		return cb.ensureVPC(vpcRes, nil)
+	}
+	if hostProj, vpcName, ok := parseNetworkURI(vpcURI); ok && cb.resByURI[vpcURI].URI == "" {
+		return cb.ensureStubVPC(r.ProjectID, hostProj, vpcName)
+	}
+	if fallbackVPC := cb.findProjectVPC(r.ProjectID); fallbackVPC != "" {
+		if vpcRes, ok := cb.vpcByURI[fallbackVPC]; ok {
+			return cb.ensureVPC(vpcRes, nil)
+		}
+	}
+	return cb.ensureProject(r.ProjectID)
 }
 
 func (cb *containerBuilder) placeVPCScopedResource(r extract.FactResource) (string, string, bool) {
 	vpcURI := cmp.Or(attrStr(r.Attributes, "vpc"), r.ParentURI)
 	if vpcRes, ok := cb.vpcByURI[vpcURI]; ok {
-		parentCID := cb.ensureVPCRegionOrProject(vpcURI, vpcRes.ProjectID, regionFromLocation(r.Location))
-		return cb.ensureZone(parentCID, manifest.ContainerExposureZone, "PRIVATE", "", "Private VPC Services", "", 72), "PRIVATE", true
+		parentCID := cb.ensureVPCRegionOrProject(vpcURI, vpcRes.ProjectID, regionOrGlobal(r.Location))
+		return cb.placeInVPCExposureZone(parentCID, r)
 	}
 	return "", "", false
 }
 
+func (cb *containerBuilder) placeInVPCExposureZone(parentCID string, r extract.FactResource) (string, string, bool) {
+	exp := classifyResourceExposure(r, "PRIVATE")
+	if exp == "PUBLIC" {
+		return cb.ensureZone(parentCID, manifest.ContainerExposureZone, "PUBLIC", "", "Public Exposure", "", 61), "PUBLIC", true
+	}
+	return cb.ensureZone(parentCID, manifest.ContainerExposureZone, "PRIVATE", "", "Private VPC Services", "", 72), "PRIVATE", true
+}
+
 func (cb *containerBuilder) placeByResourceNetworkAttrs(r extract.FactResource) (string, string, bool) {
-	if r.AssetType == assetComputeNetwork || r.AssetType == "compute.googleapis.com/Subnetwork" {
+	if r.AssetType == assetTypeComputeNetwork || r.AssetType == "compute.googleapis.com/Subnetwork" {
 		return "", "", false
 	}
 	rawSubnet, rawVPC := cb.extractRawNetworkURIs(r)
@@ -524,8 +577,8 @@ func (cb *containerBuilder) placeByResourceNetworkAttrs(r extract.FactResource) 
 	}
 	if hostProj, vpcName, ok := parseNetworkURI(rawVPC); ok && cb.resByURI[rawVPC].URI == "" {
 		vpcCID := cb.ensureStubVPC(r.ProjectID, hostProj, vpcName)
-		regCID := cb.ensureRegion(vpcCID, regionFromLocation(r.Location))
-		return cb.ensureZone(regCID, manifest.ContainerExposureZone, "PRIVATE", "", "Private VPC Services", "", 72), "PRIVATE", true
+		regCID := cb.ensureRegion(vpcCID, regionOrGlobal(r.Location))
+		return cb.placeInVPCExposureZone(regCID, r)
 	}
 	return "", "", false
 }
@@ -582,17 +635,14 @@ func (cb *containerBuilder) ensureStubVPC(projID, hostProj, vpcName string) stri
 		cid += "_" + sanitizeID(vpcName)
 		title = "VPC: " + vpcName
 	}
-	var subtitle string
 	var badges []string
 	if hostProj != "" && hostProj != projID {
-		subtitle = "Host: " + hostProj
 		badges = []string{fmt.Sprintf("Shared VPC (%s)", hostProj)}
 	}
 	cb.addContainer(manifest.Container{
 		ID:                cid,
 		Kind:              manifest.ContainerVPC,
 		Title:             title,
-		Subtitle:          subtitle,
 		ParentContainerID: projCID,
 		Badges:            badges,
 		OrderHint:         40,
@@ -648,7 +698,8 @@ func classifyResourceExposure(r extract.FactResource, subnetDefault string) stri
 	switch attrStr(r.Attributes, "ingress") {
 	case "INGRESS_TRAFFIC_ALL", "ALLOW_ALL":
 		return "PUBLIC"
-	case "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER", "INGRESS_TRAFFIC_INTERNAL_ONLY", "ALLOW_INTERNAL_ONLY":
+	case "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER", "INGRESS_TRAFFIC_INTERNAL_ONLY",
+		"ALLOW_INTERNAL_ONLY", "ALLOW_INTERNAL_AND_GCLB":
 		return "PRIVATE"
 	}
 	if subnetDefault != "" {
@@ -695,18 +746,27 @@ func (cb *containerBuilder) resolveTransversalOwnerContainer(r extract.FactResou
 	return ""
 }
 
-func (cb *containerBuilder) finalizeContainers(nodes []skeletonNode) []manifest.Container {
+func (cb *containerBuilder) parentMap() map[string]string {
+	parentOf := make(map[string]string, len(cb.containers))
+	for _, ct := range cb.containers {
+		if ct.ID != "" && ct.ParentContainerID != "" {
+			parentOf[ct.ID] = ct.ParentContainerID
+		}
+	}
+	return parentOf
+}
+
+func (cb *containerBuilder) finalizeContainers(nodes []skeletonNode, transversalItems []manifest.TransversalItem) []manifest.Container {
+	parentOf := cb.parentMap()
 	keep := make(map[string]bool)
 	markWithAncestors := func(cid string) {
-		cur := cid
-		for cur != "" && !keep[cur] {
-			keep[cur] = true
-			if ct, ok := cb.byID[cur]; ok {
-				cur = ct.ParentContainerID
-			} else {
-				break
+		manifest.WalkContainerAncestors(cid, parentOf, func(id string) bool {
+			if keep[id] {
+				return false
 			}
-		}
+			keep[id] = true
+			return true
+		})
 	}
 	for _, n := range nodes {
 		markWithAncestors(n.ContainerID)
@@ -717,6 +777,24 @@ func (cb *containerBuilder) finalizeContainers(nodes []skeletonNode) []manifest.
 		if len(ct.BackedBy) > 0 || len(ct.FoldedEdgeIDs) > 0 {
 			markWithAncestors(ct.ID)
 		}
+	}
+
+	// Re-parent or clear TransversalItem.OwnerContainerID when its project container was pruned
+	// so ValidateStructure never fails with ErrUnknownTransversalContainer.
+	for i := range transversalItems {
+		cid := transversalItems[i].OwnerContainerID
+		if cid == "" || keep[cid] {
+			continue
+		}
+		surviving := ""
+		manifest.WalkContainerAncestors(cid, parentOf, func(id string) bool {
+			if keep[id] {
+				surviving = id
+				return false
+			}
+			return true
+		})
+		transversalItems[i].OwnerContainerID = surviving
 	}
 
 	var out []manifest.Container

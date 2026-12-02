@@ -296,20 +296,24 @@ func TestHeadlessChromeNestedFlexboxContainerStyling(t *testing.T) {
 		VPCBorder string `json:"vpcBorder"`
 		PSABorder string `json:"psaBorder"`
 		GKEBg     string `json:"gkeBg"`
-		Depth     string `json:"depth"`
+		Depth     int    `json:"depth"`
 	}
 	got := evalRoutedPage[styles](t, chromePath, raw, `window.__GCP_ARCH_RENDER_PROMISE__.then(r => {
 		const box = id => document.querySelector('.arch-box[data-container-id="' + id + '"]');
 		const s = id => getComputedStyle(box(id));
+		let depth = 0;
+		for (let p = box('gke'); p; p = p.parentElement) {
+			if (p.classList && p.classList.contains('arch-box')) depth++;
+		}
 		return {
 			ok: r.ok,
 			vpcBorder: s('vpc').borderTopStyle,
 			psaBorder: s('psa').borderTopStyle,
 			gkeBg: s('gke').backgroundColor,
-			depth: box('gke').dataset.depth
+			depth
 		};
 	})`)
-	if !got.OK || got.VPCBorder != "solid" || got.PSABorder != "dashed" || got.Depth != "7" || got.GKEBg != "rgb(239, 246, 255)" {
+	if !got.OK || got.VPCBorder != "solid" || got.PSABorder != "dashed" || got.Depth != 7 || got.GKEBg != "rgb(239, 246, 255)" {
 		t.Fatalf("nested flexbox styling mismatch: %+v", got)
 	}
 }
@@ -367,11 +371,14 @@ func TestHeadlessChromePrintScaleFitsWideContent(t *testing.T) {
 	}
 	match := regexp.MustCompile(`--print-scale:\s*([0-9.]+)`).FindStringSubmatch(out.Result.HTML)
 	if match == nil {
-		t.Fatalf("expected --print-scale on a sheet wider than 1040px")
+		t.Fatalf("expected --print-scale on a sheet wider than 1060px")
 	}
 	scale, _ := strconv.ParseFloat(match[1], 64)
-	if wantMax := 1040 / rect.Width; scale > wantMax+0.0001 || scale < wantMax-0.02 {
-		t.Fatalf("--print-scale = %v, want ~1040/%.1f = %.4f", scale, rect.Width, wantMax)
+	if wantMax := 1060 / rect.Width; scale > wantMax+0.0001 || scale < wantMax-0.02 {
+		t.Fatalf("--print-scale = %v, want ~1060/%.1f = %.4f", scale, rect.Width, wantMax)
+	}
+	if !strings.Contains(out.Result.HTML, "--print-frame-w:") || !strings.Contains(out.Result.HTML, "--print-frame-h:") {
+		t.Fatalf("expected --print-frame-w and --print-frame-h on .print-page")
 	}
 	if pages := countPDFPages(out.PDF); pages != 1 {
 		t.Fatalf("scaled wide view must print on exactly 1 page, got %d", pages)
@@ -898,7 +905,7 @@ func TestPrepareComponentCardDeduplicatesSubtitleTokens(t *testing.T) {
 		Subtitle: "Private Cloud Run Cohort (5 Services) (5x) (5x) (5x) (5x) (5x)",
 		IconKey:  "cloud_run",
 	}
-	card := resolveComponentCard(c, manifest.Placement{ComponentID: "cohort_1", Column: 1}, 0)
+	card := resolveComponentCardForView(c, manifest.Placement{ComponentID: "cohort_1", Column: 1}, 0, false)
 	want := "Private Cloud Run Cohort (5 Services) (5x)"
 	if card.Subtitle != want {
 		t.Fatalf("resolveComponentCard Subtitle = %q, want %q", card.Subtitle, want)
@@ -1262,21 +1269,21 @@ func TestHeadlessChromeGenTestDenseManagedWrappingAndSub20BusBundling(t *testing
 	reg := loadTestIcons(t)
 	m := buildGenTestDenseAndFanOutManifest()
 
-	// Verify PrepareDocument orders connected lanes ahead of disconnected lanes and configures WrapLaneCols.
+	// Verify PrepareDocument splits connected lanes from disconnected orphan shelf and configures wrapping.
 	doc := mustPrepare(t, m, reg)
 	managedNode := findPreparedContainer(doc.Views[0].RootContainers, "managed")
-	if managedNode == nil || managedNode.WrapLaneCols < 3 || managedNode.StackVertical {
-		t.Fatalf("expected managed leaf container to wrap lanes (>=3 cols, StackVertical=false), got %+v", managedNode)
+	if managedNode == nil || managedNode.LayoutMode == LayoutStackVertical || len(managedNode.OrphanCards) != 62 || managedNode.OrphanCols < 3 {
+		t.Fatalf("expected managed leaf container to place 62 disconnected cards in orphan shelf (>=3 cols, non-stacked), got %+v", managedNode)
 	}
 	connectedSet := map[string]bool{"bq_ds_01": true, "bq_ds_02": true, "bq_ds_03": true}
-	seenDisconnectedLane := false
 	for idx, lane := range managedNode.DirectLanes {
-		hasConn := slices.ContainsFunc(lane.Cards, func(c PreparedCard) bool { return connectedSet[c.ComponentID] })
-		if !hasConn {
-			seenDisconnectedLane = true
-		} else if seenDisconnectedLane {
-			t.Fatalf("connected lane %d appeared after disconnected lane in leaf container", idx)
+		if !slices.ContainsFunc(lane.Cards, func(c PreparedCard) bool { return connectedSet[c.ComponentID] }) {
+			t.Fatalf("unexpected disconnected lane %d in DirectLanes when orphan shelf is active", idx)
 		}
+	}
+	managedNode2 := findPreparedContainer(doc.Views[2].RootContainers, "managed")
+	if managedNode2 == nil || managedNode2.WrapLaneCols < 3 || managedNode2.LayoutMode == LayoutStackVertical {
+		t.Fatalf("expected all-disconnected managed leaf container in View 2 to wrap lanes (>=3 cols, non-stacked), got %+v", managedNode2)
 	}
 
 	outDir := t.TempDir()
@@ -1332,13 +1339,21 @@ func TestHeadlessChromeBottomGovernanceGridAndARPingPongGuards(t *testing.T) {
 		id := fmt.Sprintf("svc_col_%d", col)
 		placements = append(placements, manifest.Placement{ComponentID: id, ContainerID: "managed", Column: col})
 	}
+	var edges []manifest.Edge
+	for col := range 5 {
+		edges = append(edges, manifest.Edge{
+			From: fmt.Sprintf("svc_col_%d", col), To: fmt.Sprintf("svc_col_%d", col+1),
+			Verb: fmt.Sprintf("step %d", col+1), FlowKind: manifest.FlowRuntime,
+			Provenance: manifest.ProvenanceVerified, EvidenceEdgeIDs: []string{fmt.Sprintf("e_%d", col)},
+		})
+	}
 	m := layoutManifest(containers, manifest.View{
 		ID: manifest.SystemIndexViewID, Title: "Wide Governance & Lane Stepping",
 		Archetype: manifest.ArchetypeLayeredFlow, AccentMode: manifest.AccentRuntime,
 		IncludeTransversalPanel: true,
 		ContainerIDs:            []string{"proj", "managed"},
 		Placements:              placements,
-		Edges:                   []manifest.Edge{runtimeEdge("svc_col_0", "svc_col_1")},
+		Edges:                   edges,
 	})
 	m.TransversalItems = []manifest.TransversalItem{
 		{ID: "sa1", Category: "IAM_SA", AssetType: "iam.googleapis.com/ServiceAccount", DisplayName: "sa-runtime@wide.iam.gserviceaccount.com", ProjectID: "p"},
@@ -1384,5 +1399,566 @@ func TestHeadlessChromeBottomGovernanceGridAndARPingPongGuards(t *testing.T) {
 	}
 	if got.AR < 0.45 || got.AR > 2.35 {
 		t.Fatalf("expected balanced aspect ratio in [0.45, 2.35], got %.3f", got.AR)
+	}
+}
+
+func TestHeadlessChromeIntraProjectEdgeAndPillStayInsideProject(t *testing.T) {
+	chromePath := requireChromeForTest(t)
+	reg := loadTestIcons(t)
+
+	containers := []manifest.Container{
+		{ID: "proj", Title: "roiback-translator", Kind: manifest.ContainerProject, OrderHint: 10},
+		{ID: "zone_pub", Title: "Public Ingress", Kind: manifest.ContainerExposureZone, Exposure: "PUBLIC", ParentContainerID: "proj", OrderHint: 20},
+		{ID: "zone_priv", Title: "Private Workloads", Kind: manifest.ContainerExposureZone, Exposure: "PRIVATE", ParentContainerID: "proj", OrderHint: 30},
+	}
+	v := manifest.View{
+		ID:           manifest.SystemIndexViewID,
+		Title:        "Intra-Project Containment & Footnote Pill",
+		Archetype:    manifest.ArchetypeLayeredFlow,
+		AccentMode:   manifest.AccentRuntime,
+		ContainerIDs: []string{"proj", "zone_pub", "zone_priv"},
+		Placements: []manifest.Placement{
+			{ComponentID: "lb_edge", ContainerID: "zone_pub", Column: 0},
+			{ComponentID: "api_gw", ContainerID: "zone_priv", Column: 0},
+			{ComponentID: "worker", ContainerID: "zone_priv", Column: 1},
+		},
+		Edges: []manifest.Edge{
+			{From: "lb_edge", To: "api_gw", Verb: "HTTPS :443", FlowKind: manifest.FlowRuntime, SemanticTag: "ingress", Provenance: manifest.ProvenanceInferred, InferenceRationale: "TLS ingress route"},
+			{From: "api_gw", To: "worker", Verb: "Dispatches", FlowKind: manifest.FlowRuntime, SemanticTag: "traffic", Provenance: manifest.ProvenanceVerified, EvidenceEdgeIDs: []string{"e1"}},
+		},
+	}
+	raw, err := BuildHTML(layoutManifest(containers, v), reg)
+	if err != nil {
+		t.Fatalf("BuildHTML: %v", err)
+	}
+	stacked := bytes.Replace(raw, []byte(`class="arch-box-body"`), []byte(`class="arch-box-body stack-vertical"`), 1)
+
+	type projRes struct {
+		OK            bool     `json:"ok"`
+		WireEscaped   bool     `json:"wireEscaped"`
+		PillEscaped   bool     `json:"pillEscaped"`
+		FootnoteFound bool     `json:"footnoteFound"`
+		PillLabels    []string `json:"pillLabels"`
+	}
+	got := evalRoutedPage[projRes](t, chromePath, stacked, `window.__GCP_ARCH_RENDER_PROMISE__.then(r => {
+		const stage = document.querySelector('.diagram-stage').getBoundingClientRect();
+		const pr = document.querySelector('.arch-box[data-container-id="proj"]').getBoundingClientRect();
+		const pb = { l: pr.left - stage.left, t: pr.top - stage.top, r: pr.right - stage.left, b: pr.bottom - stage.top };
+		let wireEscaped = false;
+		for (const ln of document.querySelectorAll('svg.connector-layer line')) {
+			if (ln.getAttribute('stroke') !== '#2563eb') continue;
+			const x1 = parseFloat(ln.getAttribute('x1')), y1 = parseFloat(ln.getAttribute('y1'));
+			const x2 = parseFloat(ln.getAttribute('x2')), y2 = parseFloat(ln.getAttribute('y2'));
+			if (Math.min(x1, x2) < pb.l - 2.5 || Math.max(x1, x2) > pb.r + 2.5 || Math.min(y1, y2) < pb.t - 2.5 || Math.max(y1, y2) > pb.b + 2.5) {
+				wireEscaped = true;
+			}
+		}
+		let pillEscaped = false;
+		let footnoteFound = false;
+		const pillLabels = [];
+		for (const g of document.querySelectorAll('svg.connector-layer g.verb-pill')) {
+			const txt = (g.textContent || '').trim();
+			pillLabels.push(txt);
+			if (txt.includes('HTTPS :443')) {
+				if (txt === 'HTTPS :443 [1]') footnoteFound = true;
+				const rc = g.querySelector('rect');
+				const pl = parseFloat(rc.getAttribute('x')), pt = parseFloat(rc.getAttribute('y'));
+				const prx = pl + parseFloat(rc.getAttribute('width')), pby = pt + parseFloat(rc.getAttribute('height'));
+				if (pl < pb.l || prx > pb.r || pt < pb.t || pby > pb.b) pillEscaped = true;
+			}
+		}
+		return { ok: r.ok, wireEscaped, pillEscaped, footnoteFound, pillLabels };
+	})`)
+	if !got.OK || got.WireEscaped || got.PillEscaped || !got.FootnoteFound {
+		t.Fatalf("expected intra-project wire and footnote pill 'HTTPS :443 [1]' strictly inside PROJECT, got %+v", got)
+	}
+}
+
+func TestHeadlessChromeBottomFacePortOrderingZeroCrossings(t *testing.T) {
+	chromePath := requireChromeForTest(t)
+	reg := loadTestIcons(t)
+
+	containers := []manifest.Container{
+		{ID: "proj", Title: "core-proj", Kind: manifest.ContainerProject, OrderHint: 10},
+		{ID: "targets", Title: "Stacked Services", Kind: manifest.ContainerExposureZone, Exposure: "PRIVATE", ParentContainerID: "proj", OrderHint: 20},
+	}
+	v := manifest.View{
+		ID:           manifest.SystemIndexViewID,
+		Title:        "Bottom Face Down-Left Port Ordering",
+		Archetype:    manifest.ArchetypeLayeredFlow,
+		AccentMode:   manifest.AccentRuntime,
+		ContainerIDs: []string{"proj", "targets"},
+		Placements: []manifest.Placement{
+			{ComponentID: "svc_top", ContainerID: "targets", Column: 0},
+			{ComponentID: "svc_mid", ContainerID: "targets", Column: 0},
+			{ComponentID: "svc_bot", ContainerID: "targets", Column: 0},
+			{ComponentID: "ext_targets", Column: 2},
+		},
+		// Order edges deliberately bottom-to-top to ensure port sorting fixes crossings regardless of edge order.
+		Edges: []manifest.Edge{
+			{From: "ext_targets", To: "svc_bot", Verb: "Calls bot", FlowKind: manifest.FlowRuntime, SemanticTag: "traffic", Provenance: manifest.ProvenanceVerified, EvidenceEdgeIDs: []string{"e1"}},
+			{From: "ext_targets", To: "svc_mid", Verb: "Calls mid", FlowKind: manifest.FlowRuntime, SemanticTag: "data", Provenance: manifest.ProvenanceVerified, EvidenceEdgeIDs: []string{"e2"}},
+			{From: "ext_targets", To: "svc_top", Verb: "Calls top", FlowKind: manifest.FlowRuntime, SemanticTag: "async", Provenance: manifest.ProvenanceVerified, EvidenceEdgeIDs: []string{"e3"}},
+		},
+	}
+	raw, err := BuildHTML(layoutManifest(containers, v), reg)
+	if err != nil {
+		t.Fatalf("BuildHTML: %v", err)
+	}
+
+	type crossRes struct {
+		OK       bool    `json:"ok"`
+		Bridges  int     `json:"bridges"`
+		Crosses  int     `json:"crosses"`
+		TopExitX float64 `json:"topExitX"`
+		MidExitX float64 `json:"midExitX"`
+		BotExitX float64 `json:"botExitX"`
+	}
+	got := evalRoutedPage[crossRes](t, chromePath, raw, `window.__GCP_ARCH_RENDER_PROMISE__.then(r => {
+		const stage = document.querySelector('.diagram-stage').getBoundingClientRect();
+		const er = document.querySelector('.arch-card[data-component-id="ext_targets"]').getBoundingClientRect();
+		const extBottom = er.bottom - stage.top;
+		const segs = Array.from(document.querySelectorAll('svg.connector-layer line')).map(ln => ({
+			x1: parseFloat(ln.getAttribute('x1')), y1: parseFloat(ln.getAttribute('y1')),
+			x2: parseFloat(ln.getAttribute('x2')), y2: parseFloat(ln.getAttribute('y2')),
+			stroke: ln.getAttribute('stroke')
+		}));
+		let crosses = 0;
+		for (let i = 0; i < segs.length; i++) {
+			const a = segs[i];
+			const aH = Math.abs(a.y1 - a.y2) < 0.5;
+			for (let j = i + 1; j < segs.length; j++) {
+				const b = segs[j];
+				if (a.stroke === b.stroke) continue;
+				const bH = Math.abs(b.y1 - b.y2) < 0.5;
+				if (aH === bH) continue;
+				const h = aH ? a : b;
+				const v = aH ? b : a;
+				if (v.x1 > Math.min(h.x1, h.x2) + 1 && v.x1 < Math.max(h.x1, h.x2) - 1 &&
+					h.y1 > Math.min(v.y1, v.y2) + 1 && h.y1 < Math.max(v.y1, v.y2) - 1) {
+					crosses++;
+				}
+			}
+		}
+		const exitX = stroke => {
+			for (const s of segs) {
+				if (s.stroke === stroke && Math.abs(s.y1 - extBottom) < 2) return s.x1;
+			}
+			return -1;
+		};
+		return {
+			ok: r.ok,
+			bridges: document.querySelectorAll('svg.connector-layer path[data-bridge="1"]').length,
+			crosses,
+			topExitX: exitX('#6366f1'),
+			midExitX: exitX('#0d9488'),
+			botExitX: exitX('#475569')
+		};
+	})`)
+	if !got.OK || got.Bridges != 0 || got.Crosses != 0 {
+		t.Fatalf("expected 0 crossings and 0 bridges on down-left bottom-face fan-out, got %+v", got)
+	}
+	if got.TopExitX <= 0 || !(got.TopExitX < got.MidExitX && got.MidExitX < got.BotExitX) {
+		t.Fatalf("expected bottom exit ports ordered top < mid < bot left-to-right, got %+v", got)
+	}
+}
+
+func TestHeadlessChromeDistinctVerbsNotMisBundled(t *testing.T) {
+	chromePath := requireChromeForTest(t)
+	reg := loadTestIcons(t)
+
+	comps := []manifest.Component{
+		layoutComp("bq_ds"),
+		layoutComp("cfg_bucket"),
+		layoutComp("bus_topic"),
+		layoutComp("svc_a"),
+		layoutComp("svc_b"),
+		layoutComp("svc_c"),
+	}
+	placements := []manifest.Placement{
+		{ComponentID: "svc_a", Column: 0},
+		{ComponentID: "svc_b", Column: 0},
+		{ComponentID: "svc_c", Column: 0},
+		{ComponentID: "bq_ds", Column: 1},
+		{ComponentID: "cfg_bucket", Column: 1},
+		{ComponentID: "bus_topic", Column: 1},
+	}
+	edges := []manifest.Edge{
+		// 3 distinct verbs with the same target and same SemanticTag ("data") must NOT merge into 1 misleading verb!
+		{From: "svc_a", To: "bq_ds", Verb: "Loads terms", FlowKind: manifest.FlowRuntime, SemanticTag: "data", Provenance: manifest.ProvenanceVerified, EvidenceEdgeIDs: []string{"e1"}},
+		{From: "svc_b", To: "bq_ds", Verb: "Updates BQ", FlowKind: manifest.FlowRuntime, SemanticTag: "data", Provenance: manifest.ProvenanceVerified, EvidenceEdgeIDs: []string{"e2"}},
+		{From: "svc_c", To: "bq_ds", Verb: "Queries BQ", FlowKind: manifest.FlowRuntime, SemanticTag: "data", Provenance: manifest.ProvenanceVerified, EvidenceEdgeIDs: []string{"e3"}},
+		// 2 identical-verb edges to cfg_bucket MUST bundle consistently at minBundleSize=2.
+		{From: "svc_a", To: "cfg_bucket", Verb: "Reads config", FlowKind: manifest.FlowRuntime, SemanticTag: "data", Provenance: manifest.ProvenanceVerified, EvidenceEdgeIDs: []string{"e4"}},
+		{From: "svc_b", To: "cfg_bucket", Verb: "Reads config", FlowKind: manifest.FlowRuntime, SemanticTag: "data", Provenance: manifest.ProvenanceVerified, EvidenceEdgeIDs: []string{"e5"}},
+	}
+	// Push active edge count >= 20 so the old multi-verb fallback branch would have triggered.
+	for i := range 16 {
+		id := fmt.Sprintf("pub_%02d", i)
+		comps = append(comps, layoutComp(id))
+		placements = append(placements, manifest.Placement{ComponentID: id, Column: 0})
+		edges = append(edges, manifest.Edge{
+			From: id, To: "bus_topic", Verb: "Publishes", FlowKind: manifest.FlowRuntime,
+			SemanticTag: "async", Provenance: manifest.ProvenanceVerified, EvidenceEdgeIDs: []string{fmt.Sprintf("ep_%d", i)},
+		})
+	}
+	m := &manifest.Manifest{
+		SchemaVersion: manifest.SchemaVersion,
+		Components:    comps,
+		Views: []manifest.View{{
+			ID: manifest.SystemIndexViewID, Title: "Distinct Verbs Preserved",
+			Archetype: manifest.ArchetypeLayeredFlow, AccentMode: manifest.AccentRuntime,
+			Placements: placements, Edges: edges,
+		}},
+	}
+	raw, err := BuildHTML(m, reg)
+	if err != nil {
+		t.Fatalf("BuildHTML: %v", err)
+	}
+
+	type bundleRes struct {
+		OK     bool     `json:"ok"`
+		Labels []string `json:"labels"`
+	}
+	got := evalRoutedPage[bundleRes](t, chromePath, raw, `window.__GCP_ARCH_RENDER_PROMISE__.then(r => ({
+		ok: r.ok,
+		labels: Array.from(document.querySelectorAll('svg.connector-layer g.verb-pill text')).map(t => t.textContent.trim())
+	}))`)
+	if !got.OK {
+		t.Fatalf("expected clean render, got %+v", got)
+	}
+	for _, want := range []string{"Loads terms", "Updates BQ", "Queries BQ", "Reads config (2×)", "Publishes (16×)"} {
+		if !slices.Contains(got.Labels, want) {
+			t.Fatalf("expected pill %q in %v", want, got.Labels)
+		}
+	}
+	for _, lbl := range got.Labels {
+		if strings.Contains(lbl, "(3×)") {
+			t.Fatalf("distinct-verb edges were erroneously merged into %q (all labels: %v)", lbl, got.Labels)
+		}
+	}
+}
+
+func TestHeadlessChromeMultiColumnBottomFacePortOrderingZeroCrossings(t *testing.T) {
+	chromePath := requireChromeForTest(t)
+	reg := loadTestIcons(t)
+
+	containers := []manifest.Container{
+		{ID: "proj", Title: "roiback-translator-dev", Kind: manifest.ContainerProject, OrderHint: 10},
+		{ID: "targets", Title: "Multi-Column Targets", Kind: manifest.ContainerExposureZone, Exposure: "PRIVATE", ParentContainerID: "proj", OrderHint: 20},
+	}
+	v := manifest.View{
+		ID:           manifest.SystemIndexViewID,
+		Title:        "Multi-Column Bottom-Face Port Ordering",
+		Archetype:    manifest.ArchetypeLayeredFlow,
+		AccentMode:   manifest.AccentRuntime,
+		ContainerIDs: []string{"proj", "targets"},
+		Placements: []manifest.Placement{
+			{ComponentID: "col0_top", ContainerID: "targets", Column: 0},
+			{ComponentID: "col0_mid", ContainerID: "targets", Column: 0},
+			{ComponentID: "col0_deeper", ContainerID: "targets", Column: 0},
+			{ComponentID: "col1_higher", ContainerID: "targets", Column: 1},
+			{ComponentID: "right_hub", Column: 2},
+		},
+		Edges: []manifest.Edge{
+			{From: "col0_top", To: "col0_mid", Verb: "Step 1", FlowKind: manifest.FlowRuntime, SemanticTag: "traffic", Provenance: manifest.ProvenanceVerified, EvidenceEdgeIDs: []string{"e0a"}},
+			{From: "right_hub", To: "col0_deeper", Verb: "Calls deep", FlowKind: manifest.FlowRuntime, SemanticTag: "data", Provenance: manifest.ProvenanceVerified, EvidenceEdgeIDs: []string{"e1"}},
+			{From: "right_hub", To: "col1_higher", Verb: "Calls high", FlowKind: manifest.FlowRuntime, SemanticTag: "async", Provenance: manifest.ProvenanceVerified, EvidenceEdgeIDs: []string{"e2"}},
+		},
+	}
+	raw, err := BuildHTML(layoutManifest(containers, v), reg)
+	if err != nil {
+		t.Fatalf("BuildHTML: %v", err)
+	}
+
+	type multiColRes struct {
+		OK        bool    `json:"ok"`
+		CxDiff    float64 `json:"cxDiff"`
+		Bridges   int     `json:"bridges"`
+		Crosses   int     `json:"crosses"`
+		HighExitX float64 `json:"highExitX"`
+		DeepExitX float64 `json:"deepExitX"`
+	}
+	got := evalRoutedPage[multiColRes](t, chromePath, raw, `window.__GCP_ARCH_RENDER_PROMISE__.then(r => {
+		const stage = document.querySelector('.diagram-stage').getBoundingClientRect();
+		const rectOf = id => {
+			const cr = document.querySelector('.arch-card[data-component-id="' + id + '"]').getBoundingClientRect();
+			return { left: cr.left - stage.left, right: cr.right - stage.left, top: cr.top - stage.top, bottom: cr.bottom - stage.top, cx: cr.left - stage.left + cr.width / 2 };
+		};
+		const deep = rectOf('col0_deeper');
+		const high = rectOf('col1_higher');
+		const hub = rectOf('right_hub');
+		const segs = Array.from(document.querySelectorAll('svg.connector-layer line')).map(ln => ({
+			x1: parseFloat(ln.getAttribute('x1')), y1: parseFloat(ln.getAttribute('y1')),
+			x2: parseFloat(ln.getAttribute('x2')), y2: parseFloat(ln.getAttribute('y2')),
+			stroke: ln.getAttribute('stroke')
+		}));
+		const pairStrokes = new Set(['#0d9488', '#6366f1']);
+		let crosses = 0;
+		for (let i = 0; i < segs.length; i++) {
+			const a = segs[i];
+			if (!pairStrokes.has(a.stroke)) continue;
+			const aH = Math.abs(a.y1 - a.y2) < 0.5;
+			for (let j = i + 1; j < segs.length; j++) {
+				const b = segs[j];
+				if (!pairStrokes.has(b.stroke) || a.stroke === b.stroke) continue;
+				const bH = Math.abs(b.y1 - b.y2) < 0.5;
+				if (aH === bH) continue;
+				const h = aH ? a : b;
+				const v = aH ? b : a;
+				if (v.x1 > Math.min(h.x1, h.x2) + 1 && v.x1 < Math.max(h.x1, h.x2) - 1 &&
+					h.y1 > Math.min(v.y1, v.y2) + 1 && h.y1 < Math.max(v.y1, v.y2) - 1) {
+					crosses++;
+				}
+			}
+		}
+		const exitX = stroke => {
+			for (const s of segs) {
+				if (s.stroke === stroke && Math.abs(s.y1 - hub.bottom) < 2) return s.x1;
+			}
+			return -1;
+		};
+		return {
+			ok: r.ok,
+			cxDiff: Math.abs(high.cx - deep.cx),
+			bridges: document.querySelectorAll('svg.connector-layer path[data-bridge="1"]').length,
+			crosses,
+			highExitX: exitX('#6366f1'),
+			deepExitX: exitX('#0d9488')
+		};
+	})`)
+	if !got.OK || got.CxDiff <= 150 {
+		t.Fatalf("expected clean multi-column render with |oa.cx - ob.cx| > 150, got %+v", got)
+	}
+	if got.Crosses != 0 || got.Bridges != 0 || got.HighExitX <= 0 || got.HighExitX >= got.DeepExitX {
+		t.Fatalf("expected 0 crossings on multi-column down-left bottom ports (highExitX < deepExitX), got %+v", got)
+	}
+
+	// Verify right-side EXTERNAL_ZONE source enters internal target via its right port.
+	extConts := []manifest.Container{
+		{ID: "proj", Title: "roiback-dwh", Kind: manifest.ContainerProject, OrderHint: 10},
+		{ID: "managed", Title: "BigQuery Datasets", Kind: manifest.ContainerExposureZone, Exposure: "PRIVATE", ParentContainerID: "proj", OrderHint: 20},
+		{ID: "ext_zone", Title: "External Zone", Kind: manifest.ContainerExternalZone, OrderHint: 600},
+	}
+	extView := manifest.View{
+		ID: manifest.SystemIndexViewID, Title: "External Right Source",
+		Archetype: manifest.ArchetypeLayeredFlow, AccentMode: manifest.AccentRuntime,
+		ContainerIDs: []string{"proj", "managed", "ext_zone"},
+		Placements: []manifest.Placement{
+			{ComponentID: "bq_target", ContainerID: "managed", Column: 0},
+			{ComponentID: "ext_sync", ContainerID: "ext_zone", Column: 2},
+		},
+		Edges: []manifest.Edge{
+			{From: "ext_sync", To: "bq_target", Verb: "SQL ELT sync", FlowKind: manifest.FlowRuntime, SemanticTag: "cicd", Provenance: manifest.ProvenanceVerified, EvidenceEdgeIDs: []string{"e_ext"}},
+		},
+	}
+	extRaw, err := BuildHTML(layoutManifest(extConts, extView), reg)
+	if err != nil {
+		t.Fatalf("BuildHTML ext: %v", err)
+	}
+	extGot := evalRoutedPage[bool](t, chromePath, extRaw, `window.__GCP_ARCH_RENDER_PROMISE__.then(r => {
+		if (!r.ok) return false;
+		const stage = document.querySelector('.diagram-stage').getBoundingClientRect();
+		const bq = document.querySelector('.arch-card[data-component-id="bq_target"]').getBoundingClientRect();
+		const bqRight = bq.right - stage.left;
+		return Array.from(document.querySelectorAll('svg.connector-layer line')).some(ln =>
+			Boolean(ln.getAttribute('marker-end')) && Math.abs(parseFloat(ln.getAttribute('x2')) - bqRight) < 2
+		);
+	})`)
+	if !extGot {
+		t.Fatalf("expected right-side EXTERNAL_ZONE source to enter target right port")
+	}
+}
+
+func TestHeadlessChromeLeftToRightFanOutJunctionAndLeftPorts(t *testing.T) {
+	chromePath := requireChromeForTest(t)
+	reg := loadTestIcons(t)
+
+	containers := []manifest.Container{
+		{ID: "proj", Title: "roiback-scraping", Kind: manifest.ContainerProject, OrderHint: 10},
+		{ID: "zone", Title: "Private Workloads & Queues", Kind: manifest.ContainerExposureZone, Exposure: "PRIVATE", ParentContainerID: "proj", OrderHint: 20},
+	}
+	placements := []manifest.Placement{{ComponentID: "scrape_chain", ContainerID: "zone", Column: 0}}
+	var edges []manifest.Edge
+	for i := range 4 {
+		qid := fmt.Sprintf("task_queue_%d", i)
+		placements = append(placements, manifest.Placement{ComponentID: qid, ContainerID: "zone", Column: 1})
+		edges = append(edges, manifest.Edge{
+			From: "scrape_chain", To: qid, Verb: "Enqueues task", FlowKind: manifest.FlowRuntime,
+			SemanticTag: "async", Provenance: manifest.ProvenanceVerified, EvidenceEdgeIDs: []string{fmt.Sprintf("eq_%d", i)},
+		})
+	}
+	raw, err := BuildHTML(layoutManifest(containers, manifest.View{
+		ID: manifest.SystemIndexViewID, Title: "Left-to-Right Fan-Out Corridor",
+		Archetype: manifest.ArchetypeLayeredFlow, AccentMode: manifest.AccentRuntime,
+		ContainerIDs: []string{"proj", "zone"}, Placements: placements, Edges: edges,
+	}), reg)
+	if err != nil {
+		t.Fatalf("BuildHTML: %v", err)
+	}
+
+	type fanOutRes struct {
+		OK            bool     `json:"ok"`
+		JunctionX     float64  `json:"junctionX"`
+		HubRight      float64  `json:"hubRight"`
+		MinTargetLeft float64  `json:"minTargetLeft"`
+		LeftEntries   int      `json:"leftEntries"`
+		Labels        []string `json:"labels"`
+	}
+	got := evalRoutedPage[fanOutRes](t, chromePath, raw, `window.__GCP_ARCH_RENDER_PROMISE__.then(r => {
+		const stage = document.querySelector('.diagram-stage').getBoundingClientRect();
+		const hub = document.querySelector('.arch-card[data-component-id="scrape_chain"]').getBoundingClientRect();
+		const hubRight = hub.right - stage.left;
+		const targets = [0, 1, 2, 3].map(i => {
+			const cr = document.querySelector('.arch-card[data-component-id="task_queue_' + i + '"]').getBoundingClientRect();
+			return { left: cr.left - stage.left, top: cr.top - stage.top, bottom: cr.bottom - stage.top };
+		});
+		const minTargetLeft = Math.min(...targets.map(t => t.left));
+		const circle = document.querySelector('svg.connector-layer circle');
+		const junctionX = circle ? parseFloat(circle.getAttribute('cx')) : -1;
+		const arrowSegs = Array.from(document.querySelectorAll('svg.connector-layer line'))
+			.filter(ln => ln.getAttribute('marker-end'))
+			.map(ln => ({ x2: parseFloat(ln.getAttribute('x2')), y2: parseFloat(ln.getAttribute('y2')) }));
+		let leftEntries = 0;
+		for (const t of targets) {
+			if (arrowSegs.some(s => Math.abs(s.x2 - t.left) < 2 && s.y2 >= t.top && s.y2 <= t.bottom)) {
+				leftEntries++;
+			}
+		}
+		const labels = Array.from(document.querySelectorAll('svg.connector-layer g.verb-pill text')).map(el => el.textContent.trim());
+		return { ok: r.ok, junctionX, hubRight, minTargetLeft, leftEntries, labels };
+	})`)
+	if !got.OK || !slices.Contains(got.Labels, "Enqueues task (4×)") {
+		t.Fatalf("expected clean render with 'Enqueues task (4×)' pill, got %+v", got)
+	}
+	if got.JunctionX < got.HubRight || got.JunctionX > got.MinTargetLeft {
+		t.Fatalf("expected junctionX %.1f inside [hub.right=%.1f, minTarget.left=%.1f]", got.JunctionX, got.HubRight, got.MinTargetLeft)
+	}
+	if got.LeftEntries != 4 {
+		t.Fatalf("expected all 4 fan-out targets entered on their left face, got %d (%+v)", got.LeftEntries, got)
+	}
+
+	// Also verify left-to-right fan_in (e.g. Shared VPC (2×) -> external VPN project) places junction in [maxSrc.right, hub.left].
+	fanInConts := []manifest.Container{
+		{ID: "proj", Title: "roiback-app", Kind: manifest.ContainerProject, OrderHint: 10},
+		{ID: "vpc", Title: "vpc-app", Kind: manifest.ContainerVPC, ParentContainerID: "proj", OrderHint: 20},
+		{ID: "ext", Title: "External Zone", Kind: manifest.ContainerExternalZone, OrderHint: 600},
+	}
+	fanInRaw, err := BuildHTML(layoutManifest(fanInConts, manifest.View{
+		ID: manifest.SystemIndexViewID, Title: "Left-to-Right Fan-In Corridor",
+		Archetype: manifest.ArchetypeLayeredFlow, AccentMode: manifest.AccentRuntime,
+		ContainerIDs: []string{"proj", "vpc", "ext"},
+		Placements: []manifest.Placement{
+			{ComponentID: "crj_worker", ContainerID: "vpc", Column: 0},
+			{ComponentID: "vm_vpn_test", ContainerID: "vpc", Column: 0},
+			{ComponentID: "shared_vpn", ContainerID: "ext", Column: 2},
+		},
+		Edges: []manifest.Edge{
+			{From: "crj_worker", To: "shared_vpn", Verb: "Shared VPC", FlowKind: manifest.FlowRuntime, SemanticTag: "hybrid", Provenance: manifest.ProvenanceVerified, EvidenceEdgeIDs: []string{"ev1"}},
+			{From: "vm_vpn_test", To: "shared_vpn", Verb: "Shared VPC", FlowKind: manifest.FlowRuntime, SemanticTag: "hybrid", Provenance: manifest.ProvenanceVerified, EvidenceEdgeIDs: []string{"ev2"}},
+		},
+	}), reg)
+	if err != nil {
+		t.Fatalf("BuildHTML fan-in: %v", err)
+	}
+	type fanInRes struct {
+		OK          bool    `json:"ok"`
+		JunctionX   float64 `json:"junctionX"`
+		MaxSrcRight float64 `json:"maxSrcRight"`
+		HubLeft     float64 `json:"hubLeft"`
+	}
+	gotIn := evalRoutedPage[fanInRes](t, chromePath, fanInRaw, `window.__GCP_ARCH_RENDER_PROMISE__.then(r => {
+		const stage = document.querySelector('.diagram-stage').getBoundingClientRect();
+		const s1 = document.querySelector('.arch-card[data-component-id="crj_worker"]').getBoundingClientRect();
+		const s2 = document.querySelector('.arch-card[data-component-id="vm_vpn_test"]').getBoundingClientRect();
+		const hub = document.querySelector('.arch-card[data-component-id="shared_vpn"]').getBoundingClientRect();
+		const circle = document.querySelector('svg.connector-layer circle');
+		return {
+			ok: r.ok,
+			junctionX: circle ? parseFloat(circle.getAttribute('cx')) : -1,
+			maxSrcRight: Math.max(s1.right, s2.right) - stage.left,
+			hubLeft: hub.left - stage.left
+		};
+	})`)
+	if !gotIn.OK || gotIn.JunctionX < gotIn.MaxSrcRight || gotIn.JunctionX > gotIn.HubLeft {
+		t.Fatalf("expected fan-in junction inside [maxSrc.right, hub.left], got %+v", gotIn)
+	}
+}
+
+func TestHeadlessChromeBundledPillFootnotesAndOrphanShelfAvoidance(t *testing.T) {
+	chromePath := requireChromeForTest(t)
+	reg := loadTestIcons(t)
+
+	containers := []manifest.Container{
+		{ID: "proj", Title: "roiback-data", Kind: manifest.ContainerProject, OrderHint: 10},
+		{ID: "managed", Title: "Managed Services", Kind: manifest.ContainerExposureZone, Exposure: "PRIVATE", ParentContainerID: "proj", OrderHint: 20},
+		{ID: "ext", Title: "External", Kind: manifest.ContainerExternalZone, OrderHint: 600},
+	}
+	v := manifest.View{
+		ID:           manifest.SystemIndexViewID,
+		Title:        "Mixed Footnote Bundles & Orphan Shelf Avoidance",
+		Archetype:    manifest.ArchetypeLayeredFlow,
+		AccentMode:   manifest.AccentRuntime,
+		ContainerIDs: []string{"proj", "managed", "ext"},
+		Placements: []manifest.Placement{
+			{ComponentID: "app_a", ContainerID: "managed", Column: 0},
+			{ComponentID: "app_b", ContainerID: "managed", Column: 0},
+			{ComponentID: "bucket_rw", ContainerID: "managed", Column: 1},
+			{ComponentID: "bq_mart", ContainerID: "managed", Column: 1},
+			{ComponentID: "orphan_1", ContainerID: "managed", Column: 0},
+			{ComponentID: "orphan_2", ContainerID: "managed", Column: 1},
+			{ComponentID: "vpn_ext", ContainerID: "ext", Column: 3},
+		},
+		Edges: []manifest.Edge{
+			// Mixed footnote bundle: edge 0 has rationale -> [1], edge 1 has empty rationale -> 0, bundled pill must preserve [1].
+			{From: "app_a", To: "bucket_rw", Verb: "Reads/writes", FlowKind: manifest.FlowRuntime, SemanticTag: "data", Provenance: manifest.ProvenanceInferred, InferenceRationale: "IAM roles/storage.objectAdmin"},
+			{From: "app_b", To: "bucket_rw", Verb: "Reads/writes", FlowKind: manifest.FlowRuntime, SemanticTag: "data", Provenance: manifest.ProvenanceInferred, InferenceRationale: ""},
+			// Multi-footnote bundle: edges carry [2] and [3], bundled pill must preserve [2,3].
+			{From: "app_a", To: "bq_mart", Verb: "Queries BQ", FlowKind: manifest.FlowRuntime, SemanticTag: "data", Provenance: manifest.ProvenanceInferred, InferenceRationale: "SA bigquery.jobUser"},
+			{From: "app_b", To: "bq_mart", Verb: "Queries BQ", FlowKind: manifest.FlowRuntime, SemanticTag: "data", Provenance: manifest.ProvenanceInferred, InferenceRationale: "Env BQ_DATASET"},
+			// Cross-container wire whose endpoints are outside .orphan-shelf.
+			{From: "app_b", To: "vpn_ext", Verb: "Refs VPN proj", FlowKind: manifest.FlowRuntime, SemanticTag: "hybrid", Provenance: manifest.ProvenanceVerified, EvidenceEdgeIDs: []string{"ev_vpn"}},
+		},
+	}
+	raw, err := BuildHTML(layoutManifest(containers, v), reg)
+	if err != nil {
+		t.Fatalf("BuildHTML: %v", err)
+	}
+
+	type checkRes struct {
+		OK             bool     `json:"ok"`
+		Labels         []string `json:"labels"`
+		HasOrphanShelf bool     `json:"hasOrphanShelf"`
+		OrphanShelfHit bool     `json:"orphanShelfHit"`
+	}
+	got := evalRoutedPage[checkRes](t, chromePath, raw, `window.__GCP_ARCH_RENDER_PROMISE__.then(r => {
+		const stage = document.querySelector('.diagram-stage').getBoundingClientRect();
+		const shelf = document.querySelector('.orphan-shelf');
+		let orphanShelfHit = false;
+		if (shelf) {
+			const sr = shelf.getBoundingClientRect();
+			const sb = { l: sr.left - stage.left, t: sr.top - stage.top, r: sr.right - stage.left, b: sr.bottom - stage.top };
+			for (const ln of document.querySelectorAll('svg.connector-layer line')) {
+				const x1 = parseFloat(ln.getAttribute('x1')), y1 = parseFloat(ln.getAttribute('y1'));
+				const x2 = parseFloat(ln.getAttribute('x2')), y2 = parseFloat(ln.getAttribute('y2'));
+				if (!(Math.max(x1, x2) <= sb.l + 0.5 || Math.min(x1, x2) >= sb.r - 0.5 || Math.max(y1, y2) <= sb.t + 0.5 || Math.min(y1, y2) >= sb.b - 0.5)) {
+					orphanShelfHit = true;
+				}
+			}
+		}
+		const labels = Array.from(document.querySelectorAll('svg.connector-layer g.verb-pill text')).map(el => el.textContent.trim());
+		return { ok: r.ok, labels, hasOrphanShelf: Boolean(shelf), orphanShelfHit };
+	})`)
+	if !got.OK || !got.HasOrphanShelf {
+		t.Fatalf("expected clean render with .orphan-shelf present, got %+v", got)
+	}
+	if !slices.Contains(got.Labels, "Reads/writes (2×) [1]") {
+		t.Fatalf("expected mixed-footnote bundled pill 'Reads/writes (2×) [1]', got %v", got.Labels)
+	}
+	if !slices.Contains(got.Labels, "Queries BQ (2×) [2,3]") {
+		t.Fatalf("expected multi-footnote bundled pill 'Queries BQ (2×) [2,3]', got %v", got.Labels)
+	}
+	if got.OrphanShelfHit {
+		t.Fatalf("expected active wires to avoid .orphan-shelf, got %+v", got)
 	}
 }

@@ -35,10 +35,12 @@ func filterActiveTopoEdges(edges []skeletonEdge, nodeByID map[string]skeletonNod
 		if e.IsRetryOrDLQ || e.FromNodeID == e.ToNodeID {
 			continue
 		}
-		if _, okF := nodeByID[e.FromNodeID]; !okF {
+		fromNode, okF := nodeByID[e.FromNodeID]
+		if !okF || fromNode.ComponentKind == manifest.KindExternalTarget {
 			continue
 		}
-		if _, okT := nodeByID[e.ToNodeID]; !okT {
+		toNode, okT := nodeByID[e.ToNodeID]
+		if !okT || toNode.ComponentKind == manifest.KindExternalCaller {
 			continue
 		}
 		active = append(active, e)
@@ -195,30 +197,24 @@ func (s *tarjanState) popComponent(root string) []string {
 }
 
 func betterFeedbackEdge(cand, best skeletonEdge, nodeByID map[string]skeletonNode, baseRank map[string]int) bool {
-	score := func(e skeletonEdge) (isIngressReadBack int, isPushCallback int, isBackward int, baseDiff int) {
+	score := func(e skeletonEdge) (isIngressReadBack int, isPushCallback int, baseDiff int) {
 		fn, tn := nodeByID[e.FromNodeID], nodeByID[e.ToNodeID]
-		if tn.ComponentKind == manifest.KindDatastore && baseRank[e.ToNodeID] <= 1 {
+		fromKind, toKind := effectiveComponentKind(&fn), effectiveComponentKind(&tn)
+		if toKind == manifest.KindDatastore && baseRank[e.ToNodeID] <= 1 {
 			isIngressReadBack = 1
 		}
-		if fn.ComponentKind == manifest.KindMessaging && tn.ComponentKind != manifest.KindMessaging && tn.ComponentKind != manifest.KindDatastore {
+		if fromKind == manifest.KindMessaging && toKind != manifest.KindMessaging && toKind != manifest.KindDatastore {
 			isPushCallback = 1
 		}
-		diff := baseRank[e.FromNodeID] - baseRank[e.ToNodeID]
-		if diff >= 0 {
-			isBackward = 1
-		}
-		return isIngressReadBack, isPushCallback, isBackward, diff
+		return isIngressReadBack, isPushCallback, baseRank[e.FromNodeID] - baseRank[e.ToNodeID]
 	}
-	cr, cp, cb, cd := score(cand)
-	br, bp, bb, bd := score(best)
+	cr, cp, cd := score(cand)
+	br, bp, bd := score(best)
 	if cr != br {
 		return cr > br
 	}
 	if cp != bp {
 		return cp > bp
-	}
-	if cb != bb {
-		return cb > bb
 	}
 	if cd != bd {
 		return cd > bd
@@ -263,7 +259,7 @@ func refineSubRanks(nodes []skeletonNode, edges []skeletonEdge) {
 			cmp.Compare(a.ID, b.ID),
 		)
 	})
-	idxByID := assignSequentialSubRanks(nodes)
+	idxByID := assignLayerSubRanks(nodes)
 	out, in := buildTopoAdjacency(edges)
 
 	for range 3 {
@@ -277,14 +273,17 @@ func refineSubRanks(nodes []skeletonNode, edges []skeletonEdge) {
 				cmp.Compare(a.ID, b.ID),
 			)
 		})
-		idxByID = assignSequentialSubRanks(nodes)
+		idxByID = assignLayerSubRanks(nodes)
 	}
 }
 
-func assignSequentialSubRanks(nodes []skeletonNode) map[string]int {
+func assignLayerSubRanks(nodes []skeletonNode) map[string]int {
 	idxByID := make(map[string]int, len(nodes))
+	layerPos := make(map[int]int)
 	for i := range nodes {
-		nodes[i].SubRank = i
+		pos := layerPos[nodes[i].TopoRank]
+		nodes[i].SubRank = pos
+		layerPos[nodes[i].TopoRank] = pos + 1
 		idxByID[nodes[i].ID] = i
 	}
 	return idxByID

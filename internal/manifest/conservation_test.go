@@ -469,3 +469,40 @@ func TestVerifyConservationStructuralContainerIAMBinding(t *testing.T) {
 		t.Fatalf("expected PASS for IAM_RESOURCE_BINDING folded onto structural Subnetwork container, got %+v", rep)
 	}
 }
+
+func TestVerifyConservationNewGovernanceTransversalTypes(t *testing.T) {
+	f := newViolationBaseFacts()
+	newAssets := []struct {
+		uri       string
+		assetType string
+		category  string
+		name      string
+	}{
+		{"//iam.googleapis.com/projects/p1/roles/customReader", "iam.googleapis.com/Role", "IAM_SA", "customReader"},
+		{"//identitytoolkit.googleapis.com/projects/p1/config", "identitytoolkit.googleapis.com/Config", "IAM_SA", "auth-config"},
+		{"//apikeys.googleapis.com/projects/p1/locations/global/keys/k1", "apikeys.googleapis.com/Key", "SECRET", "k1"},
+		{"//modelarmor.googleapis.com/projects/p1/locations/europe-west1/templates/ma-1", "modelarmor.googleapis.com/Template", "FIREWALL_ARMOR", "ma-1"},
+		{"//dlp.googleapis.com/projects/p1/locations/europe-west1/inspectTemplates/it-1", "dlp.googleapis.com/InspectTemplate", "FIREWALL_ARMOR", "it-1"},
+		{"//dlp.googleapis.com/projects/p1/locations/europe-west1/deidentifyTemplates/dt-1", "dlp.googleapis.com/DeidentifyTemplate", "FIREWALL_ARMOR", "dt-1"},
+	}
+
+	m := newViolationBaseManifest(f)
+	for i, a := range newAssets {
+		f.Resources = append(f.Resources, extract.FactResource{
+			URI: a.uri, AssetType: a.assetType, ProjectID: "p1", DisplayName: a.name,
+		})
+		m.TransversalItems = append(m.TransversalItems, TransversalItem{
+			ID:          fmt.Sprintf("tr_gov_%d", i),
+			Category:    a.category,
+			AssetType:   a.assetType,
+			DisplayName: a.name,
+			ProjectID:   "p1",
+			BackedBy:    []BackedResource{{URI: a.uri, AssetType: a.assetType, ProjectID: "p1"}},
+		})
+	}
+
+	rep := VerifyConservation(m, f)
+	if rep.Status != "PASS" {
+		t.Fatalf("expected conservation PASS for new governance transversal types, got %+v", rep)
+	}
+}

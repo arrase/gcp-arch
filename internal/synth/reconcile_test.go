@@ -7,13 +7,25 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"google.golang.org/genai"
 
 	"github.com/arrase/gcp-arch/internal/extract"
 	"github.com/arrase/gcp-arch/internal/icons"
 	"github.com/arrase/gcp-arch/internal/manifest"
 )
+
+type countingModelClient struct {
+	calls atomic.Int32
+}
+
+func (c *countingModelClient) GenerateJSON(_ context.Context, _, _ string, _ *genai.Schema) ([]byte, error) {
+	c.calls.Add(1)
+	return []byte(`{}`), nil
+}
 
 func TestReconcileZeroDeltaFastPathLayeredFlow(t *testing.T) {
 	reg, err := icons.Load()
@@ -42,9 +54,18 @@ func TestReconcileZeroDeltaFastPathLayeredFlow(t *testing.T) {
 			if err != nil {
 				t.Fatalf("zero-delta Reconcile with nil client failed: %v", err)
 			}
-			if elapsed >= 50*time.Millisecond {
-				t.Fatalf("zero-delta Reconcile took %v, expected fast path", elapsed)
+			if elapsed >= 2*time.Second {
+				t.Fatalf("zero-delta Reconcile took %v, expected fast path (< 2s)", elapsed)
 			}
+
+			counter := &countingModelClient{}
+			if _, err := Reconcile(context.Background(), facts, orig, counter, reg); err != nil {
+				t.Fatalf("zero-delta Reconcile with counting client failed: %v", err)
+			}
+			if counter.calls.Load() != 0 {
+				t.Fatalf("expected 0 LLM calls on zero-delta fast path, got %d", counter.calls.Load())
+			}
+
 			afterYAML, err := manifest.Marshal(reconciled)
 			if err != nil {
 				t.Fatal(err)

@@ -13,11 +13,8 @@ import (
 )
 
 type extractCmdOpts struct {
-	scopes         scopeFlags
-	projectAliases []string
-	quotaProject   string
+	extractClientOpts
 	cloudBuildRuns int
-	quiet          bool
 	outPath        string
 }
 
@@ -52,43 +49,31 @@ At least one target scope (--org, --folder, or --projects) is required.`,
 }
 
 func (o *extractCmdOpts) applyConfigDefaults(cmd *cobra.Command, cfg *appConfig) {
-	if !o.scopes.anyChanged(cmd) {
-		o.scopes.applyConfig(cfg)
-	}
-	if !cmd.Flags().Changed("quota-project") && cfg.QuotaProject != "" {
-		o.quotaProject = cfg.QuotaProject
-	}
+	o.extractClientOpts.applyConfigDefaults(cmd, cfg)
 	if !cmd.Flags().Changed("cloudbuild-runs") && cfg.CloudBuildRuns != nil {
 		o.cloudBuildRuns = *cfg.CloudBuildRuns
 	}
 }
 
 func executeExtract(cmd *cobra.Command, stdout, stderr io.Writer, deps appDeps, cfg *appConfig, opts extractCmdOpts) error {
-	parsed, aliases, err := validateExtractOpts(cfg, opts)
-	if err != nil {
-		return err
+	if opts.cloudBuildRuns < 1 {
+		return usageErr(fmt.Errorf("--cloudbuild-runs must be >= 1"))
 	}
-
-	progressW := stderr
-	if opts.quiet {
-		progressW = io.Discard
+	if strings.TrimSpace(opts.outPath) == "" {
+		return usageErr(fmt.Errorf("-o/--out path cannot be empty"))
 	}
 
 	ctx := cmd.Context()
-	clients, err := deps.newExtractClients(ctx, extract.ClientOptions{
-		QuotaProject:   opts.quotaProject,
-		ProjectAliases: aliases,
-		ProgressWriter: progressW,
-	})
+	scopes, clients, err := bootstrapExtractClients(ctx, stderr, deps, cfg, opts.extractClientOpts)
 	if err != nil {
-		return runtimeErr(err)
+		return err
 	}
 	if clients != nil {
 		defer func() { _ = clients.Close() }()
 	}
 
 	facts, err := deps.extractFacts(ctx, clients, extract.ExtractOptions{
-		Scopes:         parsed.canonical,
+		Scopes:         scopes,
 		CloudBuildRuns: opts.cloudBuildRuns,
 	})
 	if err != nil {
@@ -106,27 +91,6 @@ func executeExtract(cmd *cobra.Command, stdout, stderr io.Writer, deps appDeps, 
 		_, _ = fmt.Fprintf(stdout, "Wrote %s (%d resources, %d edges)\n", opts.outPath, len(facts.Resources), len(facts.Edges))
 	}
 	return nil
-}
-
-func validateExtractOpts(cfg *appConfig, opts extractCmdOpts) (parsedScopes, map[string]string, error) {
-	parsed, err := opts.scopes.parse()
-	if err != nil {
-		return parsedScopes{}, nil, err
-	}
-	if parsed.empty() {
-		return parsedScopes{}, nil, usageErr(fmt.Errorf("at least one of --org, --folder, or --projects is required"))
-	}
-	if opts.cloudBuildRuns < 1 {
-		return parsedScopes{}, nil, usageErr(fmt.Errorf("--cloudbuild-runs must be >= 1"))
-	}
-	if strings.TrimSpace(opts.outPath) == "" {
-		return parsedScopes{}, nil, usageErr(fmt.Errorf("-o/--out path cannot be empty"))
-	}
-	aliases, err := mergeProjectAliases(cfg.ProjectAliases, opts.projectAliases)
-	if err != nil {
-		return parsedScopes{}, nil, err
-	}
-	return parsed, aliases, nil
 }
 
 func writeOutOfScopeHints(w io.Writer, hints []extract.OutOfScopeHint) {

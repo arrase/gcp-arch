@@ -3,8 +3,7 @@ package synth
 import (
 	"context"
 	"fmt"
-	"maps"
-	"slices"
+	"regexp"
 	"strings"
 
 	"github.com/arrase/gcp-arch/internal/extract"
@@ -14,11 +13,17 @@ import (
 
 const lostEvidenceRationalePrefix = "Not verifiable from facts.json: "
 
+var (
+	autoOverviewSubtitleRe = regexp.MustCompile(`^[0-9]+ components? · [0-9]+ flows? · [0-9]+ governance items?$`)
+	autoDetailSubtitleRe   = regexp.MustCompile(`^[0-9]+ components? · [0-9]+ flows?$`)
+	autoDetailFocusRe      = regexp.MustCompile(`^End-to-end .+ (?:\([0-9]+ components?, [0-9]+ flows?\)|across [0-9]+ components? and [0-9]+ (?:functional )?flows?)$`)
+)
+
 // Reconcile synchronizes an existing architecture manifest against facts.
 // When all active resource URIs and functional/transversal edges match existing, Reconcile takes a
 // zero-LLM fast path (< 5ms, allowing client == nil) that refreshes edge provenance in place.
 // When topology or edge deltas exist, Reconcile runs Synthesize and preserves curated human edits
-// (matching component and view Title, Subtitle, Notes) from existing.
+// (matching component and view Title, Subtitle, FocusSummary, Notes, and valid governance lists) from existing.
 func Reconcile(
 	ctx context.Context,
 	facts *extract.FactsFile,
@@ -30,9 +35,7 @@ func Reconcile(
 		return nil, err
 	}
 
-	if fast, ok, err := tryZeroDeltaFastPath(facts, existing, reg); err != nil {
-		return nil, err
-	} else if ok {
+	if fast, ok := tryZeroDeltaFastPath(facts, existing, reg); ok {
 		return fast, nil
 	}
 
@@ -44,7 +47,7 @@ func Reconcile(
 	if err != nil {
 		return nil, err
 	}
-	preserveCuratedEdits(res.Manifest, existing)
+	preserveCuratedEdits(res.Manifest, existing, facts)
 
 	rep, err := manifest.ValidateWithFactsAndConservation(res.Manifest, facts, reg)
 	if err != nil {
@@ -57,17 +60,11 @@ func Reconcile(
 }
 
 func validateReconcileInputs(facts *extract.FactsFile, existing *manifest.Manifest, reg *icons.Registry) error {
-	if facts == nil {
-		return fmt.Errorf("facts file must not be nil")
+	if err := validateFactsAndRegistry(facts, reg); err != nil {
+		return err
 	}
 	if existing == nil {
 		return fmt.Errorf("existing manifest must not be nil")
-	}
-	if reg == nil {
-		return fmt.Errorf("icons registry must not be nil")
-	}
-	if len(facts.Resources) > MaxActiveResources {
-		return &ScaleLimitError{ResourceCount: len(facts.Resources), MaxAllowed: MaxActiveResources}
 	}
 	return nil
 }
@@ -76,33 +73,30 @@ func tryZeroDeltaFastPath(
 	facts *extract.FactsFile,
 	existing *manifest.Manifest,
 	reg *icons.Registry,
-) (*manifest.Manifest, bool, error) {
+) (*manifest.Manifest, bool) {
 	if !resourcesMatch(existing, facts) {
-		return nil, false, nil
+		return nil, false
 	}
 
-	cur := cloneManifest(existing)
-	evIdx := manifest.NewEvidenceIndex(cur.Components, cur.Containers, facts.Edges)
+	cur := manifest.CloneManifest(existing)
+	evIdx := manifest.NewEvidenceIndexForManifest(cur, facts.Edges)
 	refreshEdgeProvenance(cur, evIdx)
 
 	if cur.IsLayeredFlow() {
 		rep, valErr := manifest.ValidateWithFactsAndConservation(cur, facts, reg)
-		if rep.Status != "PASS" {
-			return nil, false, nil
+		if rep.Status != "PASS" || valErr != nil {
+			return nil, false
 		}
-		if valErr != nil {
-			return nil, false, valErr
-		}
-		return cur, true, nil
+		return cur, true
 	}
 
 	if hasUnsettledProjectedPair(cur, evIdx) {
-		return nil, false, nil
+		return nil, false
 	}
 	if err := manifest.ValidateWithFacts(cur, facts, reg); err != nil {
-		return nil, false, err
+		return nil, false
 	}
-	return cur, true, nil
+	return cur, true
 }
 
 func resourcesMatch(m *manifest.Manifest, facts *extract.FactsFile) bool {
@@ -110,7 +104,10 @@ func resourcesMatch(m *manifest.Manifest, facts *extract.FactsFile) bool {
 	for _, r := range facts.Resources {
 		factURIs[r.URI] = true
 	}
-	existingURIs := accountedURISet(m)
+	existingURIs := make(map[string]bool)
+	manifest.ForEachAccountedURI(m, func(uri string) {
+		existingURIs[uri] = true
+	})
 	if len(factURIs) != len(existingURIs) {
 		return false
 	}
@@ -120,33 +117,6 @@ func resourcesMatch(m *manifest.Manifest, facts *extract.FactsFile) bool {
 		}
 	}
 	return true
-}
-
-func accountedURISet(m *manifest.Manifest) map[string]bool {
-	out := make(map[string]bool)
-	for _, c := range m.Components {
-		addBackedURIs(out, c.BackedBy)
-	}
-	for _, ct := range m.Containers {
-		addBackedURIs(out, ct.BackedBy)
-	}
-	for _, ti := range m.TransversalItems {
-		addBackedURIs(out, ti.BackedBy)
-	}
-	for _, ex := range m.ExcludedResources {
-		if ex.URI != "" {
-			out[ex.URI] = true
-		}
-	}
-	return out
-}
-
-func addBackedURIs(dst map[string]bool, backed []manifest.BackedResource) {
-	for _, br := range backed {
-		if br.URI != "" {
-			dst[br.URI] = true
-		}
-	}
 }
 
 func hasUnsettledProjectedPair(m *manifest.Manifest, idx *manifest.EvidenceIndex) bool {
@@ -189,13 +159,18 @@ func refreshedEdge(e manifest.Edge, idx *manifest.EvidenceIndex) manifest.Edge {
 		if _, msg := idx.WalkIssue(e); msg == "" {
 			return e
 		}
+		if kept := filterValidParallelDirectEvidence(e, idx); len(kept) > 0 {
+			e.EvidenceEdgeIDs = kept
+			e.InferenceRationale = ""
+			return e
+		}
 	} else if !strings.HasPrefix(e.InferenceRationale, lostEvidenceRationalePrefix) {
 		return e
 	}
 
 	verified := e
 	verified.Provenance = manifest.ProvenanceVerified
-	verified.EvidenceEdgeIDs = idx.ShortestWalk(e.From, e.To)
+	verified.EvidenceEdgeIDs = idx.ShortestWalkForFlow(e.From, e.To, e.FlowKind)
 	verified.InferenceRationale = ""
 	_, msg := idx.WalkIssue(verified)
 	if msg == "" {
@@ -210,8 +185,33 @@ func refreshedEdge(e manifest.Edge, idx *manifest.EvidenceIndex) manifest.Edge {
 	return e
 }
 
-func preserveCuratedEdits(dst, existing *manifest.Manifest) {
+func filterValidParallelDirectEvidence(e manifest.Edge, idx *manifest.EvidenceIndex) []string {
+	if len(e.EvidenceEdgeIDs) < 2 {
+		return nil
+	}
+	kept := make([]string, 0, len(e.EvidenceEdgeIDs))
+	for _, id := range e.EvidenceEdgeIDs {
+		probe := e
+		probe.FlowKind = manifest.FlowAdmin
+		probe.EvidenceEdgeIDs = []string{id}
+		if code, _ := idx.WalkIssue(probe); code == "" {
+			kept = append(kept, id)
+		}
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	cand := e
+	cand.EvidenceEdgeIDs = kept
+	if code, _ := idx.WalkIssue(cand); code == "" {
+		return kept
+	}
+	return nil
+}
+
+func preserveCuratedEdits(dst, existing *manifest.Manifest, facts *extract.FactsFile) {
 	preserveCuratedComponentEdits(dst.Components, existing.Components)
+	preserveCuratedGovernanceLists(dst, existing, facts)
 	preserveCuratedViewEdits(dst, existing)
 }
 
@@ -231,92 +231,146 @@ func preserveCuratedComponentEdits(dst, existing []manifest.Component) {
 	}
 }
 
+func preserveCuratedGovernanceLists(dst, existing *manifest.Manifest, facts *extract.FactsFile) {
+	compIDs := make(map[string]bool, len(dst.Components))
+	for _, c := range dst.Components {
+		compIDs[c.ID] = true
+	}
+	preserveAcknowledgedEdges(dst, existing.AcknowledgedEdges, compIDs)
+	preserveRejectedEdges(dst, existing.RejectedEdges, compIDs)
+	preserveExcludedResources(dst, existing.ExcludedResources, facts)
+}
+
+func preserveAcknowledgedEdges(dst *manifest.Manifest, existing []manifest.ComponentPair, compIDs map[string]bool) {
+	seen := make(map[[2]string]bool, len(existing))
+	for _, ae := range existing {
+		pair := [2]string{ae.From, ae.To}
+		if compIDs[ae.From] && compIDs[ae.To] && !seen[pair] {
+			seen[pair] = true
+			dst.AcknowledgedEdges = append(dst.AcknowledgedEdges, ae)
+		}
+	}
+}
+
+func preserveRejectedEdges(dst *manifest.Manifest, existing []manifest.RejectedEdge, compIDs map[string]bool) {
+	if len(existing) == 0 {
+		return
+	}
+	requiredFunctionalPairs := make(map[[2]string]bool)
+	if len(dst.Views) > 0 {
+		for _, e := range dst.Views[0].Edges {
+			if e.Provenance == manifest.ProvenanceVerified && e.FlowKind != manifest.FlowAdmin {
+				requiredFunctionalPairs[[2]string{e.From, e.To}] = true
+			}
+		}
+	}
+	rejectedPairs := make(map[[2]string]bool, len(existing))
+	for _, re := range existing {
+		pair := [2]string{re.From, re.To}
+		if !compIDs[re.From] || !compIDs[re.To] || strings.TrimSpace(re.Reason) == "" {
+			continue
+		}
+		if dst.IsLayeredFlow() && requiredFunctionalPairs[pair] {
+			continue
+		}
+		if !rejectedPairs[pair] {
+			rejectedPairs[pair] = true
+			dst.RejectedEdges = append(dst.RejectedEdges, re)
+		}
+	}
+	if len(rejectedPairs) > 0 {
+		stripRejectedEdgesFromViews(dst, rejectedPairs)
+	}
+}
+
+func preserveExcludedResources(dst *manifest.Manifest, existing []manifest.ExcludedResource, facts *extract.FactsFile) {
+	if len(existing) == 0 || facts == nil {
+		return
+	}
+	factURIs := make(map[string]bool, len(facts.Resources))
+	for _, r := range facts.Resources {
+		factURIs[r.URI] = true
+	}
+	accounted := make(map[string]bool)
+	manifest.ForEachAccountedURI(dst, func(uri string) {
+		accounted[uri] = true
+	})
+	for _, ex := range existing {
+		if ex.URI != "" && factURIs[ex.URI] && !accounted[ex.URI] && strings.TrimSpace(ex.Reason) != "" {
+			accounted[ex.URI] = true
+			dst.ExcludedResources = append(dst.ExcludedResources, ex)
+		}
+	}
+}
+
+func stripRejectedEdgesFromViews(dst *manifest.Manifest, rejectedPairs map[[2]string]bool) {
+	for vi := range dst.Views {
+		v := &dst.Views[vi]
+		prevCount := len(v.Edges)
+		filtered := v.Edges[:0]
+		for _, e := range v.Edges {
+			if !rejectedPairs[[2]string{e.From, e.To}] {
+				filtered = append(filtered, e)
+			}
+		}
+		v.Edges = filtered
+		if len(v.Edges) == prevCount {
+			continue
+		}
+		if v.ID == manifest.SystemIndexViewID && autoOverviewSubtitleRe.MatchString(v.Subtitle) {
+			v.Subtitle = overviewSubtitle(len(dst.Components), len(v.Edges), len(dst.TransversalItems))
+		} else if v.ID != manifest.SystemIndexViewID && autoDetailSubtitleRe.MatchString(v.Subtitle) {
+			v.Subtitle = detailViewAutoSubtitle(len(v.Placements), len(v.Edges))
+		}
+	}
+}
+
 func preserveCuratedViewEdits(dst, existing *manifest.Manifest) {
 	prevView := make(map[string]manifest.View, len(existing.Views))
 	for _, v := range existing.Views {
 		prevView[v.ID] = v
 	}
 	prevAutoOverviewSub := ""
+	prevAutoOverviewFocus := ""
 	if v0, ok := prevView[manifest.SystemIndexViewID]; ok {
 		prevAutoOverviewSub = overviewSubtitle(len(existing.Components), len(v0.Edges), len(existing.TransversalItems))
+		prevAutoOverviewFocus = overviewAutoFocusSummary(len(existing.Components), len(v0.Edges))
 	}
 
 	for i := range dst.Views {
-		prev, ok := prevView[dst.Views[i].ID]
+		v := &dst.Views[i]
+		prev, ok := prevView[v.ID]
 		if !ok {
 			continue
 		}
-		preserveNonEmpty(&dst.Views[i].Title, prev.Title)
-		if dst.Views[i].ID != manifest.SystemIndexViewID || prev.Subtitle != prevAutoOverviewSub {
-			preserveNonEmpty(&dst.Views[i].Subtitle, prev.Subtitle)
+		preserveNonEmpty(&v.Title, prev.Title)
+		if !isAutoViewSubtitle(v.ID, prev, prevAutoOverviewSub) {
+			preserveNonEmpty(&v.Subtitle, prev.Subtitle)
 		}
-		preserveNonEmpty(&dst.Views[i].Notes, prev.Notes)
+		if !isAutoViewFocusSummary(v.ID, prev.FocusSummary, prevAutoOverviewFocus) {
+			preserveNonEmpty(&v.FocusSummary, prev.FocusSummary)
+		}
+		preserveNonEmpty(&v.Notes, prev.Notes)
 	}
+}
+
+func isAutoViewSubtitle(viewID string, prev manifest.View, prevAutoOverviewSub string) bool {
+	if viewID == manifest.SystemIndexViewID {
+		return prev.Subtitle == prevAutoOverviewSub || autoOverviewSubtitleRe.MatchString(prev.Subtitle)
+	}
+	prevAutoDetail := detailViewAutoSubtitle(len(prev.Placements), len(prev.Edges))
+	return prev.Subtitle == prevAutoDetail || autoDetailSubtitleRe.MatchString(prev.Subtitle)
+}
+
+func isAutoViewFocusSummary(viewID, focus, prevAutoOverviewFocus string) bool {
+	if viewID == manifest.SystemIndexViewID && focus == prevAutoOverviewFocus {
+		return true
+	}
+	return autoDetailFocusRe.MatchString(focus)
 }
 
 func preserveNonEmpty(dst *string, prev string) {
 	if strings.TrimSpace(prev) != "" {
 		*dst = prev
 	}
-}
-
-func cloneManifest(m *manifest.Manifest) *manifest.Manifest {
-	out := &manifest.Manifest{
-		SchemaVersion: m.SchemaVersion,
-		Metadata: manifest.Metadata{
-			GeneratedAt: m.Metadata.GeneratedAt,
-			Scopes:      slices.Clone(m.Metadata.Scopes),
-		},
-		Components:               make([]manifest.Component, len(m.Components)),
-		Containers:               make([]manifest.Container, len(m.Containers)),
-		TransversalItems:         make([]manifest.TransversalItem, len(m.TransversalItems)),
-		StructuralEdges:          slices.Clone(m.StructuralEdges),
-		SuppressedPlumbingCounts: maps.Clone(m.SuppressedPlumbingCounts),
-		ExcludedResources:        slices.Clone(m.ExcludedResources),
-		RejectedEdges:            slices.Clone(m.RejectedEdges),
-		AcknowledgedEdges:        slices.Clone(m.AcknowledgedEdges),
-		Views:                    make([]manifest.View, len(m.Views)),
-	}
-	for i, c := range m.Components {
-		cc := c
-		cc.BackedBy = slices.Clone(c.BackedBy)
-		cc.Members = slices.Clone(c.Members)
-		cc.Badges = slices.Clone(c.Badges)
-		cc.FoldedEdgeIDs = slices.Clone(c.FoldedEdgeIDs)
-		cc.InlineMeta = slices.Clone(c.InlineMeta)
-		out.Components[i] = cc
-	}
-	for i, ct := range m.Containers {
-		ctc := ct
-		ctc.Badges = slices.Clone(ct.Badges)
-		ctc.FoldedEdgeIDs = slices.Clone(ct.FoldedEdgeIDs)
-		ctc.BackedBy = slices.Clone(ct.BackedBy)
-		out.Containers[i] = ctc
-	}
-	for i, ti := range m.TransversalItems {
-		tic := ti
-		tic.AttachedNodeIDs = slices.Clone(ti.AttachedNodeIDs)
-		tic.BackedBy = slices.Clone(ti.BackedBy)
-		tic.BackedEdgeIDs = slices.Clone(ti.BackedEdgeIDs)
-		tic.Roles = slices.Clone(ti.Roles)
-		out.TransversalItems[i] = tic
-	}
-	for i, v := range m.Views {
-		vc := v
-		vc.ContainerIDs = slices.Clone(v.ContainerIDs)
-		vc.Placements = make([]manifest.Placement, len(v.Placements))
-		for pi, p := range v.Placements {
-			pc := p
-			pc.OffPageRefs = slices.Clone(p.OffPageRefs)
-			vc.Placements[pi] = pc
-		}
-		vc.Edges = make([]manifest.Edge, len(v.Edges))
-		for ei, e := range v.Edges {
-			ec := e
-			ec.EvidenceEdgeIDs = slices.Clone(e.EvidenceEdgeIDs)
-			vc.Edges[ei] = ec
-		}
-		out.Views[i] = vc
-	}
-	return out
 }

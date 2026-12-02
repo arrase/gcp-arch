@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -10,7 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/arrase/gcp-arch/internal/atomicfile"
+	"github.com/arrase/gcp-arch/internal/extract"
 	"github.com/arrase/gcp-arch/internal/icons"
 	"github.com/arrase/gcp-arch/internal/manifest"
 	"github.com/arrase/gcp-arch/internal/render"
@@ -33,17 +32,6 @@ type renderContext struct {
 	stderr io.Writer
 	deps   appDeps
 	opts   renderCmdOpts
-}
-
-type renderFormats struct {
-	list     []render.Format
-	wantPDF  bool
-	wantPNG  bool
-	wantHTML bool
-}
-
-func (f renderFormats) htmlOnly() bool {
-	return f.wantHTML && !f.wantPDF && !f.wantPNG
 }
 
 func newRenderCmd(stdout, stderr io.Writer, deps appDeps, cfg *appConfig) *cobra.Command {
@@ -87,15 +75,16 @@ were skipped.`,
 }
 
 func (rc renderContext) execute(ctx context.Context, manifestPath string) error {
-	formats, err := parseRenderFormats(rc.opts.formatSpec)
+	formats, err := render.ParseFormats(rc.opts.formatSpec)
 	if err != nil {
-		return err
+		return usageErr(err)
 	}
-	if strings.TrimSpace(rc.opts.outDir) == "" {
+	outDir := strings.TrimSpace(rc.opts.outDir)
+	if outDir == "" {
 		return usageErr(fmt.Errorf("-o/--out directory cannot be empty"))
 	}
 
-	m, err := loadManifest(manifestPath)
+	m, err := loadFile(manifestPath, manifest.Load)
 	if err != nil {
 		return err
 	}
@@ -106,105 +95,34 @@ func (rc renderContext) execute(ctx context.Context, manifestPath string) error 
 
 	var conservation *manifest.ConservationReport
 	if fp := strings.TrimSpace(rc.opts.factsPath); fp != "" {
-		facts, err := loadFacts(fp)
+		facts, err := loadFile(fp, extract.LoadFacts)
 		if err != nil {
 			return err
 		}
-		rep := manifest.VerifyConservation(m, facts)
-		conservation = &rep
-	}
-
-	runner, fallbackDone, err := rc.resolveRunner(m, reg, formats.htmlOnly())
-	if err != nil || fallbackDone {
-		return err
+		if m.IsLayeredFlow() {
+			rep := manifest.VerifyConservation(m, facts)
+			conservation = &rep
+		}
 	}
 
 	summary, err := render.Render(ctx, m, reg, render.RenderOptions{
-		Formats:             formats.list,
-		OutputDir:           rc.opts.outDir,
-		ChromePath:          rc.opts.chromePath,
-		ConfigChromePath:    rc.opts.configChromePath,
-		Runner:              runner,
+		Formats:             formats,
+		OutputDir:           outDir,
+		ChromePath:          strings.TrimSpace(rc.opts.chromePath),
+		ConfigChromePath:    strings.TrimSpace(rc.opts.configChromePath),
+		FindRunner:          rc.deps.newBrowserRunner,
 		WarningWriter:       rc.stderr,
 		Conservation:        conservation,
 		WriteGeometryReport: rc.opts.writeGeometryReport,
 	})
 	if err != nil {
-		return classifyRenderError(err)
+		return runtimeErr(err)
 	}
 
 	if !rc.opts.quiet {
 		writeRenderSummary(rc.stdout, summary)
 	}
 	return nil
-}
-
-func (rc renderContext) resolveRunner(m *manifest.Manifest, reg *icons.Registry, htmlOnly bool) (render.BrowserRunner, bool, error) {
-	if rc.deps.newBrowserRunner == nil {
-		return nil, false, nil
-	}
-	r, findErr := rc.deps.newBrowserRunner(rc.opts.chromePath, rc.opts.configChromePath)
-	if findErr == nil {
-		return r, false, nil
-	}
-	if err := manifest.ValidateStructure(m, reg); err != nil {
-		return nil, false, err
-	}
-	if strings.TrimSpace(rc.opts.chromePath) != "" {
-		return nil, false, runtimeErr(findErr)
-	}
-	if !htmlOnly {
-		return nil, false, runtimeErr(fmt.Errorf("Chrome/Chromium binary required for pdf/png output: %w", findErr))
-	}
-	rawHTML, htmlErr := render.BuildHTML(m, reg)
-	if htmlErr != nil {
-		return nil, false, classifyRenderError(htmlErr)
-	}
-	htmlPath := filepath.Join(rc.opts.outDir, "architecture.html")
-	if writeErr := atomicfile.Write(htmlPath, rawHTML, 0o644, 0o755); writeErr != nil {
-		return nil, false, runtimeErr(writeErr)
-	}
-	_, _ = fmt.Fprintf(rc.stderr, "warning: Chrome/Chromium not found (%v); wrote self-contained %s without CLI collision verification\n", findErr, htmlPath)
-	if !rc.opts.quiet {
-		_, _ = fmt.Fprintf(rc.stdout, wroteLineFmt, htmlPath)
-	}
-	return nil, true, nil
-}
-
-func classifyRenderError(err error) error {
-	var ve *manifest.ValidationError
-	var lce *render.LayoutCollisionError
-	var gre *render.GeometryReportError
-	if errors.As(err, &ve) || errors.As(err, &lce) || errors.As(err, &gre) {
-		return err
-	}
-	return runtimeErr(err)
-}
-
-func parseRenderFormats(raw string) (renderFormats, error) {
-	if strings.TrimSpace(raw) == "" {
-		return renderFormats{}, usageErr(fmt.Errorf("--format cannot be empty (allowed: pdf, png, html)"))
-	}
-	var out renderFormats
-	seen := make(map[render.Format]bool, 3)
-	for _, part := range strings.Split(raw, ",") {
-		f := render.Format(strings.ToLower(strings.TrimSpace(part)))
-		switch f {
-		case render.FormatPDF:
-			out.wantPDF = true
-		case render.FormatPNG:
-			out.wantPNG = true
-		case render.FormatHTML:
-			out.wantHTML = true
-		default:
-			return renderFormats{}, usageErr(fmt.Errorf("unsupported --format value %q (allowed: pdf, png, html)", part))
-		}
-		if !seen[f] {
-			seen[f] = true
-			out.list = append(out.list, f)
-		}
-	}
-	return out, nil
 }
 
 func writeRenderSummary(w io.Writer, summary *render.RenderSummary) {

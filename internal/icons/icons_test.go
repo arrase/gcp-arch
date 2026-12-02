@@ -38,12 +38,21 @@ func TestValidateSVGRejections(t *testing.T) {
 		{name: "external http url", svg: `<svg viewBox="0 0 24 24"><image href="https://evil.example/a.png"/></svg>`},
 		{name: "protocol relative href", svg: `<svg viewBox="0 0 24 24"><image href="//evil.example/a.png"/></svg>`},
 		{name: "entity encoded protocol relative href", svg: `<svg viewBox="0 0 24 24"><image href="&#x2f;&#x2f;evil.example/a.png"/></svg>`},
+		{name: "root-relative image href", svg: `<svg viewBox="0 0 24 24"><image href="/evil.png"/></svg>`},
+		{name: "relative file use href", svg: `<svg viewBox="0 0 24 24"><use href="foo.svg"/></svg>`},
+		{name: "relative file fragment href", svg: `<svg viewBox="0 0 24 24"><use href="foo.svg#bar"/></svg>`},
+		{name: "relative xlink href", svg: `<svg viewBox="0 0 24 24"><use xlink:href="/evil.svg"/></svg>`},
+		{name: "empty href", svg: `<svg viewBox="0 0 24 24"><use href=""/></svg>`},
+		{name: "bare hash href", svg: `<svg viewBox="0 0 24 24"><use href="#"/></svg>`},
+		{name: "whitespace in fragment href", svg: `<svg viewBox="0 0 24 24"><use href="#a b"/></svg>`},
 		{name: "css @import in style element", svg: `<svg viewBox="0 0 24 24"><style>@import "//evil.example/a.css";</style><rect/></svg>`},
 		{name: "css expression in style attr", svg: `<svg viewBox="0 0 24 24"><rect style="width:expression(alert(1))"/></svg>`},
 		{name: "css backslash escape", svg: `<svg viewBox="0 0 24 24"><rect style="fill:\75 rl(//evil.example/x)"/></svg>`},
 		{name: "css url external", svg: `<svg viewBox="0 0 24 24"><rect style="fill:url(//evil.example/x.svg#a)"/></svg>`},
 		{name: "css url malformed", svg: `<svg viewBox="0 0 24 24"><rect fill="url(#broken"/></svg>`},
 		{name: "css url empty hash", svg: `<svg viewBox="0 0 24 24"><rect fill="url('#')"/></svg>`},
+		{name: "css url trailing token in quotes", svg: `<svg viewBox="0 0 24 24"><rect fill='url("#a" "b")'/></svg>`},
+		{name: "css url whitespace inside id", svg: `<svg viewBox="0 0 24 24"><rect fill="url(#a b)"/></svg>`},
 	}
 
 	for _, tc := range badSVGs {
@@ -295,7 +304,7 @@ func TestLoadFromYAMLCustomRewritingAndErrors(t *testing.T) {
 	customYAML := `schema_version: "v1"
 icons:
   grad_icon:
-    svg: '<svg xmlns="http://www.w3.org/2000/svg" width="32px" height="16px" fill="url(#g1)" preserveAspectRatio="none"><linearGradient id="g1"><stop offset="0%" stop-color="#4285f4"/></linearGradient><style>.c{fill:url(#g1);}</style><g id="shape" xml:space="preserve"><rect width="32" height="16"/></g><use href="#shape"/><use href="ignored"/></svg>'
+    svg: '<svg xmlns="http://www.w3.org/2000/svg" width="32px" height="16px" fill="url(#g1)" preserveAspectRatio="none"><linearGradient id="g1"><stop offset="0%" stop-color="#4285f4"/></linearGradient><style>.c{fill:url(#g1);}</style><g id="shape" xml:space="preserve"><rect width="32" height="16"/></g><use href="#shape"/><use xlink:href="#shape"/></svg>'
   novb_icon:
     svg: '<svg xmlns="http://www.w3.org/2000/svg"><circle cx="12" cy="12" r="10"/></svg>'
 `
@@ -328,6 +337,7 @@ icons:
 		{name: "empty icons map", data: "schema_version: \"v1\"\nicons: {}\n"},
 		{name: "empty icon key", data: "schema_version: \"v1\"\nicons:\n  \" \":\n    svg: '<svg/>'\n"},
 		{name: "unsafe svg", data: "schema_version: \"v1\"\nicons:\n  bad:\n    svg: '<svg><script/></svg>'\n"},
+		{name: "relative href svg", data: "schema_version: \"v1\"\nicons:\n  bad:\n    svg: '<svg><use href=\"ignored\"/></svg>'\n"},
 	}
 	for _, tc := range badYAMLs {
 		t.Run(tc.name, func(t *testing.T) {
@@ -341,4 +351,136 @@ icons:
 	if _, err := validateAndCompileSVG("bad", `<svg viewBox="0 0 24 24"><rect></svg>`); err == nil {
 		t.Fatal("validateAndCompileSVG succeeded on malformed XML, want error")
 	}
+}
+
+func TestRewriteCSSURLCommentsAndWhitespace(t *testing.T) {
+	svg := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">` +
+		`<defs><linearGradient id="grad"><stop offset="0%" stop-color="#4285f4"/></linearGradient></defs>` +
+		`<style>.a{fill:url(/*comment*/ #grad);}.b{stroke:url( " #grad " );}.c{mask:url (#grad);}.d{clip-path:url/*c*/(' #grad ');}</style>` +
+		`<rect style="fill:url(/*inline*/ #grad);stroke:url( ' #grad ' );" fill="url( &quot; #grad &quot; )" mask="url (#grad)"/>` +
+		`</svg>`
+
+	sym, err := validateAndCompileSVG("css_test", svg)
+	if err != nil {
+		t.Fatalf("validateAndCompileSVG failed: %v", err)
+	}
+	reg := &Registry{
+		symbols: map[string]compiledSymbol{"css_test": sym},
+		keys:    []string{"css_test"},
+	}
+	sprite := reg.SymbolSprite([]string{"css_test"})
+
+	wantSubstrings := []string{
+		`id="icon-css_test-grad"`,
+		`.a{fill:url(#icon-css_test-grad);}`,
+		`.b{stroke:url(#icon-css_test-grad);}`,
+		`.c{mask:url(#icon-css_test-grad);}`,
+		`.d{clip-path:url(#icon-css_test-grad);}`,
+		`style="fill:url(#icon-css_test-grad);stroke:url(#icon-css_test-grad);"`,
+		`fill="url(#icon-css_test-grad)"`,
+		`mask="url(#icon-css_test-grad)"`,
+	}
+	for _, want := range wantSubstrings {
+		if !strings.Contains(sprite, want) {
+			t.Errorf("sprite missing %q\ngot: %s", want, sprite)
+		}
+	}
+	if strings.Contains(sprite, "url(#grad)") || strings.Contains(sprite, "/*comment*/") || strings.Contains(sprite, "/*inline*/") {
+		t.Errorf("sprite still contains unrewritten reference or CSS comment: %s", sprite)
+	}
+
+	parsed := parseSpriteForTest(t, sprite)
+	assertSpriteSymbols(t, parsed.symbolIDs, []string{"css_test"})
+	assertSpriteIDsAndRefs(t, parsed)
+}
+
+func TestRewriteURLRefsDollarInIconKey(t *testing.T) {
+	svg := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">` +
+		`<defs><linearGradient id="g1"><stop offset="0%" stop-color="#000"/></linearGradient></defs>` +
+		`<style>.x{fill:url(#g1);}</style>` +
+		`<rect fill="url(#g1)" stroke="url( ' #g1 ' )"/>` +
+		`</svg>`
+
+	key := "cost$1_${1}_$0"
+	sym, err := validateAndCompileSVG(key, svg)
+	if err != nil {
+		t.Fatalf("validateAndCompileSVG failed: %v", err)
+	}
+	reg := &Registry{
+		symbols: map[string]compiledSymbol{key: sym},
+		keys:    []string{key},
+	}
+	sprite := reg.SymbolSprite([]string{key})
+
+	wantID := "icon-" + key + "-g1"
+	wantURL := "url(#" + wantID + ")"
+	for _, want := range []string{
+		`id="` + wantID + `"`,
+		`.x{fill:` + wantURL + `;}`,
+		`fill="` + wantURL + `"`,
+		`stroke="` + wantURL + `"`,
+	} {
+		if !strings.Contains(sprite, want) {
+			t.Errorf("sprite missing %q (dollar sign may have been expanded)\ngot: %s", want, sprite)
+		}
+	}
+
+	parsed := parseSpriteForTest(t, sprite)
+	assertSpriteSymbols(t, parsed.symbolIDs, []string{key})
+	assertSpriteIDsAndRefs(t, parsed)
+}
+
+func TestFallbackViewBoxEdgeCases(t *testing.T) {
+	cases := []struct {
+		name string
+		w, h string
+		want string
+	}{
+		{name: "valid integers", w: "32", h: "16", want: "0 0 32 16"},
+		{name: "valid px suffix", w: "19.51px", h: "19.5px", want: "0 0 19.51 19.5"},
+		{name: "threshold 0.005 rounds to 0.01", w: "0.005", h: "24", want: "0 0 0.01 24"},
+		{name: "below threshold 0.001 width", w: "0.001", h: "24", want: "0 0 24 24"},
+		{name: "below threshold 0.001 height", w: "24", h: "0.001", want: "0 0 24 24"},
+		{name: "below threshold 0.0049", w: "0.0049", h: "24", want: "0 0 24 24"},
+		{name: "positive Inf width", w: "+Inf", h: "24", want: "0 0 24 24"},
+		{name: "positive Inf height", w: "24", h: "+Inf", want: "0 0 24 24"},
+		{name: "Infinity string", w: "Infinity", h: "24", want: "0 0 24 24"},
+		{name: "negative Inf", w: "-Inf", h: "24", want: "0 0 24 24"},
+		{name: "NaN width", w: "NaN", h: "24", want: "0 0 24 24"},
+		{name: "NaN height", w: "24", h: "NaN", want: "0 0 24 24"},
+		{name: "overflowing finite float", w: "1e308", h: "24", want: "0 0 24 24"},
+		{name: "zero", w: "0", h: "24", want: "0 0 24 24"},
+		{name: "negative", w: "-10", h: "24", want: "0 0 24 24"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := fallbackViewBox(tc.w, tc.h); got != tc.want {
+				t.Errorf("fallbackViewBox(%q, %q) = %q, want %q", tc.w, tc.h, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSymbolSpriteEscapesSymbolIDXML(t *testing.T) {
+	key := `a"b<c>&d`
+	sym, err := validateAndCompileSVG(key, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect id="r1" width="10" height="10"/><use href="#r1"/></svg>`)
+	if err != nil {
+		t.Fatalf("validateAndCompileSVG failed: %v", err)
+	}
+	reg := &Registry{
+		symbols: map[string]compiledSymbol{key: sym},
+		keys:    []string{key},
+	}
+	sprite := reg.SymbolSprite([]string{key})
+
+	wantAttr := `id="gcp-icon-a&#34;b&lt;c&gt;&amp;d"`
+	if !strings.Contains(sprite, wantAttr) {
+		t.Fatalf("sprite missing escaped symbol id %q\ngot: %s", wantAttr, sprite)
+	}
+
+	// Must parse cleanly as well-formed XML with matching symbol ID and internal refs.
+	parsed := parseSpriteForTest(t, sprite)
+	assertSpriteSymbols(t, parsed.symbolIDs, []string{key})
+	assertSpriteIDsAndRefs(t, parsed)
 }

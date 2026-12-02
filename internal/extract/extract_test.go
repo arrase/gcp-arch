@@ -721,6 +721,7 @@ func TestProjectAttributesAllowlistAndZeroSensitiveLeakage(t *testing.T) {
 		{"compute.googleapis.com/TargetVpnGateway", map[string]any{"network": "projects/111/global/networks/cicd", "region": "regions/europe-west1"}, "region"},
 		{"compute.googleapis.com/InterconnectAttachment", map[string]any{"type": "DEDICATED", "bandwidth": "BPS_10G", "vlanTag8021q": 100}, "vlan_tag"},
 		{"compute.googleapis.com/ServiceAttachment", map[string]any{"connectionPreference": "ACCEPT_AUTOMATIC", "enableProxyProtocol": true}, "connection_preference"},
+		{"compute.googleapis.com/NetworkAttachment", map[string]any{"connectionPreference": "ACCEPT_AUTOMATIC", "subnetworks": []any{"https://www.googleapis.com/compute/v1/projects/111/regions/europe-west1/subnetworks/snet-psc-datastream-eu-vpn"}}, "subnet"},
 		{"container.googleapis.com/Cluster", map[string]any{"autopilot": map[string]any{"enabled": true}, "privateClusterConfig": map[string]any{"enablePrivateNodes": true}, "releaseChannel": map[string]any{"channel": "REGULAR"}, "networkConfig": map[string]any{"network": "cicd"}}, "mode"},
 		{"apps.k8s.io/Deployment", map[string]any{"spec": map[string]any{"replicas": 2, "template": map[string]any{"spec": map[string]any{"serviceAccountName": "sonar-ksa"}}}}, "replicas"},
 		{"batch.k8s.io/CronJob", map[string]any{"spec": map[string]any{"schedule": "0 * * * *", "jobTemplate": map[string]any{"spec": map[string]any{"template": map[string]any{"spec": map[string]any{"serviceAccountName": "cron-ksa"}}}}}}, "schedule"},

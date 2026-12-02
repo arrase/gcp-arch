@@ -113,8 +113,8 @@ Exit Codes:
 		SilenceUsage:      true,
 		SilenceErrors:     true,
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
-		PersistentPreRunE: func(_ *cobra.Command, _ []string) error {
-			if deps.loadConfig == nil {
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			if deps.loadConfig == nil || cmd.Name() == "validate" || cmd.Name() == "help" {
 				return nil
 			}
 			loaded, err := deps.loadConfig()
@@ -194,41 +194,81 @@ func (f *scopeFlags) applyConfig(cfg *appConfig) {
 	f.projects = append([]string(nil), cfg.Projects...)
 }
 
-type parsedScopes struct {
-	canonical []string
+type extractClientOpts struct {
+	scopes         scopeFlags
+	projectAliases []string
+	quotaProject   string
+	quiet          bool
 }
 
-func (p parsedScopes) empty() bool {
-	return len(p.canonical) == 0
+func (o *extractClientOpts) applyConfigDefaults(cmd *cobra.Command, cfg *appConfig) {
+	if !o.scopes.anyChanged(cmd) {
+		o.scopes.applyConfig(cfg)
+	}
+	if !cmd.Flags().Changed("quota-project") && cfg.QuotaProject != "" {
+		o.quotaProject = cfg.QuotaProject
+	}
 }
 
-func (f *scopeFlags) parse() (parsedScopes, error) {
-	var out parsedScopes
-	seenCanon := make(map[string]struct{})
-
-	if err := out.appendKind(f.orgs, "org", "organizations/", seenCanon); err != nil {
-		return out, err
+func bootstrapExtractClients(
+	ctx context.Context,
+	stderr io.Writer,
+	deps appDeps,
+	cfg *appConfig,
+	opts extractClientOpts,
+) ([]string, *extract.Clients, error) {
+	scopes, err := opts.scopes.parse()
+	if err != nil {
+		return nil, nil, err
 	}
-	if err := out.appendKind(f.folders, "folder", "folders/", seenCanon); err != nil {
-		return out, err
+	if len(scopes) == 0 {
+		return nil, nil, usageErr(fmt.Errorf("at least one of --org, --folder, or --projects is required"))
 	}
-	if err := out.appendKind(f.projects, "projects", "projects/", seenCanon); err != nil {
-		return out, err
+	aliases, err := mergeProjectAliases(cfg.ProjectAliases, opts.projectAliases)
+	if err != nil {
+		return nil, nil, err
 	}
-	return out, nil
+	progressW := stderr
+	if opts.quiet {
+		progressW = io.Discard
+	}
+	clients, err := deps.newExtractClients(ctx, extract.ClientOptions{
+		QuotaProject:   opts.quotaProject,
+		ProjectAliases: aliases,
+		ProgressWriter: progressW,
+	})
+	if err != nil {
+		return nil, nil, runtimeErr(err)
+	}
+	return scopes, clients, nil
 }
 
-func (p *parsedScopes) appendKind(rawVals []string, flagName, prefix string, seenCanon map[string]struct{}) error {
+func (f *scopeFlags) parse() ([]string, error) {
+	var canonical []string
+	var err error
+	if canonical, err = appendScopeKind(canonical, f.orgs, "org", "organizations/"); err != nil {
+		return nil, err
+	}
+	if canonical, err = appendScopeKind(canonical, f.folders, "folder", "folders/"); err != nil {
+		return nil, err
+	}
+	if canonical, err = appendScopeKind(canonical, f.projects, "projects", "projects/"); err != nil {
+		return nil, err
+	}
+	return canonical, nil
+}
+
+func appendScopeKind(dst, rawVals []string, flagName, prefix string) ([]string, error) {
 	for _, raw := range rawVals {
 		for _, part := range strings.Split(raw, ",") {
 			id, err := parseScopeToken(part, flagName, prefix)
 			if err != nil {
-				return err
+				return nil, err
 			}
-			appendUnique(&p.canonical, seenCanon, prefix+id)
+			dst = extract.AppendUnique(dst, prefix+id)
 		}
 	}
-	return nil
+	return dst, nil
 }
 
 func parseScopeToken(part, flagName, prefix string) (string, error) {
@@ -243,18 +283,10 @@ func parseScopeToken(part, flagName, prefix string) (string, error) {
 	return id, nil
 }
 
-func appendUnique(dst *[]string, seen map[string]struct{}, val string) {
-	if _, dup := seen[val]; dup {
-		return
-	}
-	seen[val] = struct{}{}
-	*dst = append(*dst, val)
-}
-
 func setProjectAlias(aliases map[string]string, rawNum, rawID, source string) error {
 	num := strings.TrimSpace(rawNum)
 	id := strings.TrimSpace(rawID)
-	if !isAllDigits(num) || !isValidProjectID(id) {
+	if !extract.IsAllDigits(num) || !isValidProjectID(id) {
 		return fmt.Errorf("invalid %s entry %q=%q (expected <NUMBER=ID>)", source, rawNum, rawID)
 	}
 	if prev, exists := aliases[num]; exists && prev != id {
@@ -299,18 +331,6 @@ func mergeProjectAliases(base map[string]string, rawCLI []string) (map[string]st
 	return merged, nil
 }
 
-func isAllDigits(s string) bool {
-	if s == "" {
-		return false
-	}
-	for _, r := range s {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
-}
-
 func isValidProjectID(s string) bool {
 	if s == "" {
 		return false
@@ -327,8 +347,8 @@ func isValidProjectID(s string) bool {
 	return true
 }
 
-func loadFacts(path string) (*extract.FactsFile, error) {
-	f, err := extract.LoadFacts(path)
+func loadFile[T any](path string, fn func(string) (*T, error)) (*T, error) {
+	v, err := fn(path)
 	if err != nil {
 		var pathErr *os.PathError
 		if errors.As(err, &pathErr) {
@@ -336,19 +356,7 @@ func loadFacts(path string) (*extract.FactsFile, error) {
 		}
 		return nil, usageErr(err)
 	}
-	return f, nil
-}
-
-func loadManifest(path string) (*manifest.Manifest, error) {
-	m, err := manifest.Load(path)
-	if err != nil {
-		var pathErr *os.PathError
-		if errors.As(err, &pathErr) {
-			return nil, runtimeErr(err)
-		}
-		return nil, usageErr(err)
-	}
-	return m, nil
+	return v, nil
 }
 
 func writeJSON(w io.Writer, v any) error {

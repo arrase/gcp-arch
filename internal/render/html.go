@@ -9,6 +9,8 @@ import (
 	"html/template"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/arrase/gcp-arch/internal/icons"
 	"github.com/arrase/gcp-arch/internal/manifest"
@@ -91,15 +93,64 @@ type htmlTemplateData struct {
 }
 
 func formatBreakableText(s string) template.HTML {
-	escaped := template.HTMLEscapeString(s)
-	escaped = strings.ReplaceAll(escaped, "_", "_<wbr>")
-	escaped = strings.ReplaceAll(escaped, "-", "-<wbr>")
-	return template.HTML(escaped)
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if unicode.IsSpace(r) {
+			b.WriteString(template.HTMLEscapeString(s[i : i+size]))
+			i += size
+			continue
+		}
+		start := i
+		for i < len(s) {
+			r, size = utf8.DecodeRuneInString(s[i:])
+			if unicode.IsSpace(r) {
+				break
+			}
+			i += size
+		}
+		b.WriteString(formatBreakableToken(s[start:i]))
+	}
+	return template.HTML(b.String())
+}
+
+func formatBreakableToken(tok string) string {
+	if prefix, nbChunk, ok := splitShortTailToken(tok); ok && utf8.RuneCountInString(nbChunk) <= maxNarrowNBChunkRunes {
+		escPrefix := strings.ReplaceAll(template.HTMLEscapeString(prefix), "_", "_<wbr>")
+		return escPrefix + `<span class="nb">` + template.HTMLEscapeString(nbChunk) + `</span>`
+	}
+	escaped := template.HTMLEscapeString(tok)
+	return strings.ReplaceAll(escaped, "_", "_<wbr>")
+}
+
+func sanitizeCSSClassToken(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "" {
+		return ""
+	}
+	for i := range len(s) {
+		c := s[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' && c != '-' {
+			return ""
+		}
+	}
+	return s
+}
+
+func cssIntVarAttr(varName string, n int) template.HTMLAttr {
+	if n <= 0 {
+		return ""
+	}
+	return template.HTMLAttr(fmt.Sprintf(` style="--%s:%d"`, sanitizeCSSClassToken(varName), n))
 }
 
 var documentTemplate = template.Must(template.New("architecture").Funcs(template.FuncMap{
-	"wbr": formatBreakableText,
-}).Parse(`{{- define "card" -}}
+	"wbr":           formatBreakableText,
+	"cssToken":      sanitizeCSSClassToken,
+	"cssIntVarAttr": cssIntVarAttr,
+}).Parse(`{{- define "suppressed_msg" -}}Stage 1 suppressed plumbing: {{.SuppressedTotal}} resource(s) across {{.SuppressedTypes}} asset type(s) ({{.SuppressedSummary}}).{{- end -}}
+
+{{- define "card" -}}
 <article class="arch-card" data-component-id="{{.ComponentID}}" data-role="{{.RoleTag}}"{{if .ExtraWide}} data-wide="2"{{else if .Wide}} data-wide="1"{{end}}>
   <div class="arch-card-header">
     <svg class="arch-card-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#gcp-icon-{{.IconKey}}"></use></svg>
@@ -130,7 +181,7 @@ var documentTemplate = template.Must(template.New("architecture").Funcs(template
   {{- end}}
   {{- if .Badges}}
   <div class="arch-card-badges">
-    {{- range .Badges}}<span class="chip {{.Kind}}">{{.Label}}</span>{{end}}
+    {{- range .Badges}}{{$cls := cssToken .Kind}}<span class="chip{{if $cls}} {{$cls}}{{end}}">{{.Label}}</span>{{end}}
   </div>
   {{- end}}
   {{- if .OffPageRefs}}
@@ -148,33 +199,21 @@ var documentTemplate = template.Must(template.New("architecture").Funcs(template
 {{- end -}}
 
 {{- define "box" -}}
-<div class="arch-box" data-kind="{{.Kind}}" data-depth="{{.Depth}}"{{if .ExposureLower}} data-exposure="{{.ExposureLower}}"{{end}}{{if .BackedAnchor}} data-anchor-id="{{.ID}}"{{end}} data-container-id="{{.ID}}">
-  <div class="arch-box-header" data-container-id="{{.ID}}">
+<div class="arch-box" data-kind="{{.Kind}}"{{if .ExposureLower}} data-exposure="{{.ExposureLower}}"{{end}}{{if .BackedAnchor}} data-anchor-id="{{.ID}}"{{end}} data-container-id="{{.ID}}">
+  <div class="arch-box-header">
     <span class="box-kind-pill">{{.KindPill}}</span>
     <span class="box-title">{{.Title}}</span>
     {{- if .Subtitle}}<span class="box-subtitle">{{.Subtitle}}</span>{{end}}
     {{- range .Badges}}<span class="box-badge">{{.}}</span>{{end}}
   </div>
-  <div class="arch-box-body{{if .StackVertical}} stack-vertical{{else if gt .WrapLaneCols 0}} wrap-lanes{{end}}"{{if gt .WrapLaneCols 0}} data-lane-cols="{{.WrapLaneCols}}"{{end}}>
+  {{- $bodyCls := .BodyClass}}
+  <div class="arch-box-body{{if $bodyCls}} {{$bodyCls}}{{end}}"{{cssIntVarAttr "lane-cols" .WrapLaneCols}}>
     {{- range .DirectLanes}}{{template "lane" .}}{{end}}
-    {{- if .SplitTwoColumn}}
+    {{- $secCls := .SecondaryWrapperClass}}
+    {{- if $secCls}}
       {{- range .PrimaryChildren}}{{template "box" .}}{{end}}
       {{- if .SecondaryChildren}}
-      <div class="vpc-regions-stack">
-        {{- range .SecondaryChildren}}{{template "box" .}}{{end}}
-      </div>
-      {{- end}}
-    {{- else if .SplitTopBottom}}
-      {{- range .PrimaryChildren}}{{template "box" .}}{{end}}
-      {{- if .SecondaryChildren}}
-      <div class="projects-row">
-        {{- range .SecondaryChildren}}{{template "box" .}}{{end}}
-      </div>
-      {{- end}}
-    {{- else if .SplitSideStack}}
-      {{- range .PrimaryChildren}}{{template "box" .}}{{end}}
-      {{- if .SecondaryChildren}}
-      <div class="projects-stack">
+      <div class="{{$secCls}}">
         {{- range .SecondaryChildren}}{{template "box" .}}{{end}}
       </div>
       {{- end}}
@@ -182,6 +221,14 @@ var documentTemplate = template.Must(template.New("architecture").Funcs(template
       {{- range .Children}}{{template "box" .}}{{end}}
     {{- end}}
   </div>
+  {{- if .OrphanCards}}
+  <div class="orphan-shelf">
+    <div class="orphan-shelf-header">STANDALONE / CROSS-VIEW RESOURCES</div>
+    <div class="orphan-shelf-grid"{{cssIntVarAttr "orphan-cols" .OrphanCols}}>
+      {{- range .OrphanCards}}{{template "card" .}}{{end}}
+    </div>
+  </div>
+  {{- end}}
 </div>
 {{- end -}}
 
@@ -201,6 +248,7 @@ var documentTemplate = template.Must(template.New("architecture").Funcs(template
 <main class="document-root">
 {{- $kicker := .ScopeKicker -}}
 {{- range .Views}}
+<div class="print-page">
 <section class="view-sheet" data-view-id="{{.ID}}" data-view-index="{{.Index}}"{{if .IsDense}} data-dense="1"{{end}}>
   <header class="view-header">
     <div class="view-title-group">
@@ -212,17 +260,13 @@ var documentTemplate = template.Must(template.New("architecture").Funcs(template
       <p class="view-subtitle">{{.Subtitle}}</p>
       {{- end}}
     </div>
+    {{- if .LegendItems}}
     <div class="view-legend">
-      <span class="legend-item"><span class="legend-line ingress"></span>Ingress</span>
-      <span class="legend-item"><span class="legend-line traffic"></span>Traffic</span>
-      <span class="legend-item"><span class="legend-line data"></span>Data / AI</span>
-      <span class="legend-item"><span class="legend-line async"></span>Async</span>
-      <span class="legend-item"><span class="legend-line retry"></span>Retry</span>
-      <span class="legend-item"><span class="legend-line dlq"></span>DLQ</span>
-      <span class="legend-item"><span class="legend-line cicd"></span>CI/CD</span>
-      <span class="legend-item"><span class="legend-line peering"></span>Peering</span>
-      <span class="legend-item"><span class="legend-line inferred"></span>Inferred</span>
+      {{- range .LegendItems}}
+      <span class="legend-item"><span class="legend-line {{.CSSClass}}"></span>{{.Label}}</span>
+      {{- end}}
     </div>
+    {{- end}}
   </header>
   {{- if .StageBanners}}
   <div class="stage-banners">
@@ -256,15 +300,18 @@ var documentTemplate = template.Must(template.New("architecture").Funcs(template
         {{- end}}
       </div>
       {{- if gt .SuppressedTotal 0}}
-      <div class="gov-footer">Stage 1 suppressed plumbing: {{.SuppressedTotal}} resource(s) across {{.SuppressedTypes}} asset type(s) ({{.SuppressedSummary}}).</div>
+      <div class="gov-footer">{{template "suppressed_msg" .}}</div>
       {{- end}}
     </aside>
     {{- end}}
   </div>
-  {{- if or .Footnotes .Excluded}}
+  {{- if or .Footnotes .Excluded (and (gt .SuppressedTotal 0) (not .IncludeTransversalPanel))}}
   <footer class="view-footnotes">
     {{- range .Footnotes}}
     <div class="view-footnote-item"><span class="view-footnote-tag">[{{.Number}}]</span><strong>{{.EdgeLabel}}</strong>: {{.Rationale}}</div>
+    {{- end}}
+    {{- if and (gt .SuppressedTotal 0) (not .IncludeTransversalPanel)}}
+    <div class="view-footnote-item"><span class="view-footnote-tag">Suppressed plumbing ({{.SuppressedTotal}})</span>{{template "suppressed_msg" .}}</div>
     {{- end}}
     {{- if .Excluded}}
     <div class="view-footnote-item"><span class="view-footnote-tag">Excluded ({{len .Excluded}})</span>{{- range $i, $ex := .Excluded}}{{if $i}}; {{end}}<strong>{{$ex.URI}}</strong>: {{$ex.Reason}}{{- end}}</div>
@@ -272,6 +319,7 @@ var documentTemplate = template.Must(template.New("architecture").Funcs(template
   </footer>
   {{- end}}
 </section>
+</div>
 {{- end}}
 </main>
 <script id="gcp-arch-routing-data" type="application/json">{{.RoutingJSON}}</script>

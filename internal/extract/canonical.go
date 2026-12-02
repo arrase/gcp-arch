@@ -26,24 +26,26 @@ func CanonicalizeAIP122WithService(raw, defaultService string, projIdx map[strin
 	if s == "" {
 		return ""
 	}
+
+	// Handle HTTP(S) URLs before stripping ?/# so passwords containing ? or # never leak.
+	if hasHTTPURLScheme(s) {
+		return canonicalizeHTTPURL(s, projIdx)
+	}
+
 	if i := strings.IndexAny(s, "?#"); i >= 0 {
 		s = s[:i]
 	}
 
-	if strings.HasPrefix(s, "gs://") {
-		return canonicalizeGSURI(s)
+	if len(s) >= 5 && strings.EqualFold(s[:5], "gs://") {
+		return canonicalizeGSURI(s[5:])
 	}
-	if strings.HasPrefix(strings.ToLower(s), "bq://") {
+	if len(s) >= 5 && strings.EqualFold(s[:5], "bq://") {
 		return s
 	}
 
 	s = strings.TrimRight(s, "/")
 	if s == "" {
 		return ""
-	}
-
-	if hasHTTPURLScheme(s) {
-		return canonicalizeHTTPURL(s, projIdx)
 	}
 
 	if strings.HasPrefix(s, "//") {
@@ -57,8 +59,8 @@ func CanonicalizeAIP122WithService(raw, defaultService string, projIdx map[strin
 	return canonicalizeRelativeResource(s, defaultService, projIdx)
 }
 
-func canonicalizeGSURI(s string) string {
-	bucket, _, _ := strings.Cut(strings.TrimPrefix(s, "gs://"), "/")
+func canonicalizeGSURI(rest string) string {
+	bucket, _, _ := strings.Cut(rest, "/")
 	if bucket == "" {
 		return ""
 	}
@@ -73,16 +75,74 @@ func canonicalizeDoubleSlashURI(s string, projIdx map[string]string) string {
 	return canonicalizeHostAndPath(host, path, projIdx)
 }
 
+func canonicalizeHTTPURL(raw string, projIdx map[string]string) string {
+	sanitized := SanitizeURL(raw)
+	u, err := url.Parse(sanitized)
+	if err != nil {
+		return sanitized
+	}
+	host := strings.ToLower(u.Hostname())
+	if strings.HasSuffix(host, googleapisSuffix) {
+		return canonicalizeHostAndPath(host, strings.Trim(u.Path, "/"), projIdx)
+	}
+	return sanitized
+}
+
 func canonicalizeHostAndPath(host, path string, projIdx map[string]string) string {
 	svc, region := parseServiceHost(host)
+	path = strings.Trim(path, "/")
+	if path == "" {
+		return "//" + svc
+	}
+	if !strings.HasSuffix(svc, googleapisSuffix) {
+		return "//" + svc + "/" + path
+	}
+
 	path = stripAIP136CustomMethod(path)
-	path = stripLeadingAPIVersion(path, svc)
+	if svc == "www.googleapis.com" {
+		svc, path = rewriteWWWGoogleAPIsPath(svc, path)
+	}
 	if svc == svcStorage {
-		if bucket, ok := extractProjectsBucket(path); ok {
-			return prefixStorageURI + bucket
-		}
+		return canonicalizeStoragePath(path)
+	}
+	path = stripLeadingAPIVersion(path, svc)
+	if path == "" {
+		return "//" + svc
 	}
 	return "//" + svc + "/" + normalizeServicePathWithRegion(svc, region, mapProjectSegments(path, projIdx))
+}
+
+func rewriteWWWGoogleAPIsPath(svc, path string) (string, string) {
+	segs := strings.Split(path, "/")
+	if len(segs) >= 4 && (segs[0] == "download" || segs[0] == "upload") && apiVersionSegRe.MatchString(segs[2]) {
+		segs = segs[1:]
+	}
+	if len(segs) >= 3 && apiVersionSegRe.MatchString(segs[1]) {
+		return normalizeServiceHost(shortAPIToHost(segs[0])), strings.Join(segs[2:], "/")
+	}
+	return svc, path
+}
+
+func canonicalizeStoragePath(path string) string {
+	segs := strings.Split(path, "/")
+	if len(segs) >= 3 && (segs[0] == "download" || segs[0] == "upload") && segs[1] == "storage" && apiVersionSegRe.MatchString(segs[2]) {
+		segs = segs[1:]
+	}
+	if len(segs) >= 2 && segs[0] == "storage" && apiVersionSegRe.MatchString(segs[1]) {
+		segs = segs[2:]
+	} else if len(segs) >= 2 && apiVersionSegRe.MatchString(segs[0]) && (segs[1] == "b" || segs[1] == "projects") {
+		segs = segs[1:]
+	}
+	if len(segs) >= 2 && segs[0] == "b" && segs[1] != "" {
+		return prefixStorageURI + segs[1]
+	}
+	if bucket, ok := extractProjectsBucket(strings.Join(segs, "/")); ok {
+		return prefixStorageURI + bucket
+	}
+	if len(segs) >= 1 && segs[0] != "" {
+		return prefixStorageURI + segs[0]
+	}
+	return "//" + svcStorage
 }
 
 func canonicalizeRelativeResource(s, defaultService string, projIdx map[string]string) string {
@@ -146,78 +206,6 @@ func isAIP136Verb(s string) bool {
 	return true
 }
 
-func canonicalizeHTTPURL(raw string, projIdx map[string]string) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return raw
-	}
-	host := strings.ToLower(u.Hostname())
-	path := strings.Trim(u.Path, "/")
-
-	if host == "www.googleapis.com" {
-		if canon := canonicalizeWWWGoogleAPIsPath(path, projIdx); canon != "" {
-			return canon
-		}
-	}
-
-	if strings.HasSuffix(host, googleapisSuffix) {
-		return canonicalizeGoogleAPIsHTTPPath(host, path, projIdx)
-	}
-
-	// Non-googleapis URL: strip userinfo/query/fragment cleanly.
-	u.User = nil
-	u.RawQuery = ""
-	u.Fragment = ""
-	return strings.TrimRight(u.String(), "/")
-}
-
-func extractStorageAPIBucket(segs []string) (string, bool) {
-	if len(segs) >= 4 && segs[0] == "storage" && apiVersionSegRe.MatchString(segs[1]) && segs[2] == "b" {
-		return segs[3], true
-	}
-	return "", false
-}
-
-func canonicalizeWWWGoogleAPIsPath(path string, projIdx map[string]string) string {
-	path = stripAIP136CustomMethod(path)
-	segs := strings.Split(path, "/")
-	if bucket, ok := extractStorageAPIBucket(segs); ok {
-		return prefixStorageURI + bucket
-	}
-	if len(segs) >= 3 && apiVersionSegRe.MatchString(segs[1]) {
-		svc := shortAPIToHost(segs[0])
-		rem := normalizeServicePathWithRegion(svc, "", mapProjectSegments(strings.Join(segs[2:], "/"), projIdx))
-		return "//" + svc + "/" + rem
-	}
-	return ""
-}
-
-func canonicalizeGoogleAPIsHTTPPath(host, path string, projIdx map[string]string) string {
-	svc, region := parseServiceHost(host)
-	path = stripAIP136CustomMethod(path)
-	if svc == svcStorage {
-		if canon := canonicalizeStorageHTTPPath(path, svc); canon != "" {
-			return canon
-		}
-	}
-	trimmed := normalizeServicePathWithRegion(svc, region, mapProjectSegments(stripLeadingAPIVersion(path, svc), projIdx))
-	return "//" + svc + "/" + trimmed
-}
-
-func canonicalizeStorageHTTPPath(path, svc string) string {
-	segs := strings.Split(path, "/")
-	if bucket, ok := extractStorageAPIBucket(segs); ok {
-		return prefixStorageURI + bucket
-	}
-	if bucket, ok := extractProjectsBucket(stripLeadingAPIVersion(path, svc)); ok {
-		return prefixStorageURI + bucket
-	}
-	if len(segs) >= 1 && segs[0] != "" {
-		return prefixStorageURI + segs[0]
-	}
-	return ""
-}
-
 func normalizeServicePathWithRegion(svc, region, path string) string {
 	segs := strings.Split(path, "/")
 	if svc == svcRun {
@@ -231,8 +219,8 @@ func normalizeServicePathWithRegion(svc, region, path string) string {
 	switch svc {
 	case svcCompute:
 		return normalizeComputeLocationsPath(segs, path)
-	case "container.googleapis.com":
-		if segs[2] == "zones" && segs[4] == "clusters" {
+	case svcContainer:
+		if (segs[2] == "zones" || segs[2] == "regions") && segs[4] == "clusters" {
 			segs[2] = "locations"
 			return strings.Join(segs, "/")
 		}
@@ -241,7 +229,7 @@ func normalizeServicePathWithRegion(svc, region, path string) string {
 			return strings.Join(segs[:6], "/")
 		}
 	case svcDataform:
-		if len(segs) == 7 && segs[2] == "locations" && segs[4] == "repositories" && isDataformRepoCollection(segs[6]) {
+		if len(segs) >= 7 && segs[2] == "locations" && segs[4] == "repositories" && isDataformRepoCollection(segs[6]) {
 			return strings.Join(segs[:6], "/")
 		}
 	}
@@ -319,26 +307,27 @@ func normalizeServiceHost(host string) string {
 func shortAPIToHost(short string) string {
 	switch strings.ToLower(short) {
 	case "sql":
-		return "sqladmin.googleapis.com"
+		return svcSQLAdmin
 	default:
 		return strings.ToLower(short) + googleapisSuffix
 	}
 }
 
 func stripLeadingAPIVersion(path, serviceHost string) string {
-	segs := strings.Split(strings.Trim(path, "/"), "/")
-	if len(segs) == 0 {
-		return ""
+	trimmed := strings.Trim(path, "/")
+	if trimmed == "" || !strings.HasSuffix(serviceHost, googleapisSuffix) {
+		return trimmed
 	}
+	segs := strings.Split(trimmed, "/")
 	shortSvc := strings.TrimSuffix(serviceHost, googleapisSuffix)
 	if len(segs) >= 3 && apiVersionSegRe.MatchString(segs[1]) &&
-		(segs[0] == shortSvc || (segs[0] == "sql" && shortSvc == "sqladmin") || (segs[0] == "dns" && shortSvc == "dns")) {
+		(segs[0] == shortSvc || (segs[0] == "sql" && shortSvc == "sqladmin")) {
 		return strings.Join(segs[2:], "/")
 	}
 	if len(segs) >= 2 && apiVersionSegRe.MatchString(segs[0]) {
 		return strings.Join(segs[1:], "/")
 	}
-	return strings.Join(segs, "/")
+	return trimmed
 }
 
 func mapProjectSegments(path string, projIdx map[string]string) string {
@@ -347,7 +336,8 @@ func mapProjectSegments(path string, projIdx map[string]string) string {
 	}
 	segs := strings.Split(path, "/")
 	for i := 0; i < len(segs)-1; i++ {
-		isProjSeg := segs[i] == "projects" || segs[i] == "apps" ||
+		isProjSeg := segs[i] == "projects" ||
+			(segs[i] == "apps" && i == 0) ||
 			(segs[i] == "namespaces" && (i == 0 || segs[i-1] != "k8s"))
 		if isProjSeg {
 			if mapped, ok := projIdx[segs[i+1]]; ok && mapped != "" {
@@ -362,19 +352,19 @@ var relativeProjectCollectionService = map[string]string{
 	"topics":          svcPubSub,
 	"subscriptions":   svcPubSub,
 	"datasets":        svcBigQuery,
-	"secrets":         "secretmanager.googleapis.com",
-	"serviceAccounts": "iam.googleapis.com",
+	"secrets":         svcSecretManager,
+	"serviceAccounts": svcIAM,
 	"managedZones":    "dns.googleapis.com",
-	"databases":       "firestore.googleapis.com",
+	"databases":       svcFirestore,
 }
 
 func inferServiceFromRelative(path string) string {
 	segs := strings.Split(path, "/")
 	if len(segs) == 2 && (segs[0] == "projects" || segs[0] == "folders" || segs[0] == "organizations") {
-		return "cloudresourcemanager.googleapis.com"
+		return svcCRM
 	}
 	if len(segs) >= 2 && segs[0] == "apps" {
-		return "appengine.googleapis.com"
+		return svcAppEngine
 	}
 	if len(segs) < 4 || segs[0] != "projects" {
 		return ""
@@ -391,12 +381,8 @@ func inferScopedProjectService(segs []string) string {
 		if len(segs) >= 5 && isComputeScopeCollection(segs[3]) {
 			return svcCompute
 		}
-	case "regions":
-		if len(segs) >= 6 && isComputeScopeCollection(segs[4]) {
-			return svcCompute
-		}
-	case "zones":
-		return inferZonalService(segs)
+	case "regions", "zones":
+		return inferRegionalOrZonalService(segs)
 	case "instances":
 		return inferInstanceSubresourceService(segs)
 	case "locations":
@@ -405,12 +391,12 @@ func inferScopedProjectService(segs []string) string {
 	return ""
 }
 
-func inferZonalService(segs []string) string {
+func inferRegionalOrZonalService(segs []string) string {
 	if len(segs) < 6 {
 		return ""
 	}
 	if segs[4] == "clusters" {
-		return "container.googleapis.com"
+		return svcContainer
 	}
 	if isComputeScopeCollection(segs[4]) {
 		return svcCompute
@@ -424,7 +410,7 @@ func inferInstanceSubresourceService(segs []string) string {
 	}
 	switch segs[4] {
 	case "databases":
-		return "spanner.googleapis.com"
+		return svcSpanner
 	case "tables", "clusters", "appProfiles":
 		return "bigtableadmin.googleapis.com"
 	}
@@ -453,7 +439,7 @@ func isComputeScopeCollection(coll string) bool {
 		"forwardingRules", "targetHttpProxies", "targetHttpsProxies", "targetGrpcProxies",
 		"targetTcpProxies", "targetSslProxies", "sslCertificates", "urlMaps", "backendServices", "backendBuckets",
 		"securityPolicies", "networkEndpointGroups", "routers", "vpnGateways", "targetVpnGateways",
-		"externalVpnGateways", "vpnTunnels", "interconnectAttachments", "serviceAttachments":
+		"externalVpnGateways", "vpnTunnels", "interconnectAttachments", "serviceAttachments", "networkAttachments":
 		return true
 	}
 	return false
@@ -463,6 +449,8 @@ func inferLocationService(rest []string) string {
 	switch rest[0] {
 	case "keyRings":
 		return svcCloudKMS
+	case "secrets":
+		return svcSecretManager
 	case "connectors":
 		return svcVPCAccess
 	case "triggers":
@@ -470,24 +458,24 @@ func inferLocationService(rest []string) string {
 	case "queues":
 		return "cloudtasks.googleapis.com"
 	case "workflows":
-		return "workflows.googleapis.com"
+		return svcWorkflows
 	case "functions":
-		return "cloudfunctions.googleapis.com"
+		return svcCloudFunctions
 	case "environments":
 		return "composer.googleapis.com"
 	case "streams", "connectionProfiles", "privateConnections":
 		return svcDatastream
 	case "hubs", "spokes":
-		return "networkconnectivity.googleapis.com"
+		return svcNetworkConnectivity
 	case "storagePools", "volumes":
-		return "netapp.googleapis.com"
+		return svcNetApp
 	case "ragCorpora", "endpoints", "models", "indexes", "indexEndpoints",
 		"reasoningEngines", "featureOnlineStores", "featureGroups",
 		"pipelineJobs", "trainingPipelines", "customJobs", "notebookRuntimes",
 		"tensorboards", "metadataStores", "publisherModels":
 		return "aiplatform.googleapis.com"
 	case "dataStores", "collections":
-		return "discoveryengine.googleapis.com"
+		return svcDiscoveryEngine
 	case "agents":
 		return "dialogflow.googleapis.com"
 	case "processors":
@@ -503,7 +491,7 @@ func inferLocationService(rest []string) string {
 	case "lakes":
 		return "dataplex.googleapis.com"
 	case "connections":
-		return "bigqueryconnection.googleapis.com"
+		return svcBigQueryConnection
 	case "revisions", "services", "workerPools":
 		return svcRun
 	case "clusters":

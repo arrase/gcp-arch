@@ -138,6 +138,21 @@ func EdgeID(kind FactEdgeKind, fromURI, toURI, detail string) string {
 	return hex.EncodeToString(sum[:])[:16]
 }
 
+// IsPermissionOnlyEdgeKind reports whether k represents an IAM permission or Workload Identity
+// binding rather than a runtime or structural data flow.
+func IsPermissionOnlyEdgeKind(k FactEdgeKind) bool {
+	return k == EdgeIAMResourceBinding || k == EdgeWorkloadIdentity
+}
+
+// IsFunctionalFactEdge reports whether e represents a non-heuristic structural or data-plane
+// edge rather than an IAM permission, Workload Identity, or Cloud Monitoring telemetry edge.
+func IsFunctionalFactEdge(e FactEdge) bool {
+	if e.Heuristic || IsPermissionOnlyEdgeKind(e.Kind) || e.Kind == EdgeMonitoringTraffic {
+		return false
+	}
+	return true
+}
+
 // LoadFacts reads and decodes a v3 facts.json file.
 func LoadFacts(path string) (*FactsFile, error) {
 	data, err := os.ReadFile(path)

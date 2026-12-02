@@ -1,13 +1,9 @@
 package extract
 
 import (
-	"cmp"
 	"container/heap"
 	"context"
 	"fmt"
-	"maps"
-	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -38,37 +34,46 @@ var iamPolicyAssetTypes = []string{
 	assetTypeProject,
 	assetTypeServiceAccount,
 	assetTypeSubnetwork,
-	"storage.googleapis.com/Bucket",
+	assetTypeBucket,
 	"bigquery.googleapis.com/Dataset",
 	"pubsub.googleapis.com/Topic",
 	"pubsub.googleapis.com/Subscription",
-	"secretmanager.googleapis.com/Secret",
+	assetTypeSecret,
 	assetTypeRunService,
 	assetTypeRunJob,
 	assetTypeRunWorkerPool,
-	"cloudfunctions.googleapis.com/CloudFunction",
+	assetTypeCloudFunction,
 	"aiplatform.googleapis.com/Endpoint",
 	"aiplatform.googleapis.com/ReasoningEngine",
 	"spanner.googleapis.com/Instance",
 	"bigtableadmin.googleapis.com/Instance",
 	"cloudtasks.googleapis.com/Queue",
 	"workflows.googleapis.com/Workflow",
-	"dataform.googleapis.com/Repository",
-	"cloudkms.googleapis.com/CryptoKey",
+	assetTypeDataformRepo,
+	assetTypeCryptoKey,
 	"artifactregistry.googleapis.com/Repository",
 }
 
+type foldedCounterSpec struct {
+	markers []string
+	attrKey string
+}
+
 var (
-	wfRunJobPathRe       = regexp.MustCompile(`/jobs/([a-zA-Z0-9][a-zA-Z0-9_-]*)`)
-	wfRunJobFieldRe      = regexp.MustCompile(`(?im)(?:^|[\s,{])["']?job_?id["']?\s*:\s*["']?([a-zA-Z0-9][a-zA-Z0-9_-]*)["']?(?:\s|$|[,}#])`)
-	wfRunSvcPathRe       = regexp.MustCompile(`/services/([a-zA-Z0-9][a-zA-Z0-9_-]*)`)
-	wfDataformPathRe     = regexp.MustCompile(`/repositories/([a-zA-Z0-9][a-zA-Z0-9._-]*)`)
-	wfDataformFieldRe    = regexp.MustCompile(`(?im)(?:^|[\s,{])["']?repository(?:_?id)?["']?\s*:\s*["']?([a-zA-Z0-9][a-zA-Z0-9._-]*)["']?(?:\s|$|[,}#])`)
-	wfBQDatasetFieldRe   = regexp.MustCompile(`(?im)(?:^|[\s,{])["']?dataset_?id["']?\s*:\s*["']?([a-zA-Z_][a-zA-Z0-9_]*)["']?(?:\s|$|[,}#])`)
-	wfBQBacktick3PartRe  = regexp.MustCompile("`([a-z0-9][a-z0-9-]*)[.:]([a-zA-Z_][a-zA-Z0-9_]*)\\.[a-zA-Z0-9_$-]+`")
-	wfBQBacktickColonRe  = regexp.MustCompile("`([a-z0-9][a-z0-9-]*):([a-zA-Z_][a-zA-Z0-9_]*)`")
-	wfBQBacktick2PartRe  = regexp.MustCompile("`([a-zA-Z_][a-zA-Z0-9_]*)\\.([a-zA-Z_][a-zA-Z0-9_$-]*)`")
-	wfBQProjDatasetTblRe = regexp.MustCompile(`\b([a-z0-9][a-z0-9-]*[a-z0-9])\.([a-zA-Z_][a-zA-Z0-9_]*)\.[a-zA-Z0-9_]+\b`)
+	bqFoldedChildCounts = map[string]string{
+		"bigquery.googleapis.com/Table":   "table_count",
+		"bigquery.googleapis.com/Routine": "routine_count",
+		"bigquery.googleapis.com/Model":   "model_count",
+	}
+
+	simpleFoldedCounters = map[string]foldedCounterSpec{
+		"artifactregistry.googleapis.com/DockerImage": {markers: []string{"/dockerImages/", "/packages/"}, attrKey: "image_count"},
+		"artifactregistry.googleapis.com/Package":     {markers: []string{"/dockerImages/", "/packages/"}, attrKey: "package_count"},
+		"artifactregistry.googleapis.com/Version":     {markers: []string{"/dockerImages/", "/packages/"}, attrKey: "version_count"},
+		"spanner.googleapis.com/Database":             {markers: []string{"/databases/"}, attrKey: "database_count"},
+		"bigtableadmin.googleapis.com/Cluster":        {markers: []string{segClusters}, attrKey: "cluster_count"},
+		"bigtableadmin.googleapis.com/Table":          {markers: []string{"/tables/"}, attrKey: "table_count"},
+	}
 )
 
 type structuralRef struct {
@@ -90,6 +95,12 @@ type runTrafficEntry struct {
 	latest       bool
 }
 
+type nicPrivateIP struct {
+	ip         string
+	network    string
+	subnetwork string
+}
+
 type ingestedAsset struct {
 	uri             string
 	assetType       string
@@ -106,6 +117,7 @@ type ingestedAsset struct {
 	outboundRefs    []structuralRef
 	vpcPeerings     []vpcPeeringInfo
 	privateIPs      []string
+	nicPrivateIPs   []nicPrivateIP
 	runURLs         []string
 	runTraffic      []runTrafficEntry
 	runLatestReady  string
@@ -152,7 +164,6 @@ type absorbedRecord struct {
 	uri                 string
 	assetType           string
 	projectID           string
-	location            string
 	router              string
 	vpnGateway          string
 	peerVpnGateway      string
@@ -172,7 +183,6 @@ type absorbedRecord struct {
 
 type revisionSummary struct {
 	uri               string
-	parentURI         string
 	serviceAccount    string
 	vpcConnector      string
 	networkURI        string
@@ -241,6 +251,7 @@ type extractState struct {
 	projects        map[string]ProjectNode
 	enabledServices map[string]map[string]bool
 
+	seenAssets         map[string]struct{}
 	suppressed         map[string]int
 	foldedCounts       map[string]map[string]int
 	foldedExternalURIs map[string][]string
@@ -261,7 +272,7 @@ type extractState struct {
 	gkeResolvedNEGs map[string]bool
 
 	vpcPeers         map[string]map[string]bool
-	psaTenants       map[string]string // consumer VPC URI -> PSA tenant project ID
+	psaTenants       map[string][]string // consumer VPC URI -> PSA tenant project IDs
 	psaProjectSet    map[string]bool
 	subnetToVPC      map[string]string
 	connectorToVPC   map[string]string
@@ -277,7 +288,6 @@ type extractState struct {
 
 	ledgerMu sync.Mutex
 	ledger   []CoverageEntry
-	edgeMu   sync.Mutex
 }
 
 func newExtractState(scopes []string, aliases map[string]string, cbRuns int) *extractState {
@@ -291,7 +301,7 @@ func newExtractState(scopes []string, aliases map[string]string, cbRuns int) *ex
 		}
 	}
 	return &extractState{
-		scopes:             uniqueSortedStrings(scopes),
+		scopes:             UniqueSortedStrings(scopes),
 		cloudBuildRuns:     cbRuns,
 		projIdx:            projIdx,
 		inScopeProjects:    make(map[string]bool),
@@ -299,6 +309,7 @@ func newExtractState(scopes []string, aliases map[string]string, cbRuns int) *ex
 		folders:            make(map[string]FolderNode),
 		projects:           make(map[string]ProjectNode),
 		enabledServices:    make(map[string]map[string]bool),
+		seenAssets:         make(map[string]struct{}),
 		suppressed:         make(map[string]int),
 		foldedCounts:       make(map[string]map[string]int),
 		foldedExternalURIs: make(map[string][]string),
@@ -314,7 +325,7 @@ func newExtractState(scopes []string, aliases map[string]string, cbRuns int) *ex
 		cbTriggerless:      make(map[string]int),
 		gkeResolvedNEGs:    make(map[string]bool),
 		vpcPeers:           make(map[string]map[string]bool),
-		psaTenants:         make(map[string]string),
+		psaTenants:         make(map[string][]string),
 		psaProjectSet:      make(map[string]bool),
 		subnetToVPC:        make(map[string]string),
 		connectorToVPC:     make(map[string]string),
@@ -346,6 +357,7 @@ func Extract(ctx context.Context, clients *Clients, opts ExtractOptions) (*Facts
 	if err := st.collectCAI(ctx, clients); err != nil {
 		return nil, err
 	}
+	st.seenAssets = nil
 
 	// 2. Re-canonicalize with complete projIdx, reconcile active revisions, fold counts.
 	st.reconcilePostCAI()
@@ -355,6 +367,7 @@ func Extract(ctx context.Context, clients *Clients, opts ExtractOptions) (*Facts
 	// 3. Suppress GKE node infra and index VPC/PSA peering, private IPs, and Cloud Run hosts.
 	st.suppressGKENodeInfra()
 	st.indexVPCAndPrivateIPs()
+	st.backfillSubnetVPC()
 	st.indexCloudRunHosts()
 
 	// 4. Resolve GKE (ConfigMap refs, Workload Identity, Service->Workload, LB->NEG->Service, Ingress).
@@ -401,8 +414,6 @@ func (st *extractState) putEdge(e FactEdge) {
 		return
 	}
 	e.ID = EdgeID(e.Kind, e.FromURI, e.ToURI, e.Detail)
-	st.edgeMu.Lock()
-	defer st.edgeMu.Unlock()
 	if i, seen := st.edgeIdx[e.ID]; seen {
 		st.edges[i].Heuristic = st.edges[i].Heuristic && e.Heuristic
 		return
@@ -529,22 +540,15 @@ func (st *extractState) collectCAIIAMPolicyScope(ctx context.Context, clients *C
 }
 
 func listCAIPage(ctx context.Context, clients *Clients, req *assetpb.ListAssetsRequest) (*assetpb.ListAssetsResponse, error) {
-	var resp *assetpb.ListAssetsResponse
-	err := retryOnRateLimit(ctx, clients.retryBackoff, func() error {
-		if err := waitLimiter(ctx, clients.CAILimiter); err != nil {
-			return err
-		}
-		var callErr error
-		resp, callErr = clients.Asset.ListAssets(ctx, req)
-		return callErr
+	return doRateLimited(ctx, clients.CAILimiter, clients.retryBackoff, func() (*assetpb.ListAssetsResponse, error) {
+		return clients.Asset.ListAssets(ctx, req)
 	})
-	return resp, err
 }
 
 func (st *extractState) handleCAIScopeError(err error, quotaProject, scope, source, contentLabel string) (degraded bool, fatalErr error) {
 	var targetID, targetNum string
 	if rawProj, ok := strings.CutPrefix(scope, prefixProjects); ok {
-		if isNumeric(rawProj) {
+		if IsAllDigits(rawProj) {
 			targetNum = rawProj
 			if mapped := mapProject(rawProj, st.projIdx); mapped != rawProj {
 				targetID = mapped
@@ -617,14 +621,42 @@ func extractServiceAccountMembers(members []string) []string {
 			out = append(out, email)
 		}
 	}
-	slices.Sort(out)
-	return out
+	return UniqueSortedStrings(out)
 }
 
 func isSubnetAttachmentRole(role string) bool {
-	return role == "roles/compute.networkUser" ||
-		strings.Contains(role, "networkUser") ||
+	return strings.Contains(role, "networkUser") ||
 		strings.Contains(role, "compute.subnetworks.use")
+}
+
+func (st *extractState) isDuplicateAsset(assetType, rawName, canonURI string) bool {
+	if rawName == "" && canonURI == "" {
+		return false
+	}
+	if st.seenAssets == nil {
+		st.seenAssets = make(map[string]struct{})
+	}
+	rawKey := ""
+	if rawName != "" {
+		rawKey = assetType + "\x00" + rawName
+		if _, seen := st.seenAssets[rawKey]; seen {
+			return true
+		}
+	}
+	canonKey := ""
+	if canonURI != "" {
+		canonKey = assetType + "\x00" + canonURI
+		if _, seen := st.seenAssets[canonKey]; seen {
+			return true
+		}
+	}
+	if rawKey != "" {
+		st.seenAssets[rawKey] = struct{}{}
+	}
+	if canonKey != "" {
+		st.seenAssets[canonKey] = struct{}{}
+	}
+	return false
 }
 
 func (st *extractState) ingestAsset(asset *assetpb.Asset) {
@@ -644,6 +676,10 @@ func (st *extractState) ingestAsset(asset *assetpb.Asset) {
 	}
 
 	canonURI := CanonicalizeAIP122(rawName, st.projIdx)
+	if st.isDuplicateAsset(assetType, rawName, canonURI) {
+		return
+	}
+
 	projID := extractProjectID(canonURI, asset.GetAncestors(), st.projIdx)
 	location := ""
 	if res != nil {
@@ -673,6 +709,7 @@ func (st *extractState) ingestAsset(asset *assetpb.Asset) {
 		labels:      extractAssetLabels(data),
 	}
 	st.expandBareSubnetAttr(rec)
+	st.expandBareVPCConnectorAttr(rec)
 
 	if isRetainedK8sAssetType(assetType) {
 		st.indexRetainedK8sAsset(rec, res, data)
@@ -701,46 +738,26 @@ func (st *extractState) ingestHierarchyAsset(assetType, rawName string, res *ass
 }
 
 func (st *extractState) ingestFoldedOrPlumbingAsset(canonURI, assetType, projID, location string, res *assetpb.Resource, data *structpb.Struct) bool {
+	if countKey, ok := bqFoldedChildCounts[assetType]; ok {
+		st.suppressed[assetType]++
+		st.foldBigQueryChild(canonURI, countKey, data)
+		return true
+	}
+	if spec, ok := simpleFoldedCounters[assetType]; ok {
+		st.suppressed[assetType]++
+		if parent, matched := truncateBeforeAny(canonURI, spec.markers...); matched {
+			st.addFoldCount(parent, spec.attrKey)
+		}
+		return true
+	}
+	return st.ingestSpecializedFoldedOrPlumbing(canonURI, assetType, projID, location, res, data)
+}
+
+func (st *extractState) ingestSpecializedFoldedOrPlumbing(canonURI, assetType, projID, location string, res *assetpb.Resource, data *structpb.Struct) bool {
 	switch assetType {
 	case "cloudbuild.googleapis.com/Build":
 		st.suppressed[assetType]++
 		st.ingestCloudBuildRun(canonURI, projID, data)
-		return true
-	case "bigquery.googleapis.com/Table":
-		st.suppressed[assetType]++
-		st.foldBigQueryChild(canonURI, "table_count", data)
-		return true
-	case "bigquery.googleapis.com/Routine":
-		st.suppressed[assetType]++
-		st.foldBigQueryChild(canonURI, "routine_count", data)
-		return true
-	case "bigquery.googleapis.com/Model":
-		st.suppressed[assetType]++
-		st.foldBigQueryChild(canonURI, "model_count", data)
-		return true
-	case "artifactregistry.googleapis.com/DockerImage":
-		st.suppressed[assetType]++
-		st.addFoldCount(parentArtifactRepoURI(canonURI), "image_count")
-		return true
-	case "artifactregistry.googleapis.com/Package":
-		st.suppressed[assetType]++
-		st.addFoldCount(parentArtifactRepoURI(canonURI), "package_count")
-		return true
-	case "artifactregistry.googleapis.com/Version":
-		st.suppressed[assetType]++
-		st.addFoldCount(parentArtifactRepoURI(canonURI), "version_count")
-		return true
-	case "spanner.googleapis.com/Database":
-		st.suppressed[assetType]++
-		st.addFoldCount(parentBeforeSegment(canonURI, "/databases/"), "database_count")
-		return true
-	case "bigtableadmin.googleapis.com/Cluster":
-		st.suppressed[assetType]++
-		st.addFoldCount(parentBeforeSegment(canonURI, segClusters), "cluster_count")
-		return true
-	case "bigtableadmin.googleapis.com/Table":
-		st.suppressed[assetType]++
-		st.addFoldCount(parentBeforeSegment(canonURI, "/tables/"), "table_count")
 		return true
 	case "container.googleapis.com/NodePool":
 		st.suppressed[assetType]++
@@ -789,7 +806,7 @@ func (st *extractState) ingestFoldedOrPlumbingAsset(canonURI, assetType, projID,
 		"analyticshub.googleapis.com/Listing",
 		"dataplex.googleapis.com/Asset":
 		st.suppressed[assetType]++
-		st.ingestAbsorbedRecord(canonURI, assetType, projID, location, data)
+		st.ingestAbsorbedRecord(canonURI, assetType, projID, data)
 		return true
 	}
 	if IsPlumbingAssetType(assetType) {
@@ -824,6 +841,16 @@ func (st *extractState) expandBareSubnetAttr(rec *ingestedAsset) {
 	}
 }
 
+func (st *extractState) expandBareVPCConnectorAttr(rec *ingestedAsset) {
+	conn := getAttrString(rec.attrs, "vpc_connector")
+	if conn == "" || strings.Contains(conn, "/") {
+		return
+	}
+	if expanded := resolveVPCConnectorURI(conn, rec.projectID, rec.location, st.projIdx); expanded != "" {
+		rec.attrs["vpc_connector"] = expanded
+	}
+}
+
 func (st *extractState) indexRetainedK8sAsset(rec *ingestedAsset, res *assetpb.Resource, data *structpb.Struct) {
 	clusterURI := extractGKEClusterURI(rec.uri, res.GetParent(), st.projIdx)
 	ns := extractK8sNamespace(rec.uri, data)
@@ -841,13 +868,6 @@ func (st *extractState) indexRetainedK8sAsset(rec *ingestedAsset, res *assetpb.R
 	case "networking.k8s.io/Ingress":
 		st.gke.indexK8sIngress(rec.uri, clusterURI, ns, rec.projectID, data)
 	}
-}
-
-func parentBeforeSegment(uri, marker string) string {
-	if idx := strings.Index(uri, marker); idx > 0 {
-		return uri[:idx]
-	}
-	return ""
 }
 
 func (st *extractState) ingestCloudBuildRun(canonURI, projID string, data *structpb.Struct) {
@@ -872,6 +892,11 @@ func (st *extractState) ingestCloudBuildRun(canonURI, projID string, data *struc
 		h = &cbBuildMinHeap{}
 		heap.Init(h)
 		st.cbHeaps[key] = h
+	}
+	for _, existing := range *h {
+		if existing.uri == item.uri {
+			return
+		}
 	}
 	limit := st.cloudBuildRuns
 	if triggerID == "" {
@@ -900,9 +925,9 @@ func parseBuildTime(data *structpb.Struct) time.Time {
 }
 
 func (st *extractState) ingestOrganization(rawName string, data *structpb.Struct) {
-	orgID := shortResourceName(rawName)
+	orgID := ShortResourceName(rawName)
 	if orgID == "" {
-		orgID = shortResourceName(getStringField(data, "name"))
+		orgID = ShortResourceName(getStringField(data, "name"))
 	}
 	if orgID == "" {
 		return
@@ -916,9 +941,9 @@ func (st *extractState) ingestOrganization(rawName string, data *structpb.Struct
 }
 
 func (st *extractState) ingestFolder(rawName string, res *assetpb.Resource, data *structpb.Struct, ancestors []string) {
-	folderID := shortResourceName(rawName)
+	folderID := ShortResourceName(rawName)
 	if folderID == "" {
-		folderID = shortResourceName(getStringField(data, "name"))
+		folderID = ShortResourceName(getStringField(data, "name"))
 	}
 	if folderID == "" {
 		return
@@ -957,9 +982,9 @@ func (st *extractState) ingestProject(rawName string, data *structpb.Struct, anc
 		p.IsPSATenant = true
 		st.psaProjectSet[p.ProjectID] = true
 	}
-	existing := st.projects[p.ProjectID]
-	p.SharedVPCHostProject = existing.SharedVPCHostProject
-	p.IsPSATenant = p.IsPSATenant || existing.IsPSATenant
+	if existing, ok := st.projects[p.ProjectID]; ok {
+		p = mergeProjectNodes(p, existing)
+	}
 	st.projects[p.ProjectID] = p
 	st.inScopeProjects[p.ProjectID] = true
 	if p.ProjectNumber != "" {
@@ -969,7 +994,7 @@ func (st *extractState) ingestProject(rawName string, data *structpb.Struct, anc
 
 func populateProjectIdentity(p *ProjectNode, rawName string, projIdx map[string]string) {
 	if p.ProjectNumber == "" {
-		if last := shortResourceName(rawName); isNumeric(last) {
+		if last := ShortResourceName(rawName); IsAllDigits(last) {
 			p.ProjectNumber = last
 		} else if p.ProjectID == "" {
 			p.ProjectID = last
@@ -1005,7 +1030,7 @@ func (st *extractState) ingestEnabledService(rawName string, data *structpb.Stru
 	}
 	canon := CanonicalizeAIP122(rawName, st.projIdx)
 	projID := extractProjectID(canon, ancestors, st.projIdx)
-	svcName := shortResourceName(canon)
+	svcName := ShortResourceName(canon)
 	if cfg := getStructField(data, "config"); cfg != nil {
 		if n := getStringField(cfg, "name"); n != "" {
 			svcName = n
@@ -1039,8 +1064,8 @@ func (st *extractState) addFoldedExternalURI(dsURI, u string) {
 }
 
 func (st *extractState) foldBigQueryChild(canonURI, countKey string, data *structpb.Struct) {
-	dsURI := parentBigQueryDatasetURI(canonURI)
-	if dsURI == "" {
+	dsURI, ok := truncateBeforeAny(canonURI, "/tables/", "/routines/", "/models/")
+	if !ok {
 		return
 	}
 	st.addFoldCount(dsURI, countKey)
@@ -1092,61 +1117,36 @@ func normalizeBigQueryConnectionURI(conn string, projIdx map[string]string) stri
 			return "//bigqueryconnection.googleapis.com/projects/" + mapProject(parts[0], projIdx) + segLocations + parts[1] + "/connections/" + parts[2]
 		}
 	}
-	return CanonicalizeAIP122WithService(s, "bigqueryconnection.googleapis.com", projIdx)
+	return CanonicalizeAIP122WithService(s, svcBigQueryConnection, projIdx)
 }
 
 func (st *extractState) foldCloudRunRevision(canonURI, projID string, data *structpb.Struct) {
 	rev := &revisionSummary{uri: canonURI}
 	if data != nil {
+		loc := extractLocationFromURI(canonURI)
 		spec := getStructField(data, "spec")
-		st.extractCloudRunRevisionMeta(rev, canonURI, projID, data, getStructField(data, "metadata"))
+		meta := getStructField(data, "metadata")
+		st.extractCloudRunRevisionAnnotations(rev, projID, loc, getStructField(meta, "annotations"))
+		st.extractCloudRunRevisionAnnotations(rev, projID, loc, getStructField(data, "annotations"))
 		rev.serviceAccount = getStringField(data, "serviceAccount")
 		if rev.serviceAccount == "" && spec != nil {
 			rev.serviceAccount = getStringField(spec, "serviceAccountName")
 		}
-		st.extractCloudRunRevisionVPC(rev, getStructField(data, "vpcAccess"))
-		extractContainerAndInitRefs(data, projID, st.projIdx, &rev.envRefs, &rev.secretRefs, &rev.cloudSQLInstances, nil)
+		st.extractCloudRunRevisionVPC(rev, projID, loc, getStructField(data, "vpcAccess"))
+		extractContainerAndInitRefs(data, projID, st.projIdx, true, &rev.envRefs, &rev.secretRefs, &rev.cloudSQLInstances, nil)
 		if spec != nil {
-			extractContainerAndInitRefs(spec, projID, st.projIdx, &rev.envRefs, &rev.secretRefs, &rev.cloudSQLInstances, nil)
+			extractContainerAndInitRefs(spec, projID, st.projIdx, true, &rev.envRefs, &rev.secretRefs, &rev.cloudSQLInstances, nil)
 		}
 	}
 	st.revisions[canonURI] = rev
 }
 
-func buildCloudRunServiceURI(projID, location, svcName string) string {
-	if projID == "" || location == "" || svcName == "" {
-		return ""
-	}
-	return prefixRunProjects + projID + segLocations + location + segServices + svcName
-}
-
-func (st *extractState) extractCloudRunRevisionMeta(rev *revisionSummary, canonURI, projID string, data, meta *structpb.Struct) {
-	loc := extractLocationFromURI(canonURI)
-	if svcName := getStringField(getStructField(meta, "labels"), "serving.knative.dev/service"); svcName != "" {
-		rev.parentURI = buildCloudRunServiceURI(projID, loc, svcName)
-	}
-	st.extractCloudRunRevisionAnnotations(rev, getStructField(meta, "annotations"))
-	st.extractCloudRunRevisionAnnotations(rev, getStructField(data, "annotations"))
-	if rev.parentURI != "" {
-		return
-	}
-	svc := getStringField(data, "service")
-	if svc == "" {
-		return
-	}
-	if strings.Contains(svc, "/") {
-		rev.parentURI = CanonicalizeAIP122WithService(svc, svcRun, st.projIdx)
-		return
-	}
-	rev.parentURI = buildCloudRunServiceURI(projID, loc, svc)
-}
-
-func (st *extractState) extractCloudRunRevisionAnnotations(rev *revisionSummary, ann *structpb.Struct) {
+func (st *extractState) extractCloudRunRevisionAnnotations(rev *revisionSummary, projID, loc string, ann *structpb.Struct) {
 	if ann == nil {
 		return
 	}
 	if conn := getStringField(ann, "run.googleapis.com/vpc-access-connector"); conn != "" {
-		rev.vpcConnector = CanonicalizeAIP122WithService(conn, svcVPCAccess, st.projIdx)
+		rev.vpcConnector = resolveVPCConnectorURI(conn, projID, loc, st.projIdx)
 	}
 	netRaw, subRaw := parseRunNetworkInterfacesAnnotation(getStringField(ann, "run.googleapis.com/network-interfaces"))
 	if rev.networkURI == "" && netRaw != "" {
@@ -1160,12 +1160,12 @@ func (st *extractState) extractCloudRunRevisionAnnotations(rev *revisionSummary,
 	}
 }
 
-func (st *extractState) extractCloudRunRevisionVPC(rev *revisionSummary, vpc *structpb.Struct) {
+func (st *extractState) extractCloudRunRevisionVPC(rev *revisionSummary, projID, loc string, vpc *structpb.Struct) {
 	if vpc == nil {
 		return
 	}
 	if conn := getStringField(vpc, "connector"); conn != "" {
-		rev.vpcConnector = CanonicalizeAIP122WithService(conn, svcVPCAccess, st.projIdx)
+		rev.vpcConnector = resolveVPCConnectorURI(conn, projID, loc, st.projIdx)
 	}
 	for _, nicVal := range getListField(vpc, "networkInterfaces") {
 		nic := nicVal.GetStructValue()
@@ -1192,7 +1192,6 @@ func canonicalizeComputePathIfSlash(raw string, projIdx map[string]string) strin
 
 func (st *extractState) foldAppEngineVersion(canonURI string, data *structpb.Struct) {
 	rev := &revisionSummary{uri: canonURI}
-	rev.parentURI = parentBeforeSegment(canonURI, "/versions/")
 	if data != nil {
 		rev.serviceAccount = getStringField(data, "serviceAccount")
 		if name := getStringField(getStructField(data, "vpcAccessConnector"), "name"); name != "" {
@@ -1306,12 +1305,11 @@ func (st *extractState) ingestURLMapRouteRule(lb *lbIntermediate, rr *structpb.S
 	}
 }
 
-func (st *extractState) ingestAbsorbedRecord(canonURI, assetType, projID, location string, data *structpb.Struct) {
+func (st *extractState) ingestAbsorbedRecord(canonURI, assetType, projID string, data *structpb.Struct) {
 	rec := &absorbedRecord{
 		uri:       canonURI,
 		assetType: assetType,
 		projectID: projID,
-		location:  location,
 	}
 	switch assetType {
 	case "compute.googleapis.com/VpnTunnel":
@@ -1331,23 +1329,31 @@ func (st *extractState) ingestAbsorbedRecord(canonURI, assetType, projID, locati
 			rec.vpc = CanonicalizeAIP122WithService(vpc, svcCompute, st.projIdx)
 		}
 	case "alloydb.googleapis.com/Instance":
-		rec.parentURI = parentBeforeSegment(canonURI, segInstances)
+		if p, ok := truncateBeforeAny(canonURI, segInstances); ok {
+			rec.parentURI = p
+		}
 		rec.privateIP = parsePrivateIPv4(getStringField(data, "ipAddress"))
 	case "aiplatform.googleapis.com/FeatureView":
-		rec.parentURI = parentBeforeSegment(canonURI, "/featureViews/")
+		if p, ok := truncateBeforeAny(canonURI, "/featureViews/"); ok {
+			rec.parentURI = p
+		}
 		rec.bqSourceURI = getStringField(getStructField(data, "bigQuerySource"), "uri")
 	case "analyticshub.googleapis.com/Listing":
-		rec.parentURI = parentBeforeSegment(canonURI, "/listings/")
+		if p, ok := truncateBeforeAny(canonURI, "/listings/"); ok {
+			rec.parentURI = p
+		}
 		rec.bqSourceURI = getStringField(getStructField(data, "bigqueryDataset"), "dataset")
 	case "dataplex.googleapis.com/Asset":
-		rec.parentURI = parentBeforeSegment(canonURI, "/zones/")
+		if p, ok := truncateBeforeAny(canonURI, "/zones/"); ok {
+			rec.parentURI = p
+		}
 		rec.resourceSpecName = getStringField(getStructField(data, "resourceSpec"), "name")
 	}
 	st.absorbed[canonURI] = rec
 }
 
 func (st *extractState) populateNCCSpokeRecord(rec *absorbedRecord, data *structpb.Struct) {
-	rec.hub = CanonicalizeAIP122WithService(getStringField(data, "hub"), "networkconnectivity.googleapis.com", st.projIdx)
+	rec.hub = CanonicalizeAIP122WithService(getStringField(data, "hub"), svcNetworkConnectivity, st.projIdx)
 	if rec.hub != "" {
 		st.addFoldCount(rec.hub, "spoke_count")
 	}
@@ -1372,1510 +1378,6 @@ func (st *extractState) populateDatastreamProfileRecord(rec *absorbedRecord, dat
 			appendUnique(&rec.hostnames, h)
 		}
 	}
-}
-
-func (rec *ingestedAsset) addRef(target, defaultSvc, direction, detail, kind string) {
-	trimmed := strings.TrimSpace(target)
-	if trimmed == "" {
-		return
-	}
-	rec.outboundRefs = append(rec.outboundRefs, structuralRef{
-		targetURI:  trimmed,
-		defaultSvc: defaultSvc,
-		direction:  direction,
-		detail:     detail,
-		kind:       kind,
-	})
-}
-
-func (rec *ingestedAsset) addOutRef(target, defaultSvc, detail, kind string) {
-	rec.addRef(target, defaultSvc, "out", detail, kind)
-}
-
-func (rec *ingestedAsset) addInRef(source, defaultSvc, detail, kind string) {
-	rec.addRef(source, defaultSvc, "in", detail, kind)
-}
-
-type metadataExtractor func(*extractState, *ingestedAsset, *structpb.Struct)
-
-var retainedMetadataExtractors = map[string]metadataExtractor{
-	"compute.googleapis.com/Network":                     extractNetworkMetadata,
-	assetTypeSubnetwork:                                  extractVPCParentMetadata,
-	"compute.googleapis.com/Instance":                    extractComputeInstanceMetadata,
-	"compute.googleapis.com/ForwardingRule":              extractForwardingRuleMetadata,
-	"compute.googleapis.com/GlobalForwardingRule":        extractForwardingRuleMetadata,
-	"compute.googleapis.com/Router":                      extractRouterMetadata,
-	"compute.googleapis.com/VpnGateway":                  extractVPCParentMetadata,
-	"compute.googleapis.com/TargetVpnGateway":            extractTargetVpnGatewayMetadata,
-	"compute.googleapis.com/InterconnectAttachment":      extractInterconnectMetadata,
-	"compute.googleapis.com/ServiceAttachment":           extractServiceAttachmentMetadata,
-	"container.googleapis.com/Cluster":                   extractGKEClusterMetadata,
-	"sqladmin.googleapis.com/Instance":                   extractSQLInstanceMetadata,
-	"alloydb.googleapis.com/Cluster":                     extractVPCParentMetadata,
-	"redis.googleapis.com/Instance":                      extractRedisInstanceMetadata,
-	"redis.googleapis.com/Cluster":                       extractRedisClusterMetadata,
-	"memcache.googleapis.com/Instance":                   extractMemcacheMetadata,
-	"file.googleapis.com/Instance":                       extractFilestoreMetadata,
-	"cloudbuild.googleapis.com/BuildTrigger":             extractBuildTriggerMetadata,
-	assetTypeRunService:                                  extractCloudRunServiceMetadata,
-	assetTypeRunJob:                                      extractCloudRunJobMetadata,
-	assetTypeRunWorkerPool:                               extractCloudRunWorkerPoolMetadata,
-	"cloudfunctions.googleapis.com/CloudFunction":        extractCloudFunctionMetadata,
-	"appengine.googleapis.com/Service":                   extractAppEngineServiceMetadata,
-	"pubsub.googleapis.com/Subscription":                 extractPubSubSubMetadata,
-	"eventarc.googleapis.com/Trigger":                    extractEventarcTriggerMetadata,
-	"cloudtasks.googleapis.com/Queue":                    extractCloudTasksQueueMetadata,
-	"cloudscheduler.googleapis.com/Job":                  extractSchedulerJobMetadata,
-	"workflows.googleapis.com/Workflow":                  extractWorkflowMetadata,
-	"storagetransfer.googleapis.com/TransferJob":         extractStorageTransferMetadata,
-	"bigquerydatatransfer.googleapis.com/TransferConfig": extractBQDTMetadata,
-	"bigqueryconnection.googleapis.com/Connection":       extractBQConnectionMetadata,
-	"datastream.googleapis.com/Stream":                   extractDatastreamStreamMetadata,
-	"dataproc.googleapis.com/Cluster":                    extractDataprocClusterMetadata,
-	"dataproc.googleapis.com/Batch":                      extractDataprocBatchMetadata,
-	"metastore.googleapis.com/Service":                   extractMetastoreMetadata,
-	"composer.googleapis.com/Environment":                extractComposerMetadata,
-	"dataform.googleapis.com/Repository":                 extractDataformMetadata,
-	"discoveryengine.googleapis.com/Engine":              extractDiscoveryEngineMetadata,
-	"discoveryengine.googleapis.com/DataStore":           extractDiscoveryDataStoreMetadata,
-	"dialogflow.googleapis.com/Agent":                    extractDialogflowMetadata,
-	"aiplatform.googleapis.com/ReasoningEngine":          extractReasoningEngineMetadata,
-	assetTypeServiceAccount:                              extractServiceAccountMetadata,
-	"cloudkms.googleapis.com/CryptoKey":                  extractCryptoKeyMetadata,
-}
-
-func (st *extractState) extractRetainedMetadata(rec *ingestedAsset, data *structpb.Struct) {
-	if data == nil {
-		return
-	}
-	if kms := getAttrString(rec.attrs, "kms_key_uri"); kms != "" {
-		rec.addOutRef(kms, svcCloudKMS, "cmek", "")
-	}
-	if fn, ok := retainedMetadataExtractors[rec.assetType]; ok {
-		fn(st, rec, data)
-	}
-}
-
-func extractNetworkMetadata(_ *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	for _, pVal := range getListField(data, "peerings") {
-		if p := pVal.GetStructValue(); p != nil {
-			rec.vpcPeerings = append(rec.vpcPeerings, vpcPeeringInfo{
-				name:    getStringField(p, "name"),
-				network: getStringField(p, "network"),
-				state:   getStringField(p, "state"),
-			})
-		}
-	}
-}
-
-func extractVPCParentMetadata(_ *extractState, rec *ingestedAsset, _ *structpb.Struct) {
-	if vpc := getAttrString(rec.attrs, "vpc"); vpc != "" {
-		rec.parentURI = vpc
-	}
-}
-
-func extractTargetVpnGatewayMetadata(st *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	extractVPCParentMetadata(st, rec, data)
-	for _, fr := range getStringListField(data, "forwardingRules") {
-		rec.addInRef(fr, svcCompute, "vpn.forwarding_rule", "")
-	}
-}
-
-func setNetworkParentURI(rec *ingestedAsset) {
-	if rec.parentURI != "" &&
-		!strings.HasPrefix(rec.parentURI, prefixCRMProjects) &&
-		!strings.HasPrefix(rec.parentURI, prefixProjects) {
-		return
-	}
-	if sub := getAttrString(rec.attrs, "subnet"); strings.HasPrefix(sub, "//") {
-		rec.parentURI = sub
-	} else if vpc := getAttrString(rec.attrs, "vpc"); strings.HasPrefix(vpc, "//") {
-		rec.parentURI = vpc
-	}
-}
-
-func extractComputeInstanceMetadata(_ *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	// Preserve only non-sensitive short structural VM metadata keys (cluster-name, created-by).
-	for _, itVal := range getListField(getStructField(data, "metadata"), "items") {
-		it := itVal.GetStructValue()
-		k := getStringField(it, "key")
-		if k == "cluster-name" || k == "created-by" {
-			if rec.computeMetadata == nil {
-				rec.computeMetadata = make(map[string]string)
-			}
-			rec.computeMetadata[k] = getStringField(it, "value")
-		}
-	}
-	for _, nicVal := range getListField(data, "networkInterfaces") {
-		if ip := parsePrivateIPv4(getStringField(nicVal.GetStructValue(), "networkIP")); ip != "" {
-			appendUnique(&rec.privateIPs, ip)
-		}
-	}
-	if sub := getAttrString(rec.attrs, "subnet"); strings.HasPrefix(sub, "//") {
-		rec.parentURI = sub
-	} else if vpc := getAttrString(rec.attrs, "vpc"); strings.HasPrefix(vpc, "//") {
-		rec.parentURI = vpc
-	}
-}
-
-func extractForwardingRuleMetadata(st *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	if tgt := getStringField(data, "target"); tgt != "" {
-		rec.frTarget = CanonicalizeAIP122WithService(tgt, svcCompute, st.projIdx)
-	}
-	if bs := getStringField(data, "backendService"); bs != "" {
-		rec.frBackendSvc = CanonicalizeAIP122WithService(bs, svcCompute, st.projIdx)
-	}
-	if ip := parsePrivateIPv4(getStringField(data, "IPAddress")); ip != "" {
-		scheme := strings.ToUpper(getStringField(data, "loadBalancingScheme"))
-		if scheme == "" || strings.HasPrefix(scheme, "INTERNAL") {
-			appendUnique(&rec.privateIPs, ip)
-		}
-	}
-}
-
-func extractRouterMetadata(_ *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	for _, ifVal := range getListField(data, "interfaces") {
-		iface := ifVal.GetStructValue()
-		rec.addOutRef(getStringField(iface, "linkedVpnTunnel"), svcCompute, "router.vpn", "")
-		rec.addOutRef(getStringField(iface, "linkedInterconnectAttachment"), svcCompute, "router.interconnect", "")
-	}
-	if vpc := getAttrString(rec.attrs, "vpc"); vpc != "" {
-		rec.parentURI = vpc
-	}
-}
-
-func extractInterconnectMetadata(_ *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	rec.addInRef(getStringField(data, "router"), svcCompute, "interconnect.router", "")
-}
-
-func extractServiceAttachmentMetadata(_ *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	rec.addOutRef(getStringField(data, "targetService"), svcCompute, "psc.target", "")
-}
-
-func extractGKEClusterMetadata(st *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	if sub := getAttrString(rec.attrs, "subnet"); strings.HasPrefix(sub, "//") {
-		rec.parentURI = sub
-	} else if vpc := getAttrString(rec.attrs, "vpc"); strings.HasPrefix(vpc, "//") {
-		rec.parentURI = vpc
-	}
-	addIGURLs := func(src *structpb.Struct) {
-		for _, ig := range getStringListField(src, "instanceGroupUrls") {
-			appendUniqueMap(st.gke.clusterIGURLs, rec.uri, CanonicalizeAIP122WithService(ig, svcCompute, st.projIdx))
-		}
-	}
-	addIGURLs(data)
-	for _, npVal := range getListField(data, "nodePools") {
-		addIGURLs(npVal.GetStructValue())
-	}
-}
-
-func extractSQLInstanceMetadata(_ *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	if vpc := getAttrString(rec.attrs, "vpc"); vpc != "" {
-		rec.parentURI = vpc
-	}
-	rec.addOutRef(getStringField(data, "masterInstanceName"), "sqladmin.googleapis.com", "replica_of", "cloudsql")
-	for _, ipVal := range getListField(data, "ipAddresses") {
-		m := ipVal.GetStructValue()
-		typ := strings.ToUpper(getStringField(m, "type"))
-		if typ != "" && typ != "PRIVATE" {
-			continue
-		}
-		if ip := parsePrivateIPv4(getStringField(m, "ipAddress")); ip != "" {
-			appendUnique(&rec.privateIPs, ip)
-		}
-	}
-}
-
-func extractRedisInstanceMetadata(_ *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	if vpc := getAttrString(rec.attrs, "vpc"); vpc != "" {
-		rec.parentURI = vpc
-	}
-	if ip := parsePrivateIPv4(getStringField(data, "host")); ip != "" {
-		appendUnique(&rec.privateIPs, ip)
-	}
-	if ip := parsePrivateIPv4(getStringField(data, "readEndpoint")); ip != "" {
-		appendUnique(&rec.privateIPs, ip)
-	}
-}
-
-func extractRedisClusterMetadata(_ *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	if vpc := getAttrString(rec.attrs, "vpc"); vpc != "" {
-		rec.parentURI = vpc
-	}
-	for _, epVal := range getListField(data, "discoveryEndpoints") {
-		if ip := parsePrivateIPv4(getStringField(epVal.GetStructValue(), "address")); ip != "" {
-			appendUnique(&rec.privateIPs, ip)
-		}
-	}
-}
-
-func extractMemcacheMetadata(_ *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	if vpc := getAttrString(rec.attrs, "vpc"); vpc != "" {
-		rec.parentURI = vpc
-	}
-	if ip := parsePrivateIPv4(getStringField(data, "discoveryEndpoint")); ip != "" {
-		appendUnique(&rec.privateIPs, ip)
-	}
-	for _, nVal := range getListField(data, "memcacheNodes") {
-		if ip := parsePrivateIPv4(getStringField(nVal.GetStructValue(), "host")); ip != "" {
-			appendUnique(&rec.privateIPs, ip)
-		}
-	}
-}
-
-func extractFilestoreMetadata(_ *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	if vpc := getAttrString(rec.attrs, "vpc"); vpc != "" {
-		rec.parentURI = vpc
-	}
-	for _, nVal := range getListField(data, "networks") {
-		for _, rawIP := range getStringListField(nVal.GetStructValue(), "ipAddresses") {
-			if ip := parsePrivateIPv4(rawIP); ip != "" {
-				appendUnique(&rec.privateIPs, ip)
-			}
-		}
-	}
-}
-
-func extractBuildTriggerMetadata(st *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	rec.cbTriggerID = strings.TrimSpace(getStringField(data, "id"))
-	if rec.cbTriggerID == "" {
-		rec.cbTriggerID = shortResourceName(rec.uri)
-	}
-	st.cbTriggers[cbHeapKey{projectID: rec.projectID, triggerID: rec.cbTriggerID}] = rec.uri
-	extractCloudBuildTriggerStruct(rec, data, st.projIdx)
-}
-
-func extractCloudRunServiceMetadata(st *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	urls := append(
-		[]string{getStringField(getStructField(data, "status"), "url"), getStringField(data, "uri")},
-		getStringListField(data, "urls")...,
-	)
-	for _, u := range urls {
-		if su := SanitizeURL(u); su != "" {
-			appendUnique(&rec.runURLs, su)
-		}
-	}
-	rec.runLatestReady = getStringField(getStructField(data, "status"), "latestReadyRevisionName")
-	if rec.runLatestReady == "" {
-		rec.runLatestReady = getStringField(data, "latestReadyRevision")
-	}
-	rec.runTraffic = extractCloudRunTraffic(data)
-	extractCloudRunTemplateRefs(rec, getStructField(data, "template"), getStructField(getStructField(data, "spec"), "template"), st.projIdx)
-	setNetworkParentURI(rec)
-}
-
-func extractCloudRunTraffic(data *structpb.Struct) []runTrafficEntry {
-	var trafficVals []*structpb.Value
-	switch {
-	case len(getListField(getStructField(data, "status"), "traffic")) > 0:
-		trafficVals = getListField(getStructField(data, "status"), "traffic")
-	case len(getListField(data, "trafficStatuses")) > 0:
-		trafficVals = getListField(data, "trafficStatuses")
-	default:
-		trafficVals = getListField(data, "traffic")
-	}
-	var out []runTrafficEntry
-	for _, tv := range trafficVals {
-		tm := tv.GetStructValue()
-		pct := getIntField(tm, "percent")
-		if tm == nil || pct <= 0 {
-			continue
-		}
-		rName := getStringField(tm, "revisionName")
-		if rName == "" {
-			rName = getStringField(tm, "revision")
-		}
-		latest := getBoolValue(tm, "latestRevision") || getStringField(tm, "type") == "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST"
-		out = append(out, runTrafficEntry{revisionName: rName, latest: latest})
-	}
-	return out
-}
-
-func extractCloudRunTemplateRefs(rec *ingestedAsset, v2Tpl, v1SpecTpl *structpb.Struct, projIdx map[string]string) {
-	var csql []string
-	extractContainerAndInitRefs(v2Tpl, rec.projectID, projIdx, &rec.envRefs, &rec.secretRefs, &csql, nil)
-	collectRunAnnotationRefs(rec, getStructField(v2Tpl, "annotations"), projIdx, &csql)
-	if v1SpecTpl != nil {
-		extractContainerAndInitRefs(getStructField(v1SpecTpl, "spec"), rec.projectID, projIdx, &rec.envRefs, &rec.secretRefs, &csql, nil)
-		collectRunAnnotationRefs(rec, getStructField(getStructField(v1SpecTpl, "metadata"), "annotations"), projIdx, &csql)
-	}
-	for _, u := range csql {
-		appendUnique(&rec.envRefs, u)
-	}
-	rec.addOutRef(getAttrString(rec.attrs, "vpc_connector"), svcVPCAccess, "vpc_connector", "")
-}
-
-func collectRunAnnotationRefs(rec *ingestedAsset, ann *structpb.Struct, projIdx map[string]string, csql *[]string) {
-	if ann == nil {
-		return
-	}
-	for _, inst := range strings.Split(getStringField(ann, "run.googleapis.com/cloudsql-instances"), ",") {
-		if uri := cloudSQLConnNameToURI(inst, projIdx); uri != "" {
-			appendUnique(csql, uri)
-		}
-	}
-	rec.addOutRef(getStringField(ann, "run.googleapis.com/vpc-access-connector"), svcVPCAccess, "vpc_connector", "")
-}
-
-func extractCloudRunJobMetadata(st *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	outer := getStructField(data, "template")
-	inner := getStructField(outer, "template")
-	execTpl := getStructField(getStructField(data, "spec"), "template")
-	taskTpl := getStructField(getStructField(execTpl, "spec"), "template")
-	var csql []string
-	extractContainerAndInitRefs(inner, rec.projectID, st.projIdx, &rec.envRefs, &rec.secretRefs, &csql, nil)
-	collectRunAnnotationRefs(rec, getStructField(outer, "annotations"), st.projIdx, &csql)
-	if execTpl != nil {
-		collectRunAnnotationRefs(rec, getStructField(getStructField(execTpl, "metadata"), "annotations"), st.projIdx, &csql)
-	}
-	if taskTpl != nil {
-		extractContainerAndInitRefs(getStructField(taskTpl, "spec"), rec.projectID, st.projIdx, &rec.envRefs, &rec.secretRefs, &csql, nil)
-		collectRunAnnotationRefs(rec, getStructField(getStructField(taskTpl, "metadata"), "annotations"), st.projIdx, &csql)
-	}
-	for _, u := range csql {
-		appendUnique(&rec.envRefs, u)
-	}
-	rec.addOutRef(getAttrString(rec.attrs, "vpc_connector"), svcVPCAccess, "vpc_connector", "")
-	setNetworkParentURI(rec)
-}
-
-func extractCloudRunWorkerPoolMetadata(st *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	extractCloudRunTemplateRefs(rec, getStructField(data, "template"), getStructField(getStructField(data, "spec"), "template"), st.projIdx)
-	setNetworkParentURI(rec)
-}
-
-func extractCloudFunctionMetadata(st *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	if u := SanitizeURL(getStringField(getStructField(data, "serviceConfig"), "uri")); u != "" {
-		appendUnique(&rec.runURLs, u)
-	}
-	if u := SanitizeURL(getStringField(getStructField(data, "httpsTrigger"), "url")); u != "" {
-		appendUnique(&rec.runURLs, u)
-	}
-	rec.addInRef(getStringField(getStructField(data, "eventTrigger"), "pubsubTopic"), svcPubSub, "event_trigger", "")
-	if sc := getStructField(data, "serviceConfig"); sc != nil {
-		extractEnvMapRefs(getStructField(sc, "environmentVariables"), st.projIdx, &rec.envRefs, &rec.secretRefs)
-		for _, field := range []string{"secretEnvironmentVariables", "secretVolumes"} {
-			for _, item := range getListField(sc, field) {
-				if sec := getStringField(item.GetStructValue(), "secret"); sec != "" {
-					appendUnique(&rec.secretRefs, normalizeSecretRef(sec, rec.projectID, st.projIdx))
-				}
-			}
-		}
-		rec.addOutRef(getStringField(sc, "vpcConnector"), svcVPCAccess, "vpc_connector", "")
-	}
-	extractEnvMapRefs(getStructField(data, "environmentVariables"), st.projIdx, &rec.envRefs, &rec.secretRefs)
-}
-
-func extractAppEngineServiceMetadata(_ *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	allocs := getStructField(getStructField(data, "split"), "allocations")
-	if allocs == nil {
-		return
-	}
-	rec.aeSplit = make(map[string]float64, len(allocs.GetFields()))
-	for verID, v := range allocs.GetFields() {
-		if frac := v.GetNumberValue(); frac > 0 {
-			rec.aeSplit[verID] = frac
-		}
-	}
-}
-
-func extractPubSubSubMetadata(_ *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	if topic := getStringField(data, "topic"); topic != "" && topic != "_deleted-topic_" {
-		rec.addInRef(topic, svcPubSub, "subscription", "")
-	}
-	rec.addOutRef(SanitizeURL(getStringField(getStructField(data, "pushConfig"), "pushEndpoint")), "", "pubsub.push", "http")
-	rec.addOutRef(getStringField(getStructField(data, "bigqueryConfig"), "table"), svcBigQuery, "pubsub.bigquery_sink", "bq_dataset")
-	rec.addOutRef(getStringField(getStructField(data, "cloudStorageConfig"), "bucket"), svcStorage, "pubsub.gcs_sink", "bucket")
-	rec.addOutRef(getStringField(getStructField(data, "deadLetterPolicy"), "deadLetterTopic"), svcPubSub, "dead_letter", "")
-}
-
-func extractEventarcTriggerMetadata(_ *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	rec.addInRef(getStringField(getStructField(getStructField(data, "transport"), "pubsub"), "topic"), svcPubSub, "eventarc.transport", "")
-	for _, efVal := range getListField(data, "eventFilters") {
-		if ef := efVal.GetStructValue(); ef != nil && getStringField(ef, "attribute") == "bucket" {
-			rec.addInRef(getStringField(ef, "value"), svcStorage, "eventarc.bucket", "bucket")
-		}
-	}
-	dst := getStructField(data, "destination")
-	if dst == nil {
-		return
-	}
-	if cr := getStructField(dst, "cloudRun"); cr != nil {
-		if svc := getStringField(cr, "service"); svc != "" {
-			reg := getStringField(cr, "region")
-			if reg == "" {
-				reg = rec.location
-			}
-			if !strings.Contains(svc, "/") && rec.projectID != "" && reg != "" {
-				svc = prefixRunProjects + rec.projectID + segLocations + reg + segServices + svc
-			}
-			rec.addOutRef(svc, svcRun, detailEventarcDest, "")
-		}
-	}
-	rec.addOutRef(getStringField(dst, "cloudFunction"), "cloudfunctions.googleapis.com", detailEventarcDest, "")
-	rec.addOutRef(getStringField(dst, "workflow"), "workflows.googleapis.com", detailEventarcDest, "")
-	rec.addOutRef(getStringField(getStructField(dst, "gke"), "cluster"), "container.googleapis.com", detailEventarcDest, "")
-}
-
-func extractCloudTasksQueueMetadata(_ *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	if uri := buildCloudTasksHTTPTargetURI(getStructField(getStructField(data, "httpTarget"), "uriOverride")); uri != "" {
-		rec.addOutRef(uri, "", "cloudtasks.http", "http")
-	}
-	aeSvc := strings.TrimSpace(getStringField(getStructField(data, "appEngineRoutingOverride"), "service"))
-	if aeSvc == "" {
-		aeSvc = strings.TrimSpace(getStringField(getStructField(getStructField(data, "appEngineHttpQueue"), "appEngineRoutingOverride"), "service"))
-	}
-	if aeSvc != "" && rec.projectID != "" {
-		rec.addOutRef("//appengine.googleapis.com/apps/"+rec.projectID+segServices+aeSvc, "appengine.googleapis.com", "cloudtasks.appengine", "")
-	}
-}
-
-func buildCloudTasksHTTPTargetURI(uo *structpb.Struct) string {
-	host := strings.TrimSpace(getStringField(uo, "host"))
-	if host == "" {
-		return ""
-	}
-	scheme := strings.ToLower(strings.TrimSpace(getStringField(uo, "scheme")))
-	if scheme != "http" && scheme != "https" {
-		scheme = "https"
-	}
-	path := strings.TrimSpace(getStringField(getStructField(uo, "pathOverride"), "path"))
-	if path != "" && !strings.HasPrefix(path, "/") {
-		path = "/" + path
-	}
-	return SanitizeURL(scheme + "://" + host + path)
-}
-
-func extractSchedulerJobMetadata(_ *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	rec.addOutRef(getStringField(getStructField(data, "pubsubTarget"), "topicName"), svcPubSub, "scheduler.pubsub", "")
-	rec.addOutRef(SanitizeURL(getStringField(getStructField(data, "httpTarget"), "uri")), "", "scheduler.http", "http")
-}
-
-func extractWorkflowMetadata(st *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	sc := getStringField(data, "sourceContents")
-	if sc == "" {
-		sc = getStringField(data, "source_contents")
-	}
-	if strings.TrimSpace(sc) == "" {
-		return
-	}
-	addExtractedRefs(sc, st.projIdx, &rec.envRefs, &rec.secretRefs)
-	extractWorkflowRunRefs(rec, sc)
-	extractWorkflowDataformRefs(rec, sc)
-	extractWorkflowBQRefs(rec, sc, st.projIdx)
-}
-
-func extractWorkflowRunRefs(rec *ingestedAsset, sc string) {
-	seenJobs := make(map[string]bool)
-	for _, m := range wfRunJobPathRe.FindAllStringSubmatch(sc, -1) {
-		addWorkflowNamedTarget(rec, seenJobs, m[1], "/jobs/", svcRun, "workflow.run_job", "run_job")
-	}
-	if strings.Contains(sc, "googleapis.run.") || strings.Contains(sc, svcRun) || strings.Contains(strings.ToLower(sc), "job_id") {
-		for _, m := range wfRunJobFieldRe.FindAllStringSubmatch(sc, -1) {
-			addWorkflowNamedTarget(rec, seenJobs, m[1], "/jobs/", svcRun, "workflow.run_job", "run_job")
-		}
-	}
-	seenSvcs := make(map[string]bool)
-	for _, m := range wfRunSvcPathRe.FindAllStringSubmatch(sc, -1) {
-		addWorkflowNamedTarget(rec, seenSvcs, m[1], segServices, svcRun, "workflow.run_service", "run_service")
-	}
-}
-
-func extractWorkflowDataformRefs(rec *ingestedAsset, sc string) {
-	if !strings.Contains(strings.ToLower(sc), "dataform") && !strings.Contains(sc, segRepositories) {
-		return
-	}
-	seen := make(map[string]bool)
-	for _, m := range wfDataformPathRe.FindAllStringSubmatch(sc, -1) {
-		addWorkflowNamedTarget(rec, seen, m[1], segRepositories, svcDataform, "workflow.dataform", "dataform_repo")
-	}
-	for _, m := range wfDataformFieldRe.FindAllStringSubmatch(sc, -1) {
-		addWorkflowNamedTarget(rec, seen, m[1], segRepositories, svcDataform, "workflow.dataform", "dataform_repo")
-	}
-}
-
-func addWorkflowNamedTarget(rec *ingestedAsset, seen map[string]bool, name, uriMarker, svc, detail, kind string) {
-	if name == "" || seen[name] {
-		return
-	}
-	seen[name] = true
-	suffix := uriMarker + name
-	if slices.ContainsFunc(rec.envRefs, func(r string) bool { return strings.HasSuffix(r, suffix) }) {
-		return
-	}
-	rec.addOutRef(name, svc, detail, kind)
-}
-
-func extractWorkflowBQRefs(rec *ingestedAsset, sc string, projIdx map[string]string) {
-	seen := make(map[string]bool)
-	addDS := func(target string) {
-		if target == "" || seen[target] {
-			return
-		}
-		seen[target] = true
-		rec.addOutRef(target, svcBigQuery, "workflow.bigquery", "bq_dataset")
-	}
-	addEnv := func(target string) { appendUnique(&rec.envRefs, target) }
-
-	addBQProjDatasetMatches(wfBQBacktick3PartRe, sc, projIdx, addDS)
-	addBQProjDatasetMatches(wfBQBacktickColonRe, sc, projIdx, addDS)
-	addBQProjDatasetMatches(wfBQProjDatasetTblRe, sc, projIdx, addEnv)
-	extractWorkflowBQ2PartAndFieldRefs(sc, projIdx, addDS, addEnv)
-}
-
-func addBQProjDatasetMatches(re *regexp.Regexp, sc string, projIdx map[string]string, add func(string)) {
-	for _, m := range re.FindAllStringSubmatch(sc, -1) {
-		if isValidExtractedBQDataset(m[1], m[2]) {
-			add(mapProject(m[1], projIdx) + "." + m[2])
-		}
-	}
-}
-
-func extractWorkflowBQ2PartAndFieldRefs(sc string, projIdx map[string]string, addDS, addEnv func(string)) {
-	for _, m := range wfBQBacktick2PartRe.FindAllStringSubmatch(sc, -1) {
-		if isValidExtractedBQDataset("", m[1]) {
-			addDS(m[1])
-		}
-		if !strings.ContainsAny(m[2], "$-") && isValidExtractedBQDataset(m[1], m[2]) {
-			addEnv(mapProject(m[1], projIdx) + "." + m[2])
-		}
-	}
-	for _, m := range wfBQDatasetFieldRe.FindAllStringSubmatch(sc, -1) {
-		if isValidExtractedBQDataset("", m[1]) {
-			addDS(m[1])
-		}
-	}
-}
-
-func isValidExtractedBQDataset(proj, ds string) bool {
-	return proj != "googleapis" && ds != "" && !excludedDatasetSuffixes[strings.ToLower(ds)]
-}
-
-func extractDataformMetadata(st *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	if grs := getStructField(data, "gitRemoteSettings"); grs != nil {
-		if sec := getStringField(grs, "authenticationTokenSecretVersion"); sec != "" {
-			appendUnique(&rec.secretRefs, normalizeSecretRef(sec, rec.projectID, st.projIdx))
-		}
-		if sshSec := getStringField(getStructField(grs, "sshAuthenticationConfig"), "userPrivateKeySecretVersion"); sshSec != "" {
-			appendUnique(&rec.secretRefs, normalizeSecretRef(sshSec, rec.projectID, st.projIdx))
-		}
-	}
-	defDB := getAttrString(rec.attrs, "default_database")
-	defSchema := getAttrString(rec.attrs, "default_schema")
-	if defSchema != "" {
-		dsRef := defSchema
-		if defDB != "" {
-			dsRef = defDB + "." + defSchema
-		}
-		rec.addOutRef(dsRef, svcBigQuery, "dataform.default_schema", "bq_dataset")
-	} else if defDB != "" {
-		appendUnique(&rec.envRefs, flagProjectPrefix+defDB)
-	}
-}
-
-func extractStorageTransferMetadata(_ *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	ts := getStructField(data, "transferSpec")
-	rec.addInRef(getStringField(getStructField(ts, "gcsDataSource"), "bucketName"), svcStorage, "transfer.source", "bucket")
-	rec.addOutRef(getStringField(getStructField(ts, "gcsDataSink"), "bucketName"), svcStorage, "transfer.sink", "bucket")
-	rec.addOutRef(getStringField(getStructField(data, "notificationConfig"), "pubsubTopic"), svcPubSub, "transfer.notification", "")
-}
-
-func extractBQDTMetadata(_ *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	rec.addOutRef(getStringField(data, "destinationDatasetId"), svcBigQuery, "bqdt.destination", "bq_dataset")
-	rec.addOutRef(getStringField(data, "notificationPubsubTopic"), svcPubSub, "bqdt.notification", "")
-}
-
-func extractBQConnectionMetadata(st *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	rec.addOutRef(getStringField(getStructField(data, "cloudSql"), "instanceId"), "sqladmin.googleapis.com", "bqconnection.cloudsql", "cloudsql")
-	if spDB := getStringField(getStructField(data, "cloudSpanner"), "database"); spDB != "" {
-		spURI := CanonicalizeAIP122WithService(spDB, "spanner.googleapis.com", st.projIdx)
-		if parent := parentBeforeSegment(spURI, "/databases/"); parent != "" {
-			spURI = parent
-		}
-		rec.addOutRef(spURI, "spanner.googleapis.com", "bqconnection.spanner", "")
-	}
-}
-
-func extractDatastreamStreamMetadata(_ *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	rec.addInRef(getStringField(getStructField(data, "sourceConfig"), "sourceConnectionProfile"), svcDatastream, "datastream.source", "")
-	rec.addOutRef(getStringField(getStructField(data, "destinationConfig"), "destinationConnectionProfile"), svcDatastream, "datastream.dest", "")
-	bqDS := getStringField(getStructField(getStructField(getStructField(data, "destinationConfig"), "bigqueryDestinationConfig"), "singleTargetDataset"), "datasetId")
-	rec.addOutRef(bqDS, svcBigQuery, "datastream.bigquery", "bq_dataset")
-}
-
-func extractDataprocClusterMetadata(_ *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	cfg := getStructField(data, "config")
-	rec.addOutRef(getStringField(cfg, "configBucket"), svcStorage, "dataproc.config_bucket", "bucket")
-	rec.addOutRef(getStringField(cfg, "tempBucket"), svcStorage, "dataproc.temp_bucket", "bucket")
-	rec.addOutRef(getStringField(getStructField(cfg, "metastoreConfig"), "dataprocMetastoreService"), "metastore.googleapis.com", "dataproc.metastore", "")
-}
-
-func extractDataprocBatchMetadata(_ *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	ms := getStringField(getStructField(getStructField(data, "environmentConfig"), "peripheralsConfig"), "metastoreService")
-	rec.addOutRef(ms, "metastore.googleapis.com", "dataproc.metastore", "")
-}
-
-func extractMetastoreMetadata(_ *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	rec.addOutRef(getStringField(data, "artifactGcsUri"), svcStorage, "metastore.artifacts", "bucket")
-}
-
-func extractComposerMetadata(st *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	cfg := getStructField(data, "config")
-	rec.addOutRef(getStringField(cfg, "gkeCluster"), "container.googleapis.com", "composer.gke", "")
-	rec.addOutRef(getStringField(cfg, "dagGcsPrefix"), svcStorage, "composer.dags", "bucket")
-	extractEnvMapRefs(getStructField(getStructField(cfg, "softwareConfig"), "envVariables"), st.projIdx, &rec.envRefs, &rec.secretRefs)
-}
-
-func extractDiscoveryEngineMetadata(_ *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	for _, dsID := range getStringListField(data, "dataStoreIds") {
-		rec.addOutRef(dsID, "discoveryengine.googleapis.com", "discovery.datastore", "datastore_id")
-	}
-}
-
-func extractDiscoveryDataStoreMetadata(_ *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	for _, u := range getStringListField(getStructField(data, "gcsSource"), "inputUris") {
-		rec.addInRef(u, svcStorage, "discovery.source", "bucket")
-	}
-	if bq := getStructField(data, "bigquerySource"); bq != nil {
-		if ds := getStringField(bq, "datasetId"); ds != "" {
-			if p := getStringField(bq, "projectId"); p != "" {
-				ds = p + "." + ds
-			}
-			rec.addInRef(ds, svcBigQuery, "discovery.source", "bq_dataset")
-		}
-	}
-}
-
-func extractDialogflowMetadata(_ *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	for _, whVal := range getListField(data, "webhooks") {
-		u := getStringField(getStructField(whVal.GetStructValue(), "genericWebService"), "uri")
-		rec.addOutRef(SanitizeURL(u), "", "dialogflow.webhook", "http")
-	}
-}
-
-func extractReasoningEngineMetadata(st *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	depSpec := getStructField(getStructField(data, "spec"), "deploymentSpec")
-	if depSpec == nil {
-		return
-	}
-	for _, eVal := range getListField(depSpec, "env") {
-		addExtractedRefs(getStringField(eVal.GetStructValue(), "value"), st.projIdx, &rec.envRefs, &rec.secretRefs)
-	}
-	for _, seVal := range getListField(depSpec, "secretEnv") {
-		if sec := getStringField(getStructField(seVal.GetStructValue(), "secretRef"), "secret"); sec != "" {
-			appendUnique(&rec.secretRefs, normalizeSecretRef(sec, rec.projectID, st.projIdx))
-		}
-	}
-}
-
-func extractServiceAccountMetadata(_ *extractState, rec *ingestedAsset, data *structpb.Struct) {
-	rec.saEmail = strings.ToLower(strings.TrimSpace(getStringField(data, "email")))
-	if rec.saEmail == "" {
-		rec.saEmail = strings.ToLower(shortResourceName(rec.uri))
-	}
-	rec.saUniqueID = strings.TrimSpace(getStringField(data, "uniqueId"))
-	if rec.saUniqueID == "" {
-		rec.saUniqueID = strings.TrimSpace(getStringField(data, "oauth2ClientId"))
-	}
-}
-
-func extractCryptoKeyMetadata(st *extractState, rec *ingestedAsset, _ *structpb.Struct) {
-	st.addFoldCount(parentBeforeSegment(rec.uri, "/cryptoKeys/"), "key_count")
-}
-
-func extractCloudBuildTriggerStruct(rec *ingestedAsset, data *structpb.Struct, projIdx map[string]string) {
-	_, rec.cbTriggerFilter = extractCloudBuildTriggerRepo(data)
-	switch {
-	case getStructField(data, "github") != nil:
-		gh := getStructField(data, "github")
-		rec.cbRepoHost = hostGitHub
-		rec.cbRepoOwner = strings.TrimSpace(getStringField(gh, "owner"))
-		rec.cbRepoName = strings.TrimSpace(getStringField(gh, "name"))
-	case getStructField(data, "sourceToBuild") != nil:
-		s2b := getStructField(data, "sourceToBuild")
-		rec.cbRepoHost, rec.cbRepoOwner, rec.cbRepoName = parseGitRepoURL(getStringField(s2b, "uri"))
-	case getStructField(data, "triggerTemplate") != nil:
-		// Mirror convention: github_<owner>_<repo>
-		repoName := strings.TrimSpace(getStringField(getStructField(data, "triggerTemplate"), "repoName"))
-		if strings.HasPrefix(repoName, "github_") {
-			parts := strings.SplitN(strings.TrimPrefix(repoName, "github_"), "_", 2)
-			if len(parts) == 2 && parts[0] != "" && parts[1] != "" {
-				rec.cbRepoHost, rec.cbRepoOwner, rec.cbRepoName = hostGitHub, parts[0], parts[1]
-			}
-		}
-	case getStructField(data, "repositoryEventConfig") != nil:
-		r := getStructField(data, "repositoryEventConfig")
-		if repoPath := getStringField(r, "repository"); repoPath != "" {
-			if host, owner, repo := parseGitRepoURL(getStringField(r, "remoteUri")); owner != "" {
-				rec.cbRepoHost, rec.cbRepoOwner, rec.cbRepoName = host, owner, repo
-			} else if seg := shortResourceName(repoPath); seg != "" {
-				rec.cbRepoHost, rec.cbRepoOwner, rec.cbRepoName = hostGitHub, "repo", seg
-			}
-		}
-	}
-	if build := getStructField(data, "build"); build != nil {
-		rec.cbInlineRefs, rec.cbInlineSecs = extractCloudBuildPayloadRefs(build, projIdx)
-	}
-}
-
-func parseGitRepoURL(raw string) (host, owner, repo string) {
-	s := SanitizeURL(raw)
-	s = stripHTTPURLScheme(s)
-	s = strings.TrimSuffix(s, ".git")
-	parts := strings.Split(strings.Trim(s, "/"), "/")
-	if len(parts) < 3 {
-		return "", "", ""
-	}
-	h := strings.ToLower(parts[0])
-	if h != hostGitHub && h != "gitlab.com" {
-		return "", "", ""
-	}
-	return h, parts[1], parts[2]
-}
-
-func extractDisplayName(canonURI, assetType string, data *structpb.Struct) string {
-	if isRetainedK8sAssetType(assetType) {
-		return extractK8sName(canonURI, data)
-	}
-	if dn := strings.TrimSpace(getStringField(data, "displayName")); dn != "" {
-		return dn
-	}
-	if n := strings.TrimSpace(getStringField(data, "name")); n != "" {
-		if strings.Contains(n, "/") {
-			return shortResourceName(n)
-		}
-		return n
-	}
-	if assetType == assetTypeServiceAccount {
-		if em := strings.TrimSpace(getStringField(data, "email")); em != "" {
-			return em
-		}
-	}
-	return shortResourceName(canonURI)
-}
-
-func extractAssetLabels(data *structpb.Struct) map[string]string {
-	if data == nil {
-		return nil
-	}
-	if l := extractStringMap(getStructField(data, "labels")); len(l) > 0 {
-		return l
-	}
-	if l := extractStringMap(getStructField(getStructField(data, "metadata"), "labels")); len(l) > 0 {
-		return l
-	}
-	if l := extractStringMap(getStructField(data, "resourceLabels")); len(l) > 0 {
-		return l
-	}
-	return extractStringMap(getStructField(getStructField(data, "settings"), "userLabels"))
-}
-
-func (st *extractState) reconcilePostCAI() {
-	if len(st.projIdx) > 0 {
-		st.rekeyProjectsAndServices()
-		st.rekeyFoldedMaps()
-		st.rekeyIntermediates()
-		st.gke.rekey(st.projIdx)
-		st.rekeyCloudBuild()
-		st.rekeyAssets()
-		for _, b := range st.iamBindings {
-			b.resourceURI = CanonicalizeAIP122(b.resourceURI, st.projIdx)
-			b.projectID = mapProject(b.projectID, st.projIdx)
-		}
-	}
-	st.dedupAndSortAssets()
-	st.indexServiceAccountsAndFoldedCounts()
-	for _, a := range st.assets {
-		switch a.assetType {
-		case assetTypeRunService:
-			st.reconcileCloudRunService(a)
-			st.finalizeCloudRunNetworking(a)
-		case assetTypeRunJob, assetTypeRunWorkerPool:
-			st.finalizeCloudRunNetworking(a)
-		case "appengine.googleapis.com/Service":
-			st.reconcileAppEngineService(a)
-			st.normalizeAssetServiceAccount(a)
-		}
-	}
-}
-
-func (st *extractState) finalizeCloudRunNetworking(a *ingestedAsset) {
-	st.normalizeAssetServiceAccount(a)
-	if vpc := getAttrString(a.attrs, "vpc"); vpc != "" {
-		a.attrs["vpc"] = normalizeComputeNetworkURI(vpc, a.projectID, st.projIdx)
-	}
-	st.expandBareSubnetAttr(a)
-	setNetworkParentURI(a)
-}
-
-func (st *extractState) normalizeAssetServiceAccount(a *ingestedAsset) {
-	sa := getAttrString(a.attrs, "service_account")
-	if sa == "" {
-		return
-	}
-	if strings.Contains(sa, "/serviceAccounts/") {
-		sa = mapProjectSegments(sa, st.projIdx)
-	}
-	a.attrs["service_account"] = normalizeServiceAccountEmail(sa, a.projectID)
-}
-
-func (st *extractState) rekeyProjectsAndServices() {
-	rekeyedProjects := make(map[string]ProjectNode, len(st.projects))
-	for _, k := range slices.Sorted(maps.Keys(st.projects)) {
-		p := st.projects[k]
-		canonID := mapProject(k, st.projIdx)
-		if p.ProjectID != "" {
-			canonID = mapProject(p.ProjectID, st.projIdx)
-		}
-		if canonID == "" {
-			canonID = k
-		}
-		p.ProjectID = canonID
-		if p.DisplayName == "" || isNumeric(p.DisplayName) {
-			p.DisplayName = canonID
-		}
-		if existing, ok := rekeyedProjects[canonID]; ok {
-			p = mergeProjectNodes(p, existing)
-		}
-		rekeyedProjects[canonID] = p
-		st.inScopeProjects[canonID] = true
-	}
-	st.projects = rekeyedProjects
-
-	rekeyedSvcs := make(map[string]map[string]bool, len(st.enabledServices))
-	for proj, set := range st.enabledServices {
-		mp := mapProject(proj, st.projIdx)
-		dst, ok := rekeyedSvcs[mp]
-		if !ok {
-			dst = make(map[string]bool, len(set))
-			rekeyedSvcs[mp] = dst
-		}
-		for s := range set {
-			dst[s] = true
-		}
-	}
-	st.enabledServices = rekeyedSvcs
-}
-
-func mergeProjectNodes(p, existing ProjectNode) ProjectNode {
-	if p.ProjectNumber == "" {
-		p.ProjectNumber = existing.ProjectNumber
-	}
-	if p.Parent == "" {
-		p.Parent = existing.Parent
-	}
-	if p.SharedVPCHostProject == "" {
-		p.SharedVPCHostProject = existing.SharedVPCHostProject
-	}
-	p.IsPSATenant = p.IsPSATenant || existing.IsPSATenant
-	return p
-}
-
-func (st *extractState) rekeyFoldedMaps() {
-	rekeyedFold := make(map[string]map[string]int, len(st.foldedCounts))
-	for rawKey, counts := range st.foldedCounts {
-		ck := CanonicalizeAIP122(rawKey, st.projIdx)
-		dst, ok := rekeyedFold[ck]
-		if !ok {
-			dst = make(map[string]int, len(counts))
-			rekeyedFold[ck] = dst
-		}
-		for k, v := range counts {
-			dst[k] += v
-		}
-	}
-	st.foldedCounts = rekeyedFold
-
-	rekeyedExt := make(map[string][]string, len(st.foldedExternalURIs))
-	for rawKey, uris := range st.foldedExternalURIs {
-		ck := CanonicalizeAIP122(rawKey, st.projIdx)
-		for _, u := range uris {
-			appendUniqueMap(rekeyedExt, ck, CanonicalizeAIP122(u, st.projIdx))
-		}
-	}
-	st.foldedExternalURIs = rekeyedExt
-}
-
-func (st *extractState) rekeyIntermediates() {
-	rekeyedLB := make(map[string]*lbIntermediate, len(st.lbAssets))
-	for _, lb := range st.lbAssets {
-		lb.uri = CanonicalizeAIP122(lb.uri, st.projIdx)
-		lb.projectID = mapProject(lb.projectID, st.projIdx)
-		lb.urlMap = CanonicalizeAIP122WithService(lb.urlMap, svcCompute, st.projIdx)
-		lb.service = CanonicalizeAIP122WithService(lb.service, svcCompute, st.projIdx)
-		lb.defaultService = CanonicalizeAIP122WithService(lb.defaultService, svcCompute, st.projIdx)
-		for i := range lb.urlMapBackends {
-			lb.urlMapBackends[i].backendURI = CanonicalizeAIP122WithService(lb.urlMapBackends[i].backendURI, svcCompute, st.projIdx)
-		}
-		for i := range lb.backendGroups {
-			lb.backendGroups[i] = CanonicalizeAIP122WithService(lb.backendGroups[i], svcCompute, st.projIdx)
-		}
-		lb.negPSCTarget = CanonicalizeAIP122WithService(lb.negPSCTarget, svcCompute, st.projIdx)
-		rekeyedLB[lb.uri] = lb
-	}
-	st.lbAssets = rekeyedLB
-
-	rekeyedAbs := make(map[string]*absorbedRecord, len(st.absorbed))
-	for _, ab := range st.absorbed {
-		ab.uri = CanonicalizeAIP122(ab.uri, st.projIdx)
-		ab.projectID = mapProject(ab.projectID, st.projIdx)
-		ab.router = CanonicalizeAIP122WithService(ab.router, svcCompute, st.projIdx)
-		ab.vpnGateway = CanonicalizeAIP122WithService(ab.vpnGateway, svcCompute, st.projIdx)
-		ab.peerVpnGateway = CanonicalizeAIP122WithService(ab.peerVpnGateway, svcCompute, st.projIdx)
-		ab.hub = CanonicalizeAIP122WithService(ab.hub, "networkconnectivity.googleapis.com", st.projIdx)
-		ab.linkedVPC = CanonicalizeAIP122WithService(ab.linkedVPC, svcCompute, st.projIdx)
-		for i := range ab.linkedVPNs {
-			ab.linkedVPNs[i] = CanonicalizeAIP122WithService(ab.linkedVPNs[i], svcCompute, st.projIdx)
-		}
-		for i := range ab.linkedInterconnects {
-			ab.linkedInterconnects[i] = CanonicalizeAIP122WithService(ab.linkedInterconnects[i], svcCompute, st.projIdx)
-		}
-		ab.privateConnection = CanonicalizeAIP122WithService(ab.privateConnection, svcDatastream, st.projIdx)
-		ab.vpc = CanonicalizeAIP122WithService(ab.vpc, svcCompute, st.projIdx)
-		ab.parentURI = CanonicalizeAIP122(ab.parentURI, st.projIdx)
-		rekeyedAbs[ab.uri] = ab
-	}
-	st.absorbed = rekeyedAbs
-
-	rekeyedRevs := make(map[string]*revisionSummary, len(st.revisions))
-	for _, rev := range st.revisions {
-		rev.uri = CanonicalizeAIP122(rev.uri, st.projIdx)
-		rev.parentURI = CanonicalizeAIP122(rev.parentURI, st.projIdx)
-		rev.vpcConnector = CanonicalizeAIP122WithService(rev.vpcConnector, svcVPCAccess, st.projIdx)
-		rev.networkURI = canonicalizeComputePathIfSlash(rev.networkURI, st.projIdx)
-		rev.subnetURI = canonicalizeComputePathIfSlash(rev.subnetURI, st.projIdx)
-		rev.envRefs = canonicalizeSlice(rev.envRefs, st.projIdx)
-		rev.secretRefs = canonicalizeSlice(rev.secretRefs, st.projIdx)
-		rev.cloudSQLInstances = canonicalizeSlice(rev.cloudSQLInstances, st.projIdx)
-		rekeyedRevs[rev.uri] = rev
-	}
-	st.revisions = rekeyedRevs
-}
-
-func (st *extractState) rekeyCloudBuild() {
-	rekeyedTriggers := make(map[cbHeapKey]string, len(st.cbTriggers))
-	for k, uri := range st.cbTriggers {
-		k.projectID = mapProject(k.projectID, st.projIdx)
-		rekeyedTriggers[k] = CanonicalizeAIP122(uri, st.projIdx)
-	}
-	st.cbTriggers = rekeyedTriggers
-
-	rekeyedHeaps := make(map[cbHeapKey]*cbBuildMinHeap, len(st.cbHeaps))
-	for k, h := range st.cbHeaps {
-		k.projectID = mapProject(k.projectID, st.projIdx)
-		dst, ok := rekeyedHeaps[k]
-		if !ok {
-			dst = &cbBuildMinHeap{}
-			heap.Init(dst)
-			rekeyedHeaps[k] = dst
-		}
-		for _, item := range *h {
-			item.uri = CanonicalizeAIP122(item.uri, st.projIdx)
-			item.refs = canonicalizeSlice(item.refs, st.projIdx)
-			item.secretRefs = canonicalizeSlice(item.secretRefs, st.projIdx)
-			heap.Push(dst, item)
-		}
-		limit := st.cloudBuildRuns
-		if k.triggerID == "" {
-			limit = maxTriggerlessCloudBuildRuns
-		}
-		for dst.Len() > limit {
-			heap.Pop(dst)
-		}
-	}
-	st.cbHeaps = rekeyedHeaps
-}
-
-func (st *extractState) rekeyAssets() {
-	st.assetsByURI = make(map[string]*ingestedAsset, len(st.assets))
-	for _, a := range st.assets {
-		a.uri = CanonicalizeAIP122(a.uri, st.projIdx)
-		a.projectID = mapProject(a.projectID, st.projIdx)
-		a.parentURI = CanonicalizeAIP122(a.parentURI, st.projIdx)
-		a.frTarget = CanonicalizeAIP122WithService(a.frTarget, svcCompute, st.projIdx)
-		a.frBackendSvc = CanonicalizeAIP122WithService(a.frBackendSvc, svcCompute, st.projIdx)
-		a.envRefs = canonicalizeSlice(a.envRefs, st.projIdx)
-		a.secretRefs = canonicalizeSlice(a.secretRefs, st.projIdx)
-		a.cbInlineRefs = canonicalizeSlice(a.cbInlineRefs, st.projIdx)
-		a.cbInlineSecs = canonicalizeSlice(a.cbInlineSecs, st.projIdx)
-		recanonicalizeAttrURIs(a.attrs, st.projIdx)
-		st.normalizeAssetServiceAccount(a)
-		st.expandBareSubnetAttr(a)
-		st.assetsByURI[a.uri] = a
-	}
-}
-
-func (st *extractState) dedupAndSortAssets() {
-	if len(st.assets) != len(st.assetsByURI) {
-		st.assets = slices.Collect(maps.Values(st.assetsByURI))
-	}
-	slices.SortFunc(st.assets, func(a, b *ingestedAsset) int {
-		return cmp.Or(cmp.Compare(a.uri, b.uri), cmp.Compare(a.assetType, b.assetType))
-	})
-}
-
-func (st *extractState) indexServiceAccountsAndFoldedCounts() {
-	for _, a := range st.assets {
-		if a.assetType == assetTypeServiceAccount && a.saEmail != "" {
-			st.saByEmail[a.saEmail] = a
-			if a.saUniqueID != "" {
-				st.saByUniqueID[a.saUniqueID] = a.saEmail
-			}
-		}
-		applyFoldedCounts(a, st.foldedCounts[a.uri])
-	}
-}
-
-func applyFoldedCounts(a *ingestedAsset, fc map[string]int) {
-	if len(fc) == 0 {
-		return
-	}
-	for _, ck := range slices.Sorted(maps.Keys(fc)) {
-		if prev, ok := a.attrs[ck].(int); ok && prev >= fc[ck] {
-			continue
-		}
-		a.setAttr(ck, fc[ck])
-	}
-}
-
-func (st *extractState) reconcileCloudRunService(svc *ingestedAsset) {
-	matched := 0
-	for _, te := range svc.runTraffic {
-		rName := te.revisionName
-		if rName == "" && te.latest {
-			rName = svc.runLatestReady
-		}
-		if rev, ok := st.revisions[st.cloudRunRevisionURI(svc, rName)]; ok {
-			mergeCloudRunRevision(svc, rev)
-			matched++
-		}
-	}
-	if matched == 0 && svc.runLatestReady != "" {
-		if rev, ok := st.revisions[st.cloudRunRevisionURI(svc, svc.runLatestReady)]; ok {
-			mergeCloudRunRevision(svc, rev)
-		}
-	}
-}
-
-func (st *extractState) cloudRunRevisionURI(svc *ingestedAsset, rName string) string {
-	if rName == "" {
-		return ""
-	}
-	if strings.Contains(rName, "/") {
-		return CanonicalizeAIP122WithService(rName, svcRun, st.projIdx)
-	}
-	return prefixRunProjects + svc.projectID + segLocations + svc.location + "/revisions/" + rName
-}
-
-func mergeServiceRevisionBase(svc *ingestedAsset, rev *revisionSummary) {
-	for _, r := range rev.envRefs {
-		appendUnique(&svc.envRefs, r)
-	}
-	for _, s := range rev.secretRefs {
-		appendUnique(&svc.secretRefs, s)
-	}
-	svc.setAttrIfEmpty("service_account", rev.serviceAccount)
-	if svc.setAttrIfEmpty("vpc_connector", rev.vpcConnector) {
-		svc.addOutRef(rev.vpcConnector, svcVPCAccess, "vpc_connector", "")
-	}
-}
-
-func (a *ingestedAsset) setAttr(key string, val any) {
-	if a.attrs == nil {
-		a.attrs = make(map[string]any)
-	}
-	a.attrs[key] = val
-}
-
-func (a *ingestedAsset) setAttrIfEmpty(key, val string) bool {
-	if val == "" || getAttrString(a.attrs, key) != "" {
-		return false
-	}
-	a.setAttr(key, val)
-	return true
-}
-
-func mergeCloudRunRevision(svc *ingestedAsset, rev *revisionSummary) {
-	mergeServiceRevisionBase(svc, rev)
-	for _, db := range rev.cloudSQLInstances {
-		appendUnique(&svc.envRefs, db)
-	}
-	svc.setAttrIfEmpty("vpc", rev.networkURI)
-	svc.setAttrIfEmpty("subnet", rev.subnetURI)
-}
-
-func (st *extractState) reconcileAppEngineService(svc *ingestedAsset) {
-	if len(svc.aeSplit) == 0 {
-		return
-	}
-	for _, verID := range slices.Sorted(maps.Keys(svc.aeSplit)) {
-		if rev, ok := st.revisions[svc.uri+"/versions/"+verID]; ok {
-			mergeServiceRevisionBase(svc, rev)
-		}
-	}
-}
-
-func (st *extractState) resolveCloudBuild() {
-	st.resolveCloudBuildTriggers()
-	st.resolveCloudBuildHeaps()
-}
-
-func (st *extractState) resolveCloudBuildTriggers() {
-	for _, a := range st.assets {
-		if a.assetType != "cloudbuild.googleapis.com/BuildTrigger" {
-			continue
-		}
-		if a.cbRepoOwner != "" && a.cbRepoName != "" && a.cbRepoHost != "" {
-			extURI := "//" + a.cbRepoHost + "/" + a.cbRepoOwner + "/" + a.cbRepoName
-			extType := "external.github.com/Repository"
-			if a.cbRepoHost == "gitlab.com" {
-				extType = "external.gitlab.com/Repository"
-			}
-			if _, exists := st.externalResources[extURI]; !exists {
-				st.externalResources[extURI] = FactResource{
-					URI:         extURI,
-					AssetType:   extType,
-					ProjectID:   "external",
-					DisplayName: a.cbRepoName,
-					IsExternal:  true,
-				}
-			}
-			st.addEdge(extURI, a.uri, EdgeCloudBuildRepo, a.cbTriggerFilter)
-		}
-		if sa := getAttrString(a.attrs, "service_account"); sa != "" {
-			st.markServiceAccountRef(a.uri, a.projectID, sa)
-		}
-		st.resolveCloudBuildRefList(a.uri, a.projectID, a.cbInlineRefs, a.cbInlineSecs)
-	}
-}
-
-func (st *extractState) resolveCloudBuildHeaps() {
-	keys := slices.Collect(maps.Keys(st.cbHeaps))
-	slices.SortFunc(keys, func(a, b cbHeapKey) int {
-		return cmp.Or(cmp.Compare(a.projectID, b.projectID), cmp.Compare(a.triggerID, b.triggerID))
-	})
-
-	for _, k := range keys {
-		st.flushCloudBuildHeap(k, st.cbHeaps[k])
-	}
-}
-
-func (st *extractState) flushCloudBuildHeap(k cbHeapKey, h *cbBuildMinHeap) {
-	if h.Len() == 0 {
-		return
-	}
-	sourceURI := ""
-	if k.triggerID != "" {
-		sourceURI = st.cbTriggers[k]
-	}
-	if sourceURI == "" && k.projectID != "" {
-		sourceURI = prefixCRMProjects + k.projectID
-		st.cbTriggerless[k.projectID] += h.Len()
-	}
-	if sourceURI == "" {
-		return
-	}
-	items := slices.Clone(*h)
-	slices.SortFunc(items, func(a, b *cbBuildItem) int {
-		return cmp.Or(a.createTime.Compare(b.createTime), cmp.Compare(a.uri, b.uri))
-	})
-	for _, item := range items {
-		st.resolveCloudBuildRefList(sourceURI, k.projectID, item.refs, item.secretRefs)
-		if item.serviceAccount != "" && st.assetsByURI[sourceURI] != nil {
-			sa := normalizeServiceAccountEmail(mapProjectSegments(item.serviceAccount, st.projIdx), k.projectID)
-			st.markServiceAccountRef(sourceURI, k.projectID, sa)
-		}
-	}
-}
-
-func (st *extractState) pruneDefaultSandboxAssets() {
-	used := make(map[string]bool, len(st.referencedURIs)+len(st.edges)*2)
-	functionalUsed := make(map[string]bool, len(st.edges)*2)
-	for u := range st.referencedURIs {
-		used[u] = true
-	}
-	for _, e := range st.edges {
-		used[e.FromURI] = true
-		used[e.ToURI] = true
-		if isFunctionalFactEdge(e) {
-			functionalUsed[e.FromURI] = true
-			functionalUsed[e.ToURI] = true
-		}
-	}
-
-	for _, a := range st.assets {
-		if !a.suppressed && !isCandidateDefaultAsset(a) {
-			st.markAssetRefsUsed(a, used)
-		}
-	}
-
-	prunedURIs := make(map[string]bool)
-	for _, a := range st.assets {
-		if a.suppressed || !isCandidateDefaultAsset(a) {
-			continue
-		}
-		if shouldPruneDefaultAsset(a, used, functionalUsed) {
-			a.suppressed = true
-			st.suppressed[a.assetType]++
-			prunedURIs[a.uri] = true
-		}
-	}
-	st.dropEdgesTouching(prunedURIs)
-}
-
-func isCandidateDefaultAsset(a *ingestedAsset) bool {
-	return isDefaultSandboxAsset(
-		a.assetType,
-		a.uri,
-		a.displayName,
-		getAttrString(a.attrs, "vpc"),
-		getAttrString(a.attrs, "email"),
-	)
-}
-
-func shouldPruneDefaultAsset(a *ingestedAsset, used, functionalUsed map[string]bool) bool {
-	switch a.assetType {
-	case assetTypeLogBucket:
-		return true
-	case assetTypeLogSink, assetTypeBucket:
-		return !functionalUsed[a.uri]
-	default:
-		return !used[a.uri]
-	}
-}
-
-func isFunctionalFactEdge(e FactEdge) bool {
-	if e.Heuristic {
-		return false
-	}
-	switch e.Kind {
-	case EdgeIAMResourceBinding, EdgeWorkloadIdentity, EdgeMonitoringTraffic:
-		return false
-	default:
-		return true
-	}
-}
-
-func (st *extractState) dropEdgesTouching(prunedURIs map[string]bool) {
-	if len(prunedURIs) == 0 {
-		return
-	}
-	kept := st.edges[:0]
-	usedStubs := make(map[string]bool)
-	for _, e := range st.edges {
-		if !prunedURIs[e.FromURI] && !prunedURIs[e.ToURI] {
-			kept = append(kept, e)
-			usedStubs[e.FromURI] = true
-			usedStubs[e.ToURI] = true
-		}
-	}
-	st.edges = kept
-
-	for k, hint := range st.outOfScope {
-		refs := hint.ReferencedByURIs[:0]
-		for _, r := range hint.ReferencedByURIs {
-			if !prunedURIs[r] {
-				refs = append(refs, r)
-			}
-		}
-		hint.ReferencedByURIs = refs
-		if len(refs) == 0 && !usedStubs[hint.SyntheticURI] {
-			delete(st.outOfScope, k)
-			delete(st.externalResources, hint.SyntheticURI)
-		}
-	}
-}
-
-func (st *extractState) markAssetRefsUsed(a *ingestedAsset, used map[string]bool) {
-	if a.parentURI != "" {
-		used[a.parentURI] = true
-		if vpc := st.subnetToVPC[a.parentURI]; vpc != "" {
-			used[vpc] = true
-		}
-	}
-	if vpc := getAttrString(a.attrs, "vpc"); vpc != "" {
-		used[vpc] = true
-	}
-	if sub := getAttrString(a.attrs, "subnet"); sub != "" {
-		used[sub] = true
-		if vpc := st.subnetToVPC[sub]; vpc != "" {
-			used[vpc] = true
-		}
-	}
-	if sa := getAttrString(a.attrs, "service_account"); sa != "" {
-		used[st.serviceAccountURI(sa, a.projectID)] = true
-	}
-}
-
-func (st *extractState) buildFactsFile() *FactsFile {
-	rt := st.readTime
-	if rt.IsZero() {
-		rt = time.Now().UTC()
-	}
-
-	resources, validURIs := st.collectFactResources()
-	edges := st.filterFactEdges(&resources, validURIs)
-
-	var hints []OutOfScopeHint
-	for _, h := range st.outOfScope {
-		hints = append(hints, *h)
-	}
-
-	out := &FactsFile{
-		SchemaVersion:            FactsSchemaVersion,
-		ReadTime:                 rt.Format(time.RFC3339),
-		Scopes:                   st.scopes,
-		Hierarchy:                st.collectFactHierarchy(),
-		Resources:                resources,
-		Edges:                    edges,
-		SuppressedPlumbingCounts: st.suppressed,
-		OutOfScopeTargets:        hints,
-		CoverageLedger:           st.ledger,
-	}
-	normalizeFactsInPlace(out)
-	return out
-}
-
-func (st *extractState) collectFactHierarchy() Hierarchy {
-	orgs := make([]OrgNode, 0, len(st.orgs))
-	for _, o := range st.orgs {
-		orgs = append(orgs, o)
-	}
-	folders := make([]FolderNode, 0, len(st.folders))
-	for _, f := range st.folders {
-		folders = append(folders, f)
-	}
-	projects := make([]ProjectNode, 0, len(st.projects))
-	for _, p := range st.projects {
-		projects = append(projects, p)
-	}
-	return Hierarchy{
-		Organizations: orgs,
-		Folders:       folders,
-		Projects:      projects,
-	}
-}
-
-func (st *extractState) collectFactResources() ([]FactResource, map[string]bool) {
-	resources := make([]FactResource, 0, len(st.assets)+len(st.externalResources))
-	validURIs := make(map[string]bool, len(st.assets)+len(st.externalResources))
-	for _, a := range st.assets {
-		if a.suppressed || validURIs[a.uri] {
-			continue
-		}
-		resources = append(resources, FactResource{
-			URI:                 a.uri,
-			AssetType:           a.assetType,
-			ProjectID:           a.projectID,
-			Location:            a.location,
-			DisplayName:         a.displayName,
-			ParentURI:           a.parentURI,
-			Attributes:          a.attrs,
-			ProjectCapabilities: a.capabilities,
-		})
-		validURIs[a.uri] = true
-	}
-	for _, ext := range st.externalResources {
-		if validURIs[ext.URI] {
-			continue
-		}
-		resources = append(resources, ext)
-		validURIs[ext.URI] = true
-	}
-	return resources, validURIs
-}
-
-// filterFactEdges enforces edge closure: every emitted edge endpoint must exist in resources[].
-// In-scope Project endpoints (triggerless builds, project-level refs) are materialized on demand;
-// any remaining dangling edge is dropped and reported in the coverage ledger.
-func (st *extractState) filterFactEdges(resources *[]FactResource, validURIs map[string]bool) []FactEdge {
-	edges := make([]FactEdge, 0, len(st.edges))
-	dropped := 0
-	for _, e := range st.edges {
-		st.maybeAddInScopeProjectResource(e.FromURI, resources, validURIs)
-		st.maybeAddInScopeProjectResource(e.ToURI, resources, validURIs)
-		if validURIs[e.FromURI] && validURIs[e.ToURI] {
-			edges = append(edges, e)
-		} else {
-			dropped++
-		}
-	}
-	if dropped > 0 {
-		st.addCoverage(CoverageEntry{
-			Scope:  "facts",
-			Source: "edge_closure",
-			State:  CoverageDanglingEdges,
-			Detail: fmt.Sprintf("dropped %d edge(s) whose endpoint is missing from resources[]", dropped),
-		})
-	}
-	return edges
-}
-
-func (st *extractState) maybeAddInScopeProjectResource(uri string, resources *[]FactResource, validURIs map[string]bool) {
-	if validURIs[uri] || !strings.HasPrefix(uri, prefixCRMProjects) {
-		return
-	}
-	proj := shortResourceName(uri)
-	if !st.inScopeProjects[proj] {
-		return
-	}
-	var attrs map[string]any
-	if runs := st.cbTriggerless[proj]; runs > 0 {
-		attrs = map[string]any{"triggerless_builds": runs}
-	}
-	*resources = append(*resources, FactResource{
-		URI:         uri,
-		AssetType:   assetTypeProject,
-		ProjectID:   proj,
-		DisplayName: proj,
-		Attributes:  attrs,
-	})
-	validURIs[uri] = true
-}
-
-func recanonicalizeAttrURIs(attrs map[string]any, projIdx map[string]string) {
-	if attrs == nil {
-		return
-	}
-	for _, k := range []string{"vpc", "subnet", "kms_key_uri", "vpc_connector"} {
-		if v, ok := attrs[k].(string); ok && v != "" && strings.HasPrefix(v, "//") {
-			attrs[k] = CanonicalizeAIP122(v, projIdx)
-		}
-	}
-	if v, ok := attrs["subnet_project"].(string); ok && v != "" {
-		attrs["subnet_project"] = mapProject(v, projIdx)
-	}
-	if v, ok := attrs["default_database"].(string); ok && v != "" {
-		attrs["default_database"] = mapProject(v, projIdx)
-	}
-}
-
-func canonicalizeSlice(items []string, projIdx map[string]string) []string {
-	if len(items) == 0 {
-		return nil
-	}
-	var out []string
-	for _, it := range items {
-		v := it
-		switch {
-		case strings.HasPrefix(it, "//") || strings.HasPrefix(it, prefixProjects) || strings.HasPrefix(it, "apps/"):
-			v = CanonicalizeAIP122(it, projIdx)
-		case strings.HasPrefix(it, flagProjectPrefix):
-			v = flagProjectPrefix + mapProject(strings.TrimPrefix(it, flagProjectPrefix), projIdx)
-		case strings.HasPrefix(it, flagClusterPrefix) && strings.Contains(it, "/"):
-			scope, name, _ := strings.Cut(strings.TrimPrefix(it, flagClusterPrefix), "/")
-			projects := strings.Split(scope, ",")
-			for i, p := range projects {
-				projects[i] = mapProject(p, projIdx)
-			}
-			v = flagClusterPrefix + strings.Join(projects, ",") + "/" + name
-		case strings.HasPrefix(it, prefixGCR):
-			v = prefixGCR + mapProject(strings.TrimPrefix(it, prefixGCR), projIdx)
-		}
-		appendUnique(&out, v)
-	}
-	slices.Sort(out)
-	return out
 }
 
 func getAttrString(attrs map[string]any, key string) string {

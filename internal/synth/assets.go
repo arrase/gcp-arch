@@ -1,6 +1,7 @@
 package synth
 
 import (
+	"cmp"
 	"strings"
 
 	"github.com/arrase/gcp-arch/internal/extract"
@@ -16,31 +17,6 @@ type assetSpec struct {
 }
 
 const assetTypeComputeNetwork = "compute.googleapis.com/Network"
-
-var structuralContainerAssets = map[string]bool{
-	assetTypeComputeNetwork:             true,
-	"compute.googleapis.com/Subnetwork": true,
-	"container.googleapis.com/Cluster":  true,
-}
-
-var transversalAssetCategories = map[string]string{
-	"iam.googleapis.com/ServiceAccount":               "IAM_SA",
-	"iam.googleapis.com/WorkloadIdentityPool":         "IAM_SA",
-	"iam.googleapis.com/WorkloadIdentityPoolProvider": "IAM_SA",
-	"cloudkms.googleapis.com/CryptoKey":               "KMS",
-	"secretmanager.googleapis.com/Secret":             "SECRET",
-	"logging.googleapis.com/LogSink":                  "OBSERVABILITY",
-	"logging.googleapis.com/LogBucket":                "OBSERVABILITY",
-	"monitoring.googleapis.com/AlertPolicy":           "OBSERVABILITY",
-	"monitoring.googleapis.com/NotificationChannel":   "OBSERVABILITY",
-	"monitoring.googleapis.com/UptimeCheckConfig":     "OBSERVABILITY",
-	"compute.googleapis.com/Router":                   "NAT_ROUTER",
-	"compute.googleapis.com/Firewall":                 "FIREWALL_ARMOR",
-	"compute.googleapis.com/Policy":                   "FIREWALL_ARMOR",
-	"compute.googleapis.com/SecurityPolicy":           "FIREWALL_ARMOR",
-	"compute.googleapis.com/Route":                    "FIREWALL_ARMOR",
-	"vpcaccess.googleapis.com/Connector":              "VPC_ACCESS",
-}
 
 var externalAssetSpecs = map[string]assetSpec{
 	"external.internet/ClientGroup":               {manifest.KindExternalCaller, "external_caller", 0, "external_client"},
@@ -107,6 +83,7 @@ var internalAssetSpecs = map[string]assetSpec{
 	"alloydb.googleapis.com/Instance":                    {manifest.KindDatastore, "data", 5, "alloydb"},
 	"redis.googleapis.com/Instance":                      {manifest.KindDatastore, "data", 5, "memorystore"},
 	"redis.googleapis.com/Cluster":                       {manifest.KindDatastore, "data", 5, "memorystore"},
+	"memcache.googleapis.com/Instance":                   {manifest.KindDatastore, "data", 5, "memorystore"},
 	"firestore.googleapis.com/Database":                  {manifest.KindDatastore, "data", 5, "firestore"},
 	"file.googleapis.com/Instance":                       {manifest.KindDatastore, "data", 5, "filestore"},
 	"storage.googleapis.com/Bucket":                      {manifest.KindDatastore, "data", 5, "cloud_storage"},
@@ -128,22 +105,29 @@ var internalAssetSpecs = map[string]assetSpec{
 	"documentai.googleapis.com/Processor":                {manifest.KindPipeline, "ai", 3, "document_ai"},
 }
 
+func isHybridGatewayAsset(assetType string) bool {
+	switch assetType {
+	case "compute.googleapis.com/VpnGateway",
+		"compute.googleapis.com/TargetVpnGateway",
+		"compute.googleapis.com/VpnTunnel",
+		"compute.googleapis.com/InterconnectAttachment":
+		return true
+	default:
+		return false
+	}
+}
+
+func isDLQName(s string) bool {
+	low := strings.ToLower(s)
+	return strings.Contains(low, "dlq") || strings.Contains(low, "dead_letter") || strings.Contains(low, "dead-letter")
+}
+
 func isTriggerlessCloudBuildProject(r extract.FactResource) bool {
 	if r.IsExternal || r.AssetType != "cloudresourcemanager.googleapis.com/Project" {
 		return false
 	}
 	v := attrStr(r.Attributes, "triggerless_builds")
 	return v != "" && v != "0" && v != "false"
-}
-
-func isStructuralContainerAsset(r extract.FactResource) bool {
-	return !r.IsExternal && structuralContainerAssets[r.AssetType]
-}
-
-// classifyTransversalAsset returns (category, true) for resources separated into TransversalItems.
-func classifyTransversalAsset(assetType string) (string, bool) {
-	cat, ok := transversalAssetCategories[assetType]
-	return cat, ok
 }
 
 func classifyAssetSpec(r extract.FactResource, reg *icons.Registry) assetSpec {
@@ -162,6 +146,9 @@ func classifyAssetSpec(r extract.FactResource, reg *icons.Registry) assetSpec {
 			spec = defaultInternalAssetSpec
 		}
 		applyRetryDLQRoleOverride(&spec, r)
+		if isPSCForwardingRule(r) {
+			spec.iconKey = "private_service_connect"
+		}
 	}
 	if reg != nil && !reg.Has(spec.iconKey) && reg.Has("family_compute") {
 		spec.iconKey = "family_compute"
@@ -169,9 +156,21 @@ func classifyAssetSpec(r extract.FactResource, reg *icons.Registry) assetSpec {
 	return spec
 }
 
+func isPSCForwardingRule(r extract.FactResource) bool {
+	if r.AssetType != "compute.googleapis.com/GlobalForwardingRule" && r.AssetType != "compute.googleapis.com/ForwardingRule" {
+		return false
+	}
+	target := strings.ToLower(attrStr(r.Attributes, "target"))
+	if target == "all-apis" || target == "vpc-sc" || strings.Contains(target, "/serviceattachments/") {
+		return true
+	}
+	scheme := cmp.Or(attrStr(r.Attributes, "load_balancing_scheme"), attrStr(r.Attributes, "loadBalancingScheme"))
+	return scheme == "" && strings.Contains(strings.ToLower(r.DisplayName), "psc")
+}
+
 func applyRetryDLQRoleOverride(spec *assetSpec, r extract.FactResource) {
 	low := strings.ToLower(r.DisplayName)
-	isDLQ := strings.Contains(low, "dlq") || strings.Contains(low, "dead_letter") || strings.Contains(low, "dead-letter")
+	isDLQ := isDLQName(r.DisplayName)
 	isRetry := strings.Contains(low, "replay") || strings.Contains(low, "reprocessor") || strings.Contains(low, "remediation")
 
 	switch r.AssetType {

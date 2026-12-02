@@ -7,6 +7,7 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 var (
@@ -83,7 +84,7 @@ func (v *svgValidator) handleCharData(data xml.CharData) error {
 // ValidateSVG strictly parses an inline SVG string with encoding/xml and verifies it is safe
 // for embedded symbol sprites: single <svg> root, no XML directives/processing instructions,
 // no forbidden elements, no on* event handlers, no external/protocol-relative URLs or dangerous
-// URI schemes, no CSS @import/expression/backslash escapes, and only local #id url(...) references.
+// URI schemes, no CSS @import/expression/backslash escapes, and only local #id href and url(...) references.
 func ValidateSVG(svg string) error {
 	return parseAndValidateSVG(svg, nil)
 }
@@ -163,18 +164,25 @@ func validateSVGAttr(attr xml.Attr) error {
 		return fmt.Errorf("inline SVG has unsupported xmlns:%s %q", attr.Name.Local, val)
 	}
 
+	if local == "style" {
+		return validateCSSContent(val)
+	}
 	if err := validateValueSchemesAndURLs(val); err != nil {
 		return err
 	}
 	if local == "href" {
-		if strings.HasPrefix(strings.TrimSpace(val), "//") || strings.HasPrefix(stripControlAndSpace(val), "//") {
-			return fmt.Errorf("inline SVG must not contain protocol-relative external URLs")
-		}
+		return validateLocalHref(val)
 	}
-	if local == "style" {
-		if err := validateCSSContent(val); err != nil {
-			return err
-		}
+	return nil
+}
+
+func validateLocalHref(val string) error {
+	trimmed := strings.TrimSpace(val)
+	if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(stripControlAndSpace(val), "//") {
+		return fmt.Errorf("inline SVG must not contain protocol-relative external URLs")
+	}
+	if !strings.HasPrefix(trimmed, "#") || !isValidLocalID(trimmed[1:]) {
+		return fmt.Errorf("inline SVG href %q must target a local #id", val)
 	}
 	return nil
 }
@@ -217,22 +225,52 @@ func validateLocalCSSURLs(s string) error {
 	if !strings.Contains(strings.ToLower(s), "url") {
 		return nil
 	}
-	matches := cssURLStartRe.FindAllStringIndex(s, -1)
-	for _, loc := range matches {
-		rest := s[loc[1]:]
-		end := strings.IndexByte(rest, ')')
-		if end < 0 {
+	for pos := 0; pos < len(s); {
+		loc := cssURLStartRe.FindStringIndex(s[pos:])
+		if loc == nil {
+			break
+		}
+		contentStart := pos + loc[1]
+		endRel := strings.IndexByte(s[contentStart:], ')')
+		if endRel < 0 {
 			return fmt.Errorf("inline SVG contains malformed url() reference")
 		}
-		target := strings.TrimSpace(rest[:end])
-		if len(target) >= 2 && ((target[0] == '"' && target[len(target)-1] == '"') || (target[0] == '\'' && target[len(target)-1] == '\'')) {
-			target = strings.TrimSpace(target[1 : len(target)-1])
+		inner := s[contentStart : contentStart+endRel]
+		if _, ok := parseLocalCSSURL(inner); !ok {
+			return fmt.Errorf("inline SVG url() reference %q must target a local #id", strings.TrimSpace(inner))
 		}
-		if !strings.HasPrefix(target, "#") || len(target) < 2 {
-			return fmt.Errorf("inline SVG url() reference %q must target a local #id", target)
-		}
+		pos = contentStart + endRel + 1
 	}
 	return nil
+}
+
+func parseLocalCSSURL(inner string) (string, bool) {
+	target := strings.TrimSpace(inner)
+	if len(target) >= 2 &&
+		((target[0] == '"' && target[len(target)-1] == '"') ||
+			(target[0] == '\'' && target[len(target)-1] == '\'')) {
+		target = strings.TrimSpace(target[1 : len(target)-1])
+	}
+	if !strings.HasPrefix(target, "#") {
+		return "", false
+	}
+	id := target[1:]
+	if !isValidLocalID(id) {
+		return "", false
+	}
+	return id, true
+}
+
+func isValidLocalID(id string) bool {
+	if id == "" {
+		return false
+	}
+	for _, r := range id {
+		if r <= ' ' || unicode.IsSpace(r) || r == '\'' || r == '"' || r == '(' || r == ')' || r == '#' {
+			return false
+		}
+	}
+	return true
 }
 
 func stripControlAndSpace(s string) string {

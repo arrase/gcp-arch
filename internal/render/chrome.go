@@ -38,7 +38,7 @@ type ViewRect struct {
 	Height float64 `json:"height"`
 }
 
-// BrowserRenderResult mirrors window.__GCP_ARCH_RENDER_RESULT__ returned by router.js.
+// BrowserRenderResult mirrors the object resolved by window.__GCP_ARCH_RENDER_PROMISE__ in router.js.
 type BrowserRenderResult struct {
 	OK          bool         `json:"ok"`
 	Collisions  []Collision  `json:"collisions"`
@@ -165,7 +165,10 @@ func (r *ChromeDPRunner) Render(ctx context.Context, req BrowserRenderRequest) (
 		return nil, fmt.Errorf("set device metrics override: %w", err)
 	}
 
-	fileURL := (&url.URL{Scheme: "file", Path: htmlPath}).String()
+	if !filepath.IsAbs(htmlPath) {
+		return nil, fmt.Errorf("temp html path %q must be absolute", htmlPath)
+	}
+	fileURL := (&url.URL{Scheme: "file", Path: filepath.ToSlash(htmlPath)}).String()
 	if err := chromedp.Do(browserCtx, chromedp.Navigate(fileURL)); err != nil {
 		return nil, fmt.Errorf("navigate temp html: %w", err)
 	}
@@ -217,9 +220,14 @@ func resolveChromeExecutable(reqChromePath, defaultChromePath string) (string, e
 }
 
 func prepareChromeWorkDir(htmlBytes []byte) (workDir, htmlPath, userDataDir string, err error) {
-	workDir, err = os.MkdirTemp("", "gcp-arch-chrome-*")
+	workDir, err = createChromeTempDir()
 	if err != nil {
 		return "", "", "", fmt.Errorf("create temp chrome dir: %w", err)
+	}
+	workDir, err = filepath.Abs(workDir)
+	if err != nil {
+		_ = os.RemoveAll(workDir)
+		return "", "", "", fmt.Errorf("resolve temp chrome dir: %w", err)
 	}
 	userDataDir = filepath.Join(workDir, "profile")
 	if err := os.MkdirAll(userDataDir, 0o700); err != nil {
@@ -232,6 +240,26 @@ func prepareChromeWorkDir(htmlBytes []byte) (workDir, htmlPath, userDataDir stri
 		return "", "", "", fmt.Errorf("write temp html: %w", err)
 	}
 	return workDir, htmlPath, userDataDir, nil
+}
+
+// createChromeTempDir prefers a subdirectory of an absolute os.UserCacheDir over /tmp because
+// Snap-confined Chromium on Ubuntu cannot read files from the host /tmp namespace. Relative
+// XDG_CACHE_HOME values are ignored per the XDG Base Directory Specification so file:// URLs
+// never receive relative paths.
+func createChromeTempDir() (string, error) {
+	if cacheDir, err := os.UserCacheDir(); err == nil && filepath.IsAbs(cacheDir) {
+		base := filepath.Join(cacheDir, "gcp-arch")
+		if err := os.MkdirAll(base, 0o700); err == nil {
+			if dir, err := os.MkdirTemp(base, "chrome-*"); err == nil {
+				return filepath.Abs(dir)
+			}
+		}
+	}
+	dir, err := os.MkdirTemp("", "gcp-arch-chrome-*")
+	if err != nil {
+		return "", err
+	}
+	return filepath.Abs(dir)
 }
 
 func buildChromeAllocOpts(chromePath, userDataDir string) []chromedp.ExecAllocatorOption {
@@ -293,7 +321,7 @@ func captureSingleViewPNG(
 	out *BrowserOutput,
 	onPNG func(filename string, pngData []byte, vr *ViewReport) error,
 ) error {
-	isoRect, err := chromedp.Run(browserCtx, chromedp.Evaluate[ViewRect](
+	measured, err := chromedp.Run(browserCtx, chromedp.Evaluate[isolatedViewMeasure](
 		fmt.Sprintf("window.__GCP_ARCH_ISOLATE_VIEW__(%d)", idx),
 		chromedp.EvalAwaitPromise,
 	))
@@ -301,16 +329,8 @@ func captureSingleViewPNG(
 		return fmt.Errorf("isolate view %d: %w", idx, err)
 	}
 
-	scale := computeAdaptiveScale(isoRect.Width, isoRect.Height)
-	measured, err := chromedp.Run(browserCtx, chromedp.Evaluate[isolatedViewMeasure](
-		fmt.Sprintf("window.__GCP_ARCH_MEASURE_ISOLATED_VIEW__(%d)", idx),
-		chromedp.EvalAwaitPromise,
-	))
-	if err != nil {
-		return fmt.Errorf("measure isolated view %d: %w", idx, err)
-	}
-
 	vr := measured.ViewRect
+	scale := computeAdaptiveScale(vr.Width, vr.Height)
 	res.ViewRects[idx] = vr
 
 	captureBeyond := true
@@ -334,7 +354,7 @@ func captureSingleViewPNG(
 		fmt.Sprintf("window.__GCP_ARCH_HIDE_VIEW__ && window.__GCP_ARCH_HIDE_VIEW__(%d)", idx),
 	))
 
-	filename := fmt.Sprintf("%02d-%s.png", vr.Index, vr.ViewID)
+	filename := safeViewPNGFilename(vr.Index, vr.ViewID)
 	cfg, err := png.DecodeConfig(bytes.NewReader(shot.Data))
 	if err != nil {
 		return fmt.Errorf("decode captured png %q: %w", filename, err)

@@ -44,6 +44,16 @@ func Synthesize(
 	}
 
 	skel := buildSkeleton(facts, reg)
+	if len(skel.Nodes) == 0 {
+		return nil, &manifest.ValidationError{
+			Issues: []manifest.ValidationIssue{{
+				Code:    manifest.ErrViewPlacementCount,
+				ViewID:  manifest.SystemIndexViewID,
+				Subject: manifest.SystemIndexViewID,
+				Message: "facts file contains no diagrammable primary components (0 skeleton nodes)",
+			}},
+		}
+	}
 	llmResp, stats, err := annotateSkeleton(ctx, client, skel)
 	if err != nil {
 		return nil, err
@@ -65,18 +75,25 @@ func Synthesize(
 	}, nil
 }
 
-func validateSynthesizeInputs(facts *extract.FactsFile, client ModelClient, reg *icons.Registry) error {
+func validateFactsAndRegistry(facts *extract.FactsFile, reg *icons.Registry) error {
 	if facts == nil {
 		return fmt.Errorf("facts file must not be nil")
-	}
-	if client == nil {
-		return fmt.Errorf("model client must not be nil")
 	}
 	if reg == nil {
 		return fmt.Errorf("icons registry must not be nil")
 	}
 	if len(facts.Resources) > MaxActiveResources {
 		return &ScaleLimitError{ResourceCount: len(facts.Resources), MaxAllowed: MaxActiveResources}
+	}
+	return nil
+}
+
+func validateSynthesizeInputs(facts *extract.FactsFile, client ModelClient, reg *icons.Registry) error {
+	if err := validateFactsAndRegistry(facts, reg); err != nil {
+		return err
+	}
+	if client == nil {
+		return fmt.Errorf("model client must not be nil")
 	}
 	return nil
 }

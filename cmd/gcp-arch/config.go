@@ -5,12 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/arrase/gcp-arch/internal/render"
 	"github.com/arrase/gcp-arch/internal/synth"
 )
 
@@ -68,8 +71,8 @@ func defaultConfigPath() (string, error) {
 
 func loadDefaultConfig() (appConfig, error) {
 	path, err := defaultConfigPath()
-	if err != nil {
-		return appConfig{}, runtimeErr(fmt.Errorf("resolve config directory: %w", err))
+	if err != nil || path == "" {
+		return appConfig{}, nil
 	}
 	return loadConfigFile(path)
 }
@@ -135,7 +138,7 @@ func validateConfig(cfg *appConfig) error {
 	if cfg.Format == nil {
 		return nil
 	}
-	_, err = parseRenderFormats(strings.Join(cfg.Format, ","))
+	_, err = render.ParseFormats(strings.Join(cfg.Format, ","))
 	return err
 }
 
@@ -144,8 +147,8 @@ func cleanConfigProjectAliases(raw map[string]string) (map[string]string, error)
 		return raw, nil
 	}
 	cleaned := make(map[string]string, len(raw))
-	for rawNum, rawID := range raw {
-		if err := setProjectAlias(cleaned, rawNum, rawID, "project_aliases"); err != nil {
+	for _, rawNum := range slices.Sorted(maps.Keys(raw)) {
+		if err := setProjectAlias(cleaned, rawNum, raw[rawNum], "project_aliases"); err != nil {
 			return nil, err
 		}
 	}
