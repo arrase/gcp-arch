@@ -164,10 +164,11 @@ var (
 		"aiplatform.googleapis.com/Index":                  true,
 		"aiplatform.googleapis.com/FeatureGroup":           true,
 		"aiplatform.googleapis.com/FeatureView":            true,
+		"aiplatform.googleapis.com/BatchPredictionJob":     true,
 		"documentai.googleapis.com/ProcessorVersion":       true,
 		"workflows.googleapis.com/Execution":               true,
 		"cloudtasks.googleapis.com/Task":                   true,
-		// Control plane, IAM/Secrets sub-resources, Logging UI/settings & misc plumbing
+		// Control plane, IAM/Secrets sub-resources, Logging/Observability/Firebase & misc plumbing
 		"secretmanager.googleapis.com/SecretVersion":           true,
 		"iam.googleapis.com/ServiceAccountKey":                 true,
 		"logging.googleapis.com/RecentQuery":                   true,
@@ -176,6 +177,12 @@ var (
 		"logging.googleapis.com/Link":                          true,
 		"logging.googleapis.com/Settings":                      true,
 		"logging.googleapis.com/CmekSettings":                  true,
+		"observability.googleapis.com/Dataset":                 true,
+		"observability.googleapis.com/View":                    true,
+		"observability.googleapis.com/Bucket":                  true,
+		"firebaserules.googleapis.com/Ruleset":                 true,
+		"firebaserules.googleapis.com/Release":                 true,
+		"firebase.googleapis.com/FirebaseProject":              true,
 		"cloudresourcemanager.googleapis.com/Organization":     true,
 		"cloudresourcemanager.googleapis.com/Folder":           true,
 		"cloudresourcemanager.googleapis.com/Project":          true,
@@ -454,23 +461,21 @@ func (p *attrProjector) setURI(k, raw, defaultSvc string) {
 	if raw = strings.TrimSpace(raw); raw == "" {
 		return
 	}
-	if defaultSvc == svcCompute && !strings.Contains(raw, "/") {
-		switch k {
-		case "vpc":
-			if p.projID != "" {
-				p.attrs[k] = prefixComputeProjects + mapProject(p.projID, p.projIdx) + "/global/networks/" + raw
-			} else {
-				p.attrs[k] = raw
-			}
-			return
-		case "subnet":
-			if uri := resolveComputeSubnetURI(raw, p.projID, p.region, p.projIdx); uri != "" {
-				p.attrs[k] = uri
-			} else {
-				p.attrs[k] = raw
-			}
-			return
+	if defaultSvc == svcCompute && k == "subnet" {
+		if uri := resolveComputeSubnetURI(raw, p.projID, p.region, p.projIdx); uri != "" {
+			p.attrs[k] = uri
+		} else {
+			p.attrs[k] = raw
 		}
+		return
+	}
+	if defaultSvc == svcCompute && !strings.Contains(raw, "/") && k == "vpc" {
+		if p.projID != "" {
+			p.attrs[k] = prefixComputeProjects + mapProject(p.projID, p.projIdx) + "/global/networks/" + raw
+		} else {
+			p.attrs[k] = raw
+		}
+		return
 	}
 	if canon := CanonicalizeAIP122WithService(raw, defaultSvc, p.projIdx); canon != "" {
 		p.attrs[k] = canon
@@ -483,6 +488,10 @@ func resolveComputeSubnetURI(raw, projID, location string, projIdx map[string]st
 		return ""
 	}
 	if strings.Contains(s, "/") {
+		trimmed := strings.TrimLeft(s, "/")
+		if strings.HasPrefix(trimmed, "regions/") && projID != "" {
+			s = prefixProjects + mapProject(projID, projIdx) + "/" + trimmed
+		}
 		return CanonicalizeAIP122WithService(s, svcCompute, projIdx)
 	}
 	reg := regionFromLocation(location)
@@ -605,6 +614,7 @@ var assetAttrProjectors = map[string]attrProjectorFn{
 	"compute.googleapis.com/TargetVpnGateway":            projectTargetVpnGatewayAttrs,
 	"compute.googleapis.com/InterconnectAttachment":      projectInterconnectAttrs,
 	"compute.googleapis.com/ServiceAttachment":           projectServiceAttachmentAttrs,
+	"compute.googleapis.com/NetworkAttachment":           projectNetworkAttachmentAttrs,
 	"container.googleapis.com/Cluster":                   projectGKEClusterAttrs,
 	"apps.k8s.io/Deployment":                             projectK8sWorkloadAttrs,
 	"apps.k8s.io/StatefulSet":                            projectK8sWorkloadAttrs,
@@ -792,6 +802,16 @@ func projectInterconnectAttrs(p *attrProjector, data *structpb.Struct) {
 func projectServiceAttachmentAttrs(p *attrProjector, data *structpb.Struct) {
 	p.setStr("connection_preference", getStringField(data, "connectionPreference"))
 	p.setBool("enable_proxy_protocol", getBoolValue(data, "enableProxyProtocol"))
+}
+
+func projectNetworkAttachmentAttrs(p *attrProjector, data *structpb.Struct) {
+	p.setStr("connection_preference", getStringField(data, "connectionPreference"))
+	p.setURI("vpc", getStringField(data, "network"), svcCompute)
+	if subs := getStringListField(data, "subnetworks"); len(subs) > 0 {
+		p.setURI("subnet", subs[0], svcCompute)
+	} else {
+		p.setURI("subnet", getStringField(data, "subnetwork"), svcCompute)
+	}
 }
 
 func projectGKEClusterAttrs(p *attrProjector, data *structpb.Struct) {
@@ -1581,7 +1601,7 @@ func extractEnvMapRefs(envMap *structpb.Struct, projIdx map[string]string, envRe
 
 // isDefaultSandboxAsset classifies GCP default/sandbox assets that should be suppressed
 // when unreferenced (default VPC, default subnets, _Default/_Required LogBuckets/LogSinks,
-// default Cloud Build buckets, and default/Google-managed SAs).
+// default Cloud Build buckets, default/Google-managed SAs, and auto-generated PSC DNS zones).
 func isDefaultSandboxAsset(assetType, uri, displayName, networkAttr, emailAttr string) bool {
 	switch assetType {
 	case "compute.googleapis.com/Network":
@@ -1609,6 +1629,9 @@ func isDefaultSandboxAsset(assetType, uri, displayName, networkAttr, emailAttr s
 			email = shortResourceName(uri)
 		}
 		return isDefaultServiceAccount(email)
+	case "dns.googleapis.com/ManagedZone":
+		return strings.HasPrefix(strings.ToLower(shortResourceName(uri)), "goog-psc-vpc-") ||
+			strings.HasPrefix(strings.ToLower(displayName), "goog-psc-vpc-")
 	default:
 		return false
 	}

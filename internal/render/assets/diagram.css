@@ -1,10 +1,14 @@
 @page {
   size: A4 landscape;
-  margin: 10mm;
+  margin: 6mm;
 }
 
 * {
   box-sizing: border-box;
+}
+
+.nb {
+  white-space: nowrap;
 }
 
 html, body {
@@ -26,6 +30,10 @@ html, body {
   width: max-content;
 }
 
+.print-page {
+  display: contents;
+}
+
 .view-sheet {
   display: flex;
   flex-direction: column;
@@ -36,14 +44,6 @@ html, body {
   min-width: 760px;
   min-height: 420px;
   position: relative;
-  break-after: page;
-  page-break-after: always;
-  break-inside: avoid;
-}
-
-.view-sheet:last-child {
-  break-after: auto;
-  page-break-after: auto;
 }
 
 @media print {
@@ -55,11 +55,33 @@ html, body {
     margin: 0;
   }
 
+  .print-page {
+    display: block;
+    width: var(--print-frame-w, auto);
+    height: var(--print-frame-h, auto);
+    max-width: 284.5mm;
+    max-height: 197.5mm;
+    overflow: hidden;
+    break-after: page;
+    page-break-after: always;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .print-page:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+
   .view-sheet {
     width: var(--print-w, max-content);
     height: var(--print-h, auto);
-    overflow: hidden;
-    zoom: var(--print-scale, 1);
+    overflow: visible;
+    zoom: 1;
+    transform: scale(var(--print-scale, 1));
+    transform-origin: top left;
+    break-after: auto;
+    page-break-after: auto;
     break-inside: avoid;
     page-break-inside: avoid;
   }
@@ -147,6 +169,7 @@ html, body {
 .legend-line.dlq { background: repeating-linear-gradient(90deg, #dc2626 0 4px, transparent 4px 7px); }
 .legend-line.cicd { background: #7c3aed; }
 .legend-line.peering { background: repeating-linear-gradient(90deg, #9333ea 0 5px, transparent 5px 8px); }
+.legend-line.hybrid { border-top: 2px dashed #0891b2; background: transparent; height: 0; }
 .legend-line.inferred { background: repeating-linear-gradient(90deg, #64748b 0 3px, transparent 3px 6px); }
 
 .stage-banners {
@@ -184,39 +207,28 @@ html, body {
   align-items: stretch;
 }
 
-.view-body.dock-bottom > .governance-panel {
+.view-body.dock-bottom .governance-panel {
   width: 100%;
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-  gap: 12px 18px;
-  align-items: start;
-}
-
-.view-body.dock-bottom .gov-header {
-  grid-column: 1 / -1;
 }
 
 .view-body.dock-bottom .gov-sections {
-  display: contents;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  align-items: flex-start;
 }
 
 .view-body.dock-bottom .gov-group {
+  flex: 1 1 300px;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 6px;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 8px;
+  align-content: start;
   min-width: 0;
 }
 
 .view-body.dock-bottom .gov-group-title {
   grid-column: 1 / -1;
-}
-
-.view-body.dock-bottom .gov-footer {
-  min-width: 0;
-  padding: 8px 10px;
-  border: 1px solid #e2e8f0;
-  border-radius: 6px;
-  background: #f8fafc;
 }
 
 .view-body.wide-gov .governance-panel {
@@ -233,7 +245,7 @@ html, body {
   position: relative;
   display: flex;
   flex-direction: row;
-  align-items: stretch;
+  align-items: flex-start;
   column-gap: 80px;
   row-gap: 48px;
   padding: 40px 84px 48px 84px;
@@ -347,7 +359,7 @@ html, body {
 .box-kind-pill {
   font-family: 'JetBrains Mono', monospace;
   font-size: 9.5px;
-  font-weight: 600;
+  font-weight: 500;
   padding: 2px 6px;
   border-radius: 4px;
   background: #1e293b;
@@ -397,13 +409,13 @@ html, body {
   display: flex;
   flex-direction: row;
   align-items: flex-start;
-  gap: 72px;
+  gap: 88px;
 }
 
 .arch-box-body.wrap-lanes {
   display: grid;
   grid-template-columns: repeat(var(--lane-cols, 4), max-content);
-  gap: 28px 36px;
+  gap: 32px 64px;
   align-items: start;
   justify-content: start;
 }
@@ -414,6 +426,8 @@ html, body {
 .arch-box-body[data-lane-cols="6"] { --lane-cols: 6; }
 .arch-box-body[data-lane-cols="7"] { --lane-cols: 7; }
 .arch-box-body[data-lane-cols="8"] { --lane-cols: 8; }
+.arch-box-body[data-lane-cols="9"] { --lane-cols: 9; }
+.arch-box-body[data-lane-cols="10"] { --lane-cols: 10; }
 
 .arch-box-body.stack-vertical,
 .vpc-regions-stack,
@@ -435,8 +449,50 @@ html, body {
 .node-lane {
   display: flex;
   flex-direction: column;
+  align-items: stretch;
   gap: 30px;
 }
+
+.node-lane:has(> .arch-card[data-wide="1"]) > .arch-card:not([data-wide="2"]) {
+  width: 320px;
+}
+
+.node-lane:has(> .arch-card[data-wide="2"]) > .arch-card {
+  width: 372px;
+}
+
+/* Unconnected / Standalone Resource Shelf */
+.orphan-shelf {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed rgba(148, 163, 184, 0.5);
+}
+
+.orphan-shelf-header {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 9.5px;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #64748b;
+  overflow-wrap: anywhere;
+}
+
+.orphan-shelf-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--orphan-cols, 4), max-content);
+  gap: 18px 24px;
+  align-items: start;
+}
+
+.orphan-shelf-grid[data-orphan-cols="1"] { --orphan-cols: 1; }
+.orphan-shelf-grid[data-orphan-cols="2"] { --orphan-cols: 2; }
+.orphan-shelf-grid[data-orphan-cols="3"] { --orphan-cols: 3; }
+.orphan-shelf-grid[data-orphan-cols="4"] { --orphan-cols: 4; }
+.orphan-shelf-grid[data-orphan-cols="5"] { --orphan-cols: 5; }
 
 /* Resource Cards */
 .arch-card {
@@ -699,7 +755,7 @@ html, body {
 .gov-group-title {
   font-family: 'JetBrains Mono', monospace;
   font-size: 10px;
-  font-weight: 600;
+  font-weight: 500;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: #334155;
@@ -759,7 +815,7 @@ html, body {
 
 .view-footnote-tag {
   font-family: 'JetBrains Mono', monospace;
-  font-weight: 600;
+  font-weight: 500;
   color: #0f172a;
   margin-right: 4px;
 }

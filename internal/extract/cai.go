@@ -355,6 +355,7 @@ func Extract(ctx context.Context, clients *Clients, opts ExtractOptions) (*Facts
 	// 3. Suppress GKE node infra and index VPC/PSA peering, private IPs, and Cloud Run hosts.
 	st.suppressGKENodeInfra()
 	st.indexVPCAndPrivateIPs()
+	st.backfillNetworkAttachmentVPC()
 	st.indexCloudRunHosts()
 
 	// 4. Resolve GKE (ConfigMap refs, Workload Identity, Service->Workload, LB->NEG->Service, Ingress).
@@ -1409,6 +1410,7 @@ var retainedMetadataExtractors = map[string]metadataExtractor{
 	"compute.googleapis.com/TargetVpnGateway":            extractTargetVpnGatewayMetadata,
 	"compute.googleapis.com/InterconnectAttachment":      extractInterconnectMetadata,
 	"compute.googleapis.com/ServiceAttachment":           extractServiceAttachmentMetadata,
+	"compute.googleapis.com/NetworkAttachment":           extractNetworkAttachmentMetadata,
 	"container.googleapis.com/Cluster":                   extractGKEClusterMetadata,
 	"sqladmin.googleapis.com/Instance":                   extractSQLInstanceMetadata,
 	"alloydb.googleapis.com/Cluster":                     extractVPCParentMetadata,
@@ -1550,6 +1552,10 @@ func extractInterconnectMetadata(_ *extractState, rec *ingestedAsset, data *stru
 
 func extractServiceAttachmentMetadata(_ *extractState, rec *ingestedAsset, data *structpb.Struct) {
 	rec.addOutRef(getStringField(data, "targetService"), svcCompute, "psc.target", "")
+}
+
+func extractNetworkAttachmentMetadata(_ *extractState, rec *ingestedAsset, _ *structpb.Struct) {
+	setNetworkParentURI(rec)
 }
 
 func extractGKEClusterMetadata(st *extractState, rec *ingestedAsset, data *structpb.Struct) {
@@ -2190,7 +2196,7 @@ func (st *extractState) reconcilePostCAI() {
 		case assetTypeRunService:
 			st.reconcileCloudRunService(a)
 			st.finalizeCloudRunNetworking(a)
-		case assetTypeRunJob, assetTypeRunWorkerPool:
+		case assetTypeRunJob, assetTypeRunWorkerPool, "compute.googleapis.com/NetworkAttachment":
 			st.finalizeCloudRunNetworking(a)
 		case "appengine.googleapis.com/Service":
 			st.reconcileAppEngineService(a)
@@ -2206,6 +2212,17 @@ func (st *extractState) finalizeCloudRunNetworking(a *ingestedAsset) {
 	}
 	st.expandBareSubnetAttr(a)
 	setNetworkParentURI(a)
+}
+
+func (st *extractState) backfillNetworkAttachmentVPC() {
+	for _, a := range st.assets {
+		if a.suppressed || a.assetType != "compute.googleapis.com/NetworkAttachment" {
+			continue
+		}
+		if sub := getAttrString(a.attrs, "subnet"); sub != "" {
+			a.setAttrIfEmpty("vpc", st.subnetToVPC[sub])
+		}
+	}
 }
 
 func (st *extractState) normalizeAssetServiceAccount(a *ingestedAsset) {

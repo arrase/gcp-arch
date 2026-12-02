@@ -582,17 +582,14 @@ func (cb *containerBuilder) ensureStubVPC(projID, hostProj, vpcName string) stri
 		cid += "_" + sanitizeID(vpcName)
 		title = "VPC: " + vpcName
 	}
-	var subtitle string
 	var badges []string
 	if hostProj != "" && hostProj != projID {
-		subtitle = "Host: " + hostProj
 		badges = []string{fmt.Sprintf("Shared VPC (%s)", hostProj)}
 	}
 	cb.addContainer(manifest.Container{
 		ID:                cid,
 		Kind:              manifest.ContainerVPC,
 		Title:             title,
-		Subtitle:          subtitle,
 		ParentContainerID: projCID,
 		Badges:            badges,
 		OrderHint:         40,

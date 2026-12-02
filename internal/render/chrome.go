@@ -217,7 +217,7 @@ func resolveChromeExecutable(reqChromePath, defaultChromePath string) (string, e
 }
 
 func prepareChromeWorkDir(htmlBytes []byte) (workDir, htmlPath, userDataDir string, err error) {
-	workDir, err = os.MkdirTemp("", "gcp-arch-chrome-*")
+	workDir, err = createChromeTempDir()
 	if err != nil {
 		return "", "", "", fmt.Errorf("create temp chrome dir: %w", err)
 	}
@@ -232,6 +232,20 @@ func prepareChromeWorkDir(htmlBytes []byte) (workDir, htmlPath, userDataDir stri
 		return "", "", "", fmt.Errorf("write temp html: %w", err)
 	}
 	return workDir, htmlPath, userDataDir, nil
+}
+
+// createChromeTempDir prefers a subdirectory of os.UserCacheDir over /tmp because
+// Snap-confined Chromium on Ubuntu cannot read files from the host /tmp namespace.
+func createChromeTempDir() (string, error) {
+	if cacheDir, err := os.UserCacheDir(); err == nil && cacheDir != "" {
+		base := filepath.Join(cacheDir, "gcp-arch")
+		if err := os.MkdirAll(base, 0o700); err == nil {
+			if dir, err := os.MkdirTemp(base, "chrome-*"); err == nil {
+				return dir, nil
+			}
+		}
+	}
+	return os.MkdirTemp("", "gcp-arch-chrome-*")
 }
 
 func buildChromeAllocOpts(chromePath, userDataDir string) []chromedp.ExecAllocatorOption {

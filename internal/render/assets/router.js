@@ -3,13 +3,13 @@
 
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const MAX_REFLOW_PASSES = 3;
-  const PRINT_MAX_HEIGHT = 685;
-  const PRINT_MAX_WIDTH = 1024;
+  const PRINT_MAX_HEIGHT = 736;
+  const PRINT_MAX_WIDTH = 1060;
   const PILL_HEIGHT = 15;
   const PILL_PAD_X = 5;
   const PILL_FONT_SIZE = 9;
   const BRIDGE_RADIUS = 4.5;
-  const LANE_STEP = 7.5;
+  const LANE_STEP = 8;
 
   const ASTAR_DX = [1, -1, 0, 0];
   const ASTAR_DY = [0, 0, 1, -1];
@@ -201,7 +201,7 @@
     return out;
   }
 
-  function buildChannelCoords(cards, headers, boxes, stageW, stageH) {
+  function buildChannelCoords(cards, headers, boxes, orphanShelves, stageW, stageH) {
     const xs = [10, 20, stageW - 20, stageW - 10];
     const ys = [10, 20, stageH - 20, stageH - 10];
 
@@ -223,6 +223,10 @@
     for (const b of boxes) {
       xs.push(clampX(b.left - 12), clampX(b.right + 12));
       ys.push(clampY(b.top - 12), clampY(b.bottom + 12));
+    }
+    for (const os of orphanShelves || []) {
+      xs.push(clampX(os.left - 8), clampX(os.right + 8));
+      ys.push(clampY(os.top - 8), clampY(os.bottom + 8));
     }
 
     const xEdges = uniqueSortedCoords(xIntervals.flatMap(([l, r]) => [l, r]), 2);
@@ -316,7 +320,7 @@
     }
   }
 
-  function buildStaticGridMasks(gridXs, gridYs, cardRects, headerRects, boxEntries, boxTopBands) {
+  function buildStaticGridMasks(gridXs, gridYs, cardRects, headerRects, boxEntries, boxTopBands, orphanShelfRects) {
     const gw = gridXs.length;
     const gh = gridYs.length;
     const hStride = Math.max(0, gw - 1);
@@ -370,6 +374,16 @@
     for (const tb of boxTopBands) {
       markHorizontalRect(grid, tb, 1, idx => { hFlags[idx] |= 2; });
       markVerticalTopBand(grid, tb, vFlags);
+    }
+
+    for (const os of orphanShelfRects || []) {
+      markRectOnGrid(
+        grid,
+        os,
+        2,
+        idx => { hFlags[idx] |= 4; },
+        idx => { vFlags[idx] |= 4; }
+      );
     }
 
     return {
@@ -441,12 +455,25 @@
       : { outSide: 'top', inSide: 'bottom' };
   }
 
-  function computePortSidePair(s, t, isRetryOrDLQ) {
+  function externalRightSourceSidePair(s, t) {
+    if (Math.abs(s.cy - t.cy) <= 140) {
+      return { outSide: 'left', inSide: 'right' };
+    }
+    if (t.cy > s.bottom) {
+      return { outSide: 'bottom', inSide: 'right' };
+    }
+    return { outSide: 'top', inSide: 'right' };
+  }
+
+  function computePortSidePair(s, t, isRetryOrDLQ, isExternalSrc) {
     if (isPointRect(s)) {
       return { outSide: 'point', inSide: sideFacingPoint(s, t) };
     }
     if (isPointRect(t)) {
       return { outSide: sideFacingPoint(t, s), inSide: 'point' };
+    }
+    if (!isRetryOrDLQ && isExternalSrc && s.left > t.right - 8) {
+      return externalRightSourceSidePair(s, t);
     }
     if (isRetryOrDLQ || s.left > t.right - 8) {
       return retryOrBackwardSidePair(s, t);
@@ -482,10 +509,34 @@
     return { x: r.left + r.width * t, y: r.top, side, stubOffset };
   }
 
-  function compareSidePortEntries(a, b, specs, isHorizSide) {
+  function compareHorizSidePortEntries(a, b, oa, ob, side, r) {
+    if (Math.abs(oa.cy - ob.cy) > 8) {
+      if (oa.cx < r.left && ob.cx < r.left) {
+        return side === 'bottom' ? oa.cy - ob.cy : ob.cy - oa.cy;
+      }
+      if (oa.cx > r.right && ob.cx > r.right) {
+        return side === 'bottom' ? ob.cy - oa.cy : oa.cy - ob.cy;
+      }
+    }
+    const diff = oa.cx - ob.cx;
+    return diff !== 0 ? diff : a.idx - b.idx;
+  }
+
+  function compareSidePortEntries(a, b, specs, side, r) {
     const oa = a.isOut ? specs[a.idx].t : specs[a.idx].s;
     const ob = b.isOut ? specs[b.idx].t : specs[b.idx].s;
-    const diff = isHorizSide ? oa.cx - ob.cx : oa.cy - ob.cy;
+    if (side === 'top' || side === 'bottom') {
+      return compareHorizSidePortEntries(a, b, oa, ob, side, r);
+    }
+    if (Math.abs(oa.cy - ob.cy) < 40 && oa.cx !== ob.cx) {
+      if (oa.cy < r.top && ob.cy < r.top) {
+        return side === 'right' ? oa.cx - ob.cx : ob.cx - oa.cx;
+      }
+      if (oa.cy > r.bottom && ob.cy > r.bottom) {
+        return side === 'right' ? ob.cx - oa.cx : oa.cx - ob.cx;
+      }
+    }
+    const diff = oa.cy - ob.cy;
     return diff !== 0 ? diff : a.idx - b.idx;
   }
 
@@ -495,8 +546,7 @@
       const nodeId = key.slice(0, sepIdx);
       const side = key.slice(sepIdx + 1);
       const r = nodeRects.get(nodeId);
-      const isHorizSide = side === 'top' || side === 'bottom';
-      list.sort((a, b) => compareSidePortEntries(a, b, specs, isHorizSide));
+      list.sort((a, b) => compareSidePortEntries(a, b, specs, side, r));
       const count = list.length;
       for (let k = 0; k < count; k++) {
         const entry = list[k];
@@ -510,19 +560,22 @@
     }
   }
 
-  function buildRoutePortSpec(item, idx, nodeRects, sidePorts) {
+  function buildRoutePortSpec(item, idx, nodeRects, externalNodeIds, sidePorts) {
     const s = endpointRect(item.srcPoint, item.from, nodeRects);
     const t = endpointRect(item.dstPoint, item.to, nodeRects);
     if (!s || !t) return null;
-    const { outSide, inSide } = computePortSidePair(s, t, item.is_retry_or_dlq);
+    const isExternalSrc = Boolean(item.from && externalNodeIds && externalNodeIds.has(item.from));
+    const pair = computePortSidePair(s, t, item.is_retry_or_dlq, isExternalSrc);
+    const outSide = item.forcedOutSide || pair.outSide;
+    const inSide = item.forcedInSide || pair.inSide;
     if (outSide !== 'point') addMapListEntry(sidePorts, `${item.from}:${outSide}`, { idx, isOut: true });
     if (inSide !== 'point') addMapListEntry(sidePorts, `${item.to}:${inSide}`, { idx, isOut: false });
     return { outSide, inSide, s, t };
   }
 
-  function computePorts(routeItems, nodeRects) {
+  function computePorts(routeItems, nodeRects, externalNodeIds) {
     const sidePorts = new Map();
-    const specs = routeItems.map((item, idx) => buildRoutePortSpec(item, idx, nodeRects, sidePorts));
+    const specs = routeItems.map((item, idx) => buildRoutePortSpec(item, idx, nodeRects, externalNodeIds, sidePorts));
 
     const starts = new Array(routeItems.length);
     const ends = new Array(routeItems.length);
@@ -596,7 +649,7 @@
   function blockedByCardsSlow(ctx, x1, y1, x2, y2) {
     const { cardRects, srcRect, dstRect } = ctx;
     for (const ob of cardRects) {
-      const pad = (ob === srcRect || ob === dstRect) ? -3 : 4;
+      const pad = (ob === srcRect || ob === dstRect) ? 1 : 4;
       if (segIntersectsRect(x1, y1, x2, y2, ob, pad)) return true;
     }
     return false;
@@ -626,7 +679,17 @@
     if (ch === -2) return blockedByCardsSlow(ctx, x1, y1, x2, y2);
     if (ch < 0) return false;
     if (ch !== ctx.srcCardIdx && ch !== ctx.dstCardIdx) return true;
-    return segIntersectsRect(x1, y1, x2, y2, ctx.cardRects[ch], -3);
+    return segIntersectsRect(x1, y1, x2, y2, ctx.cardRects[ch], 1);
+  }
+
+  function segOutsideCommonProjects(commonProjectBoxes, x1, y1, x2, y2) {
+    if (!commonProjectBoxes || commonProjectBoxes.length === 0) return false;
+    const mx = (x1 + x2) / 2;
+    const my = (y1 + y2) / 2;
+    for (const pb of commonProjectBoxes) {
+      if (!pointInsideRect(mx, my, pb, 2)) return true;
+    }
+    return false;
   }
 
   function hasNonAncestorBoxHit(boxMask, segIdx, boxWords, nonAncMask, nonAncMask0) {
@@ -675,6 +738,12 @@
     if ((flags & 2) !== 0) {
       penalty += 600;
     }
+    if (ctx.avoidOrphanShelves && (flags & 4) !== 0) {
+      penalty += 4000;
+    }
+    if (segOutsideCommonProjects(ctx.commonProjectBoxes, x1, y1, x2, y2)) {
+      penalty += 15000;
+    }
     return penalty;
   }
 
@@ -688,6 +757,12 @@
     }
     if (hitsBoxTopBand(ctx.boxTopBands, x1, y1, x2, y2, isH)) {
       penalty += 600;
+    }
+    if (ctx.avoidOrphanShelves && hitsAnyRect(ctx.orphanShelfRects, x1, y1, x2, y2, 2)) {
+      penalty += 4000;
+    }
+    if (segOutsideCommonProjects(ctx.commonProjectBoxes, x1, y1, x2, y2)) {
+      penalty += 15000;
     }
     return penalty;
   }
@@ -794,8 +869,8 @@
   }
 
   function routeOrthogonalAStar(pStart, pEnd, routeCtx, edgeCtx) {
-    const { gridMasks, cardRects, headerRects, boxTopBands, routedSegs, workspace } = routeCtx;
-    const { srcRect, dstRect, nonAncestorBoxes, allowedBoxes, bundleId, isTrunk } = edgeCtx;
+    const { gridMasks, cardRects, headerRects, boxTopBands, orphanShelfRects, routedSegs, workspace } = routeCtx;
+    const { srcRect, dstRect, nonAncestorBoxes, allowedBoxes, commonProjectBoxes, avoidOrphanShelves, bundleId, isTrunk } = edgeCtx;
     const sStub = resolveStub(pStart, srcRect, routeCtx);
     const eStub = resolveStub(pEnd, dstRect, routeCtx);
 
@@ -824,7 +899,10 @@
       cardRects,
       headerRects,
       nonAncestorBoxes,
+      commonProjectBoxes,
       boxTopBands,
+      orphanShelfRects,
+      avoidOrphanShelves,
       gridMasks,
       nonAncMask,
       nonAncMask0: nonAncMask[0],
@@ -907,33 +985,37 @@
         const a = pts[si];
         const b = pts[si + 1];
         if (Math.abs(a.y - b.y) < 0.5) {
-          addMapListEntry(hBuckets, Math.round(a.y / 2) * 2, { ei, si, laneGroup, min: Math.min(a.x, b.x), max: Math.max(a.x, b.x) });
+          addMapListEntry(hBuckets, Math.round(a.y / 6) * 6, { ei, si, laneGroup, min: Math.min(a.x, b.x), max: Math.max(a.x, b.x) });
         } else if (Math.abs(a.x - b.x) < 0.5) {
-          addMapListEntry(vBuckets, Math.round(a.x / 2) * 2, { ei, si, laneGroup, min: Math.min(a.y, b.y), max: Math.max(a.y, b.y) });
+          addMapListEntry(vBuckets, Math.round(a.x / 6) * 6, { ei, si, laneGroup, min: Math.min(a.y, b.y), max: Math.max(a.y, b.y) });
         }
       }
     }
     return { hBuckets, vBuckets };
   }
 
-  function isShiftedSegClear(sepCtx, meta, x1, y1, x2, y2) {
-    const { srcRect, dstRect, nonAncestorBoxes } = meta;
+  function isShiftedSegClear(sepCtx, meta, x1, y1, x2, y2, srcPad = 1, dstPad = 1) {
+    const { srcRect, dstRect, nonAncestorBoxes, commonProjectBoxes, avoidOrphanShelves } = meta;
     for (const ob of sepCtx.cardRects) {
-      const pad = (ob === srcRect || ob === dstRect) ? -2 : 4;
+      let pad = 4;
+      if (ob === srcRect) pad = srcPad;
+      else if (ob === dstRect) pad = dstPad;
       if (segIntersectsRect(x1, y1, x2, y2, ob, pad)) return false;
     }
     if (hitsAnyRect(sepCtx.headerRects, x1, y1, x2, y2, 3)) return false;
     if (hitsAnyRect(nonAncestorBoxes, x1, y1, x2, y2, 2)) return false;
+    if (avoidOrphanShelves && hitsAnyRect(sepCtx.orphanShelfRects, x1, y1, x2, y2, 2)) return false;
+    if (segOutsideCommonProjects(commonProjectBoxes, x1, y1, x2, y2)) return false;
     if (Math.abs(y1 - y2) < 0.5 && hitsAnyRect(sepCtx.boxTopBands, x1, y1, x2, y2, 1)) return false;
     return true;
   }
 
   function segOverlapsAxisCoord(p1, p2, isH, newCoord, segMin, segMax) {
     if (isH) {
-      if (Math.abs(p1.y - p2.y) >= 0.5 || Math.abs(newCoord - p1.y) >= 5) return false;
+      if (Math.abs(p1.y - p2.y) >= 0.5 || Math.abs(newCoord - p1.y) >= 7) return false;
       return Math.min(segMax, Math.max(p1.x, p2.x)) > Math.max(segMin, Math.min(p1.x, p2.x)) + 1;
     }
-    if (Math.abs(p1.x - p2.x) >= 0.5 || Math.abs(newCoord - p1.x) >= 5) return false;
+    if (Math.abs(p1.x - p2.x) >= 0.5 || Math.abs(newCoord - p1.x) >= 7) return false;
     return Math.min(segMax, Math.max(p1.y, p2.y)) > Math.max(segMin, Math.min(p1.y, p2.y)) + 1;
   }
 
@@ -970,13 +1052,15 @@
     const b = pts[si + 1];
     const prev = pts[si - 1];
     const next = pts[si + 2];
+    const prevSrcPad = si === 1 ? 0 : 1;
+    const nextDstPad = si === pts.length - 3 ? 0 : 1;
     const clear = isH
-      ? isShiftedSegClear(sepCtx, meta, a.x, newCoord, b.x, newCoord) &&
-        isShiftedSegClear(sepCtx, meta, prev.x, prev.y, a.x, newCoord) &&
-        isShiftedSegClear(sepCtx, meta, b.x, newCoord, next.x, next.y)
-      : isShiftedSegClear(sepCtx, meta, newCoord, a.y, newCoord, b.y) &&
-        isShiftedSegClear(sepCtx, meta, prev.x, prev.y, newCoord, a.y) &&
-        isShiftedSegClear(sepCtx, meta, newCoord, b.y, next.x, next.y);
+      ? isShiftedSegClear(sepCtx, meta, a.x, newCoord, b.x, newCoord, 1, 1) &&
+        isShiftedSegClear(sepCtx, meta, prev.x, prev.y, a.x, newCoord, prevSrcPad, 1) &&
+        isShiftedSegClear(sepCtx, meta, b.x, newCoord, next.x, next.y, 1, nextDstPad)
+      : isShiftedSegClear(sepCtx, meta, newCoord, a.y, newCoord, b.y, 1, 1) &&
+        isShiftedSegClear(sepCtx, meta, prev.x, prev.y, newCoord, a.y, prevSrcPad, 1) &&
+        isShiftedSegClear(sepCtx, meta, newCoord, b.y, next.x, next.y, 1, nextDstPad);
     if (!clear) return false;
     return !conflictsWithOtherPaths(sepCtx, ei, si, isH, newCoord);
   }
@@ -1011,7 +1095,7 @@
     const a = pts[item.si];
     const b = pts[item.si + 1];
     const base = isH ? a.y : a.x;
-    for (const mult of [1, 0.5]) {
+    for (const mult of [1, -1, 1.5, -1.5]) {
       const candidate = base + offset * mult;
       if (!canShiftSegment(sepCtx, item.ei, item.si, isH, candidate)) continue;
       if (isH) {
@@ -1036,8 +1120,9 @@
       if (list.length <= 1) continue;
       const { groups, totalLanes } = assignBucketLanes(list);
       if (totalLanes <= 1) continue;
+      const anchorLane = Math.floor((totalLanes - 1) / 2);
       for (const g of groups) {
-        const offset = (g.lane - (totalLanes - 1) / 2) * LANE_STEP;
+        const offset = (g.lane - anchorLane) * LANE_STEP;
         if (Math.abs(offset) < 0.5) continue;
         shiftLaneGroup(sepCtx, g, offset, isH);
       }
@@ -1052,6 +1137,7 @@
       cardRects: viewCtx.cardRects,
       headerRects: viewCtx.headerRects,
       boxTopBands: viewCtx.boxTopBands,
+      orphanShelfRects: viewCtx.orphanShelfRects,
       stageW: viewCtx.stageW,
       stageH: viewCtx.stageH
     };
@@ -1079,7 +1165,9 @@
 
     const dir = b.x >= a.x ? 1 : -1;
     crosses.sort((u, v) => (dir > 0 ? u - v : v - u));
-    let d = `M ${a.x.toFixed(1)} ${a.y.toFixed(1)}`;
+    const yStr = a.y.toFixed(1);
+    let d = `M ${a.x.toFixed(1)} ${yStr}`;
+    let haloD = '';
     let prevX = a.x;
     let jumped = false;
     for (const cx of crosses) {
@@ -1088,13 +1176,16 @@
       const xBefore = cx - dir * r;
       const xAfter = cx + dir * r;
       const sweep = dir > 0 ? 1 : 0;
-      d += ` L ${xBefore.toFixed(1)} ${a.y.toFixed(1)} A ${r} ${r} 0 0 ${sweep} ${xAfter.toFixed(1)} ${a.y.toFixed(1)}`;
+      d += ` L ${xBefore.toFixed(1)} ${yStr} A ${r} ${r} 0 0 ${sweep} ${xAfter.toFixed(1)} ${yStr}`;
+      const hBefore = cx - dir * (r + 1.5);
+      const hAfter = cx + dir * (r + 1.5);
+      haloD += `${haloD ? ' ' : ''}M ${hBefore.toFixed(1)} ${yStr} L ${xBefore.toFixed(1)} ${yStr} A ${r} ${r} 0 0 ${sweep} ${xAfter.toFixed(1)} ${yStr} L ${hAfter.toFixed(1)} ${yStr}`;
       prevX = xAfter;
       jumped = true;
     }
     if (!jumped) return null;
     d += ` L ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
-    return d;
+    return { d, haloD };
   }
 
   function measureSheetAR(sheet) {
@@ -1123,7 +1214,7 @@
   }
 
   function defaultWrapLaneCols(laneCount) {
-    return Math.max(3, Math.ceil(Math.sqrt(laneCount * 1.5)));
+    return Math.max(4, Math.ceil(Math.sqrt(laneCount * 1.8)));
   }
 
   function currentLaneCols(bodyEl, laneCount) {
@@ -1141,7 +1232,7 @@
       if (isPureLanes && laneCount > 2) {
         body.classList.remove('stack-vertical');
       }
-      if (!isPureLanes || laneCount <= 6 || body.classList.contains('wrap-lanes')) continue;
+      if (!isPureLanes || laneCount <= 7 || body.classList.contains('wrap-lanes')) continue;
       body.classList.add('wrap-lanes');
       body.style.setProperty('--lane-cols', String(defaultWrapLaneCols(laneCount)));
     }
@@ -1303,6 +1394,8 @@
     if (gov && !viewBody.classList.contains('dock-bottom') && shouldDockGovBottom(m, stage, gov)) {
       viewBody.classList.remove('wide-gov');
       viewBody.classList.add('dock-bottom');
+      const govSections = gov.querySelector('.gov-sections');
+      if (govSections) govSections.style.flexDirection = 'row';
       m = measureSheetAR(sheet);
     }
     if (m.ar > 2.35) {
@@ -1315,7 +1408,7 @@
     if (pass <= 0) return;
     const stage = sheet.querySelector('.diagram-stage');
     const stageGap = pass === 1 ? 96 : Math.min(208, 80 + pass * 42);
-    const bodyGap = Math.min(150, 60 + pass * 24);
+    const bodyGap = Math.min(180, 96 + pass * 34);
     const laneGap = Math.min(64, 30 + pass * 10);
     if (stage) {
       stage.style.columnGap = stageGap + 'px';
@@ -1360,27 +1453,21 @@
     return set;
   }
 
+  function formatFootnoteSuffix(activeEdges, edgeIndices) {
+    if (!edgeIndices || edgeIndices.length === 0) return '';
+    const seen = new Set();
+    for (const ei of edgeIndices) {
+      const num = activeEdges[ei]?.footnote_num || 0;
+      if (num > 0) seen.add(num);
+    }
+    if (seen.size === 0) return '';
+    const nums = Array.from(seen).sort((a, b) => a - b);
+    return ` [${nums.join(',')}]`;
+  }
+
   function buildBusBundles(activeEdges, minBundleSize) {
     const used = new Set();
     const bundles = [];
-
-    const dominantVerb = (idxs) => {
-      const counts = new Map();
-      for (const idx of idxs) {
-        const v = (activeEdges[idx].verb || '').trim();
-        if (!v) continue;
-        counts.set(v, (counts.get(v) || 0) + 1);
-      }
-      let best = '';
-      let bestC = -1;
-      for (const [v, c] of counts.entries()) {
-        if (c > bestC || (c === bestC && v < best)) {
-          best = v;
-          bestC = c;
-        }
-      }
-      return best;
-    };
 
     const collectBundles = (indices, minSize, kind, keyFn, labelFn) => {
       const groups = new Map();
@@ -1418,12 +1505,9 @@
       const dashed = Boolean(st.dash || e.heuristic || e.is_retry_or_dlq);
       return `${hubId}|${(e.verb || '').trim()}|${e.flow_kind || ''}|${st.tag}|${dashed}`;
     };
-    const exactVerbLabel = (idxs, sample) => `${(sample.verb || '').trim()} (${idxs.length}×)`;
+    const exactVerbLabel = (idxs, sample) => `${(sample.verb || '').trim()} (${idxs.length}×)${formatFootnoteSuffix(activeEdges, idxs)}`;
     collectBundles(allIdxs, minBundleSize, 'fan_in', e => exactBundleKey(e.to, e), exactVerbLabel);
     collectBundles(allIdxs, minBundleSize, 'fan_out', e => exactBundleKey(e.from, e), exactVerbLabel);
-    if (activeEdges.length >= 20) {
-      collectBundles(allIdxs, 3, 'fan_in', e => `${e.to}|${edgeStyle(e).tag}`, idxs => `${dominantVerb(idxs)} (${idxs.length}×)`);
-    }
 
     const singletons = activeEdges.map((_, i) => i).filter(i => !used.has(i));
     return { bundles, singletons };
@@ -1444,7 +1528,8 @@
     return !pointHitsAnyRect(x, y, viewCtx.cardRects, 10) &&
       !pointHitsAnyRect(x, y, viewCtx.headerRects, 8) &&
       !pointHitsAnyRect(x, y, viewCtx.boxTopBands, 4) &&
-      !pointHitsAnyRect(x, y, viewCtx.borderBands, 6);
+      !pointHitsAnyRect(x, y, viewCtx.borderBands, 6) &&
+      !pointHitsAnyRect(x, y, viewCtx.orphanShelfRects || [], 4);
   }
 
   function commonAncestorBoxIds(nodeIds, ancestorsOfNode) {
@@ -1458,8 +1543,41 @@
     return common;
   }
 
-  function scoreJunctionCandidate(x, y, hubRect, memberRects, nonCommonBoxes, usedJunctions) {
-    let score = 0;
+  function computeMemberBounds(memberRects) {
+    return {
+      minMemberLeft: Math.min(...memberRects.map(m => m.left)),
+      maxMemberRight: Math.max(...memberRects.map(m => m.right)),
+      minMemberTop: Math.min(...memberRects.map(m => m.top)),
+      maxMemberBottom: Math.max(...memberRects.map(m => m.bottom))
+    };
+  }
+
+  function bundleCorridorPenalty(x, y, bundleKind, hubRect, bounds) {
+    let pen = 0;
+    if (bundleKind === 'fan_out' && hubRect.right <= bounds.minMemberLeft + 8) {
+      if (x > bounds.minMemberLeft - 6) pen += 6000;
+      if (x < hubRect.right + 6) pen += 6000;
+    } else if (bundleKind === 'fan_in' && bounds.maxMemberRight <= hubRect.left + 8) {
+      if (x < bounds.maxMemberRight + 6) pen += 6000;
+      if (x > hubRect.left - 6) pen += 6000;
+    } else if (bundleKind === 'fan_out' && hubRect.left >= bounds.maxMemberRight - 8) {
+      if (x < bounds.maxMemberRight + 6) pen += 6000;
+      if (x > hubRect.left - 6) pen += 6000;
+    } else if (bundleKind === 'fan_in' && bounds.minMemberLeft >= hubRect.right - 8) {
+      if (x > bounds.minMemberLeft - 6) pen += 6000;
+      if (x < hubRect.right + 6) pen += 6000;
+    }
+    const spanTop = Math.min(hubRect.top, bounds.minMemberTop);
+    const spanBottom = Math.max(hubRect.bottom, bounds.maxMemberBottom);
+    if (y < spanTop - 16 || y > spanBottom + 16) {
+      pen += 2000;
+    }
+    return pen;
+  }
+
+  function scoreJunctionCandidate(x, y, jCtx) {
+    const { bundleKind, hubRect, memberRects, bounds, nonCommonBoxes, commonProjectBoxes, usedJunctions } = jCtx;
+    let score = bundleCorridorPenalty(x, y, bundleKind, hubRect, bounds);
     for (const uj of usedJunctions) {
       if (Math.hypot(x - uj.x, y - uj.y) < 16) {
         score += 2000;
@@ -1469,13 +1587,16 @@
     for (const ncb of nonCommonBoxes) {
       if (pointInsideRect(x, y, ncb, 2)) score += 5000;
     }
+    for (const pb of commonProjectBoxes) {
+      if (!pointInsideRect(x, y, pb, 0)) score += 15000;
+    }
     let tapSum = 0;
     for (const mr of memberRects) {
       tapSum += Math.abs(x - mr.cx) + Math.abs(y - mr.cy);
     }
     const avgTap = tapSum / Math.max(1, memberRects.length);
     const trunkDist = Math.abs(x - hubRect.cx) + Math.abs(y - hubRect.cy);
-    const shortTrunkPen = trunkDist < 95 ? (95 - trunkDist) * 5 : 0;
+    const shortTrunkPen = trunkDist < 32 ? (32 - trunkDist) * 4 : 0;
     return score + avgTap * 0.7 + trunkDist * 0.5 + shortTrunkPen;
   }
 
@@ -1490,15 +1611,30 @@
     const { xs, ys, nodeRects, boxEntries, ancestorsOfNode } = viewCtx;
     const hubRect = nodeRects.get(bundle.hubId);
     const memberRects = bundle.memberIds.map(id => nodeRects.get(id)).filter(Boolean);
+    const bounds = computeMemberBounds(memberRects);
+    bundle.hubRect = hubRect;
+    bundle.bounds = bounds;
     const commonAnc = commonAncestorBoxIds([bundle.hubId, ...bundle.memberIds], ancestorsOfNode);
     const nonCommonBoxes = boxEntries.filter(b => b.id && !commonAnc.has(b.id)).map(b => b.stageRect);
+    const commonProjectBoxes = boxEntries
+      .filter(b => b.kind === 'PROJECT' && b.id && commonAnc.has(b.id))
+      .map(b => b.stageRect);
+    const jCtx = {
+      bundleKind: bundle.kind,
+      hubRect,
+      memberRects,
+      bounds,
+      nonCommonBoxes,
+      commonProjectBoxes,
+      usedJunctions
+    };
 
     let bestPt = null;
     let bestScore = Infinity;
     for (const x of xs) {
       for (const y of ys) {
         if (!isJunctionPointClear(x, y, viewCtx)) continue;
-        const score = scoreJunctionCandidate(x, y, hubRect, memberRects, nonCommonBoxes, usedJunctions);
+        const score = scoreJunctionCandidate(x, y, jCtx);
         if (score < bestScore) {
           bestScore = score;
           bestPt = { x, y };
@@ -1623,26 +1759,31 @@
     return pairs;
   }
 
-  const PILL_SHIFTS_2D_H = build2DShifts([0, -16, 16, -32, 32, -48, 48, -64, 64], [0, -12, 12, -22, 22, -32, 32, -44, 44]);
-  const PILL_SHIFTS_2D_V = build2DShifts([0, -16, 16, -28, 28, -42, 42, -56, 56, -72, 72], [0, -10, 10, -20, 20, -32, 32, -46, 46]);
-  const PILL_SHIFTS_1D_H = [[0, 0], [0, -13], [0, 13], [0, -22], [0, 22], [0, -32], [0, 32]];
-  const PILL_SHIFTS_1D_V = [[0, 0], [-18, 0], [18, 0], [-30, 0], [30, 0], [-42, 0], [42, 0], [-54, 0], [54, 0]];
+  const PILL_SHIFTS_2D_H = build2DShifts([0, -12, 12, -24, 24], [0, -10, 10, -20, 20]);
+  const PILL_SHIFTS_2D_V = build2DShifts([0, -12, 12, -20, 20], [0, -12, 12, -24, 24]);
+  const PILL_SHIFTS_2D_H_RELAXED = build2DShifts([0, -12, 12, -24, 24, -36, 36], [0, -10, 10, -20, 20, -28, 28]);
+  const PILL_SHIFTS_2D_V_RELAXED = build2DShifts([0, -12, 12, -20, 20, -32, 32], [0, -12, 12, -24, 24, -34, 34]);
+  const PILL_SHIFTS_1D_H = [[0, 0], [0, -12], [0, 12], [0, -20], [0, 20]];
+  const PILL_SHIFTS_1D_V = [[0, 0], [-12, 0], [12, 0], [-20, 0], [20, 0]];
   const PILL_TS_STRICT = [0.5, 0.38, 0.62, 0.28, 0.72, 0.18, 0.82, 0.12, 0.88];
   const PILL_TS_RELAXED = [0.5, 0.38, 0.62, 0.28, 0.72, 0.18, 0.82, 0.12, 0.88, 0.06, 0.94, 0.44, 0.56, 0.23, 0.77];
   const PILL_PASSES = [
-    { strictBoxes: true, borderPad: 5.5, segPad: 6, arrowPad: 3, pillPad: 4, cardPad: 4, headerPad: 3, use2D: false },
-    { strictBoxes: false, borderPad: 5.5, segPad: 6, arrowPad: 3, pillPad: 4, cardPad: 4, headerPad: 3, use2D: false },
-    { strictBoxes: true, borderPad: 4.5, segPad: 3.5, arrowPad: 2, pillPad: 2, cardPad: 2, headerPad: 2, use2D: true },
-    { strictBoxes: false, borderPad: 4.5, segPad: 3.5, arrowPad: 2, pillPad: 2, cardPad: 2, headerPad: 2, use2D: true }
+    { strictBoxes: true, borderPad: 5.5, segPad: 6, arrowPad: 8, pillPad: 4, cardPad: 4, headerPad: 3, use2D: false },
+    { strictBoxes: false, borderPad: 5.5, segPad: 6, arrowPad: 8, pillPad: 4, cardPad: 4, headerPad: 3, use2D: false },
+    { strictBoxes: true, borderPad: 5.5, segPad: 3.5, arrowPad: 5, pillPad: 2, cardPad: 2, headerPad: 2, use2D: true },
+    { strictBoxes: false, borderPad: 5.5, segPad: 3.5, arrowPad: 5, pillPad: 2, cardPad: 2, headerPad: 2, use2D: true },
+    { strictBoxes: false, borderPad: 5.5, segPad: 2.5, arrowPad: 2, pillPad: 2, cardPad: 2, headerPad: 2, use2D: true, relaxShift: true }
   ];
 
-  function pillShiftsFor(use2D, isH) {
-    if (use2D) return isH ? PILL_SHIFTS_2D_H : PILL_SHIFTS_2D_V;
+  function pillShiftsFor(passOpts, isH) {
+    if (passOpts.relaxShift) return isH ? PILL_SHIFTS_2D_H_RELAXED : PILL_SHIFTS_2D_V_RELAXED;
+    if (passOpts.use2D) return isH ? PILL_SHIFTS_2D_H : PILL_SHIFTS_2D_V;
     return isH ? PILL_SHIFTS_1D_H : PILL_SHIFTS_1D_V;
   }
 
   function measureStageGeometry(stage, stageRect) {
     const ancestorsOfNode = new Map();
+    const externalNodeIds = new Set();
     const nodeRects = new Map();
     const cardEntries = [];
     const cardRects = [];
@@ -1652,6 +1793,10 @@
       if (id) {
         nodeRects.set(id, r);
         ancestorsOfNode.set(id, collectBoxAncestors(card, stage));
+        const extBox = card.closest('.arch-box[data-kind="EXTERNAL_ZONE"]');
+        if (extBox && stage.contains(extBox)) {
+          externalNodeIds.add(id);
+        }
       }
       cardRects.push(r);
       cardEntries.push({ id, stageRect: r });
@@ -1670,6 +1815,10 @@
       if (box.dataset.anchorId) {
         nodeRects.set(box.dataset.anchorId, br);
         ancestorsOfNode.set(box.dataset.anchorId, collectBoxAncestors(box, stage));
+        const extBox = box.closest('.arch-box[data-kind="EXTERNAL_ZONE"]');
+        if (extBox && stage.contains(extBox)) {
+          externalNodeIds.add(box.dataset.anchorId);
+        }
       }
       const hdr = box.querySelector(':scope > .arch-box-header');
       let hr = null;
@@ -1678,9 +1827,15 @@
         headerRects.push(hr);
         headerEntries.push({ id: cid + ':header', stageRect: hr });
       }
+      const shelfHdr = box.querySelector(':scope > .orphan-shelf > .orphan-shelf-header');
+      if (shelfHdr) {
+        const shr = headerContentRect(shelfHdr, stageRect);
+        headerRects.push(shr);
+        headerEntries.push({ id: cid + ':orphan-header', stageRect: shr });
+      }
       const topBand = { left: br.left, top: br.top, right: br.right, bottom: hr ? hr.bottom : br.top + 14 };
       boxTopBands.push(topBand);
-      boxEntries.push({ id: cid, stageRect: br, topBand });
+      boxEntries.push({ id: cid, kind: box.dataset.kind || '', stageRect: br, topBand });
       borderBands.push(
         { left: br.left - 2, top: br.top - 2, right: br.right + 2, bottom: br.top + 2 },
         { left: br.left - 2, top: br.bottom - 2, right: br.right + 2, bottom: br.bottom + 2 },
@@ -1689,14 +1844,18 @@
       );
     }
 
+    const orphanShelfRects = Array.from(stage.querySelectorAll('.orphan-shelf')).map(el => relRect(el, stageRect));
+
     return {
       ancestorsOfNode,
+      externalNodeIds,
       nodeRects,
       cardEntries,
       cardRects,
       boxEntries,
       boxRects,
       boxTopBands,
+      orphanShelfRects,
       headerEntries,
       headerRects,
       borderBands
@@ -1720,17 +1879,46 @@
     };
   }
 
+  function resolveBundleTrunkSide(b) {
+    const { junction, hubRect, bounds, kind } = b;
+    if (!junction || !hubRect || !bounds) return null;
+    if (kind === 'fan_out') {
+      if (junction.x >= hubRect.right + 2 && hubRect.right <= bounds.minMemberLeft + 8) return 'right';
+      if (junction.x <= hubRect.left - 2 && hubRect.left >= bounds.maxMemberRight - 8) return 'left';
+      return null;
+    }
+    if (junction.x <= hubRect.left - 2 && bounds.maxMemberRight <= hubRect.left + 8) return 'left';
+    if (junction.x >= hubRect.right + 2 && bounds.minMemberLeft >= hubRect.right - 8) return 'right';
+    return null;
+  }
+
+  function resolveBundleTapSide(b) {
+    const { junction, bounds } = b;
+    if (!junction || !bounds) return null;
+    if (b.kind === 'fan_out') {
+      if (junction.x <= bounds.minMemberLeft - 2) return 'left';
+      if (junction.x >= bounds.maxMemberRight + 2) return 'right';
+      return null;
+    }
+    if (junction.x >= bounds.maxMemberRight + 2) return 'right';
+    if (junction.x <= bounds.minMemberLeft - 2) return 'left';
+    return null;
+  }
+
   function addBundleTrunk(b, viewCtx, usedJunctions, plan) {
     b.junction = pickBundleJunction(b, viewCtx, usedJunctions);
     const st = edgeStyle(b.edgeSample);
     plan.junctions.push({ x: b.junction.x, y: b.junction.y, color: st.color });
     const isFanIn = b.kind === 'fan_in';
+    const trunkSide = resolveBundleTrunkSide(b);
     plan.bundleAllRouteIdxs.set(b.id, [plan.routeItems.length]);
     plan.routeItems.push({
       from: isFanIn ? '' : b.hubId,
       to: isFanIn ? b.hubId : '',
       srcPoint: isFanIn ? b.junction : null,
       dstPoint: isFanIn ? null : b.junction,
+      forcedOutSide: isFanIn ? null : trunkSide,
+      forcedInSide: isFanIn ? trunkSide : null,
       is_retry_or_dlq: b.edgeSample.is_retry_or_dlq,
       edgeSample: b.edgeSample,
       isTrunk: true,
@@ -1744,6 +1932,7 @@
 
   function addBundleTaps(b, plan) {
     const isFanIn = b.kind === 'fan_in';
+    const tapSide = resolveBundleTapSide(b);
     const idxs = plan.bundleAllRouteIdxs.get(b.id);
     for (const memberId of b.memberIds) {
       idxs.push(plan.routeItems.length);
@@ -1752,6 +1941,8 @@
         to: isFanIn ? '' : memberId,
         srcPoint: isFanIn ? null : b.junction,
         dstPoint: isFanIn ? b.junction : null,
+        forcedOutSide: isFanIn ? tapSide : null,
+        forcedInSide: isFanIn ? null : tapSide,
         is_retry_or_dlq: b.edgeSample.is_retry_or_dlq,
         edgeSample: b.edgeSample,
         isTrunk: false,
@@ -1770,8 +1961,7 @@
       bundleAllRouteIdxs: new Map(),
       singletonRouteIdxByEdge: new Map()
     };
-    const minBundleSize = activeEdges.length < 20 ? 3 : 2;
-    const { bundles, singletons } = buildBusBundles(activeEdges, minBundleSize);
+    const { bundles, singletons } = buildBusBundles(activeEdges, 2);
     const usedJunctions = [];
     for (const b of bundles) {
       addBundleTrunk(b, viewCtx, usedJunctions, plan);
@@ -1839,8 +2029,32 @@
     return { finalSegs, verticalSegs, segsByRouteIdx, endpointArrowRects };
   }
 
+  function collectCommonProjectBoxes(item, boxEntries, ancestorsOfNode) {
+    const nodeIds = item.allowedNodeIds || [];
+    if (nodeIds.length === 0) return [];
+    const commonIds = commonAncestorBoxIds(nodeIds, ancestorsOfNode);
+    const out = [];
+    for (const b of boxEntries) {
+      if (b.kind !== 'PROJECT' || !b.id || !commonIds.has(b.id)) continue;
+      if (item.srcPoint && !pointInsideRect(item.srcPoint.x, item.srcPoint.y, b.stageRect, 2)) continue;
+      if (item.dstPoint && !pointInsideRect(item.dstPoint.x, item.dstPoint.y, b.stageRect, 2)) continue;
+      out.push(b.stageRect);
+    }
+    return out;
+  }
+
+  function endpointsInOrphanShelf(srcRect, dstRect, item, orphanShelfRects) {
+    for (const os of orphanShelfRects) {
+      if (srcRect && pointInsideRect(srcRect.cx, srcRect.cy, os, 1)) return true;
+      if (dstRect && pointInsideRect(dstRect.cx, dstRect.cy, os, 1)) return true;
+      if (item.srcPoint && pointInsideRect(item.srcPoint.x, item.srcPoint.y, os, 1)) return true;
+      if (item.dstPoint && pointInsideRect(item.dstPoint.x, item.dstPoint.y, os, 1)) return true;
+    }
+    return false;
+  }
+
   function routeAllItems(routeItems, viewCtx, workspace) {
-    const { starts, ends } = computePorts(routeItems, viewCtx.nodeRects);
+    const { starts, ends } = computePorts(routeItems, viewCtx.nodeRects, viewCtx.externalNodeIds);
     const routedPaths = [];
     const routedSegs = [];
     const routeMetaList = [];
@@ -1849,6 +2063,7 @@
       cardRects: viewCtx.cardRects,
       headerRects: viewCtx.headerRects,
       boxTopBands: viewCtx.boxTopBands,
+      orphanShelfRects: viewCtx.orphanShelfRects,
       routedSegs,
       stageW: viewCtx.stageW,
       stageH: viewCtx.stageH,
@@ -1863,11 +2078,16 @@
       const nonAncestorBoxes = viewCtx.boxEntries
         .filter(b => b.id && !allowedBoxes.has(b.id))
         .map(b => b.stageRect);
+      const commonProjectBoxes = collectCommonProjectBoxes(item, viewCtx.boxEntries, viewCtx.ancestorsOfNode);
+      const avoidOrphanShelves = viewCtx.orphanShelfRects.length > 0 &&
+        !endpointsInOrphanShelf(srcRect, dstRect, item, viewCtx.orphanShelfRects);
       const edgeCtx = {
         srcRect,
         dstRect,
         nonAncestorBoxes,
         allowedBoxes,
+        commonProjectBoxes,
+        avoidOrphanShelves,
         bundleId: item.bundleId,
         isTrunk: item.isTrunk
       };
@@ -1920,17 +2140,24 @@
     return false;
   }
 
-  function isPillClear(pillCtx, pr, owningSeg, nonAncestorBoxes, opts) {
+  function isPillClear(pillCtx, pr, owningSeg, nonAncestorBoxes, commonProjectBoxes, opts) {
     const {
       strictBoxes = true,
       borderPad = 5.5,
       segPad = 6,
-      arrowPad = 3,
+      arrowPad = 8,
       pillPad = 4,
       cardPad = 4,
       headerPad = 3
     } = opts;
     if (pr.left < 4 || pr.top < 4 || pr.right > pillCtx.stageW - 4 || pr.bottom > pillCtx.stageH - 4) return false;
+    if (commonProjectBoxes && commonProjectBoxes.length > 0) {
+      const pcx = (pr.left + pr.right) / 2;
+      const pcy = (pr.top + pr.bottom) / 2;
+      for (const pb of commonProjectBoxes) {
+        if (!pointInsideRect(pcx, pcy, pb, 0)) return false;
+      }
+    }
     if (overlapsAnyRect(pr, pillCtx.cardRects, cardPad)) return false;
     if (overlapsAnyRect(pr, pillCtx.headerRects, headerPad)) return false;
     if (overlapsAnyRect(pr, pillCtx.borderBands, borderPad)) return false;
@@ -1962,10 +2189,15 @@
   function collectCandidatePillSegs(pillCtx, routeIndices) {
     const allowedBoxUnion = new Set();
     const segs = [];
+    let commonProjectBoxes = null;
     for (const ri of routeIndices) {
       const meta = pillCtx.routeMetaList[ri];
       if (meta) {
         for (const cid of meta.allowedBoxes) allowedBoxUnion.add(cid);
+        const pbs = meta.commonProjectBoxes || [];
+        commonProjectBoxes = commonProjectBoxes === null
+          ? pbs.slice()
+          : commonProjectBoxes.filter(pb => pbs.includes(pb));
       }
       for (const seg of pillCtx.segsByRouteIdx[ri]) {
         const len = Math.hypot(seg.x2 - seg.x1, seg.y2 - seg.y1);
@@ -1977,12 +2209,12 @@
     const nonAncestorBoxes = pillCtx.boxEntries
       .filter(b => b.id && !allowedBoxUnion.has(b.id))
       .map(b => b.stageRect);
-    return { segs, nonAncestorBoxes };
+    return { segs, nonAncestorBoxes, commonProjectBoxes: commonProjectBoxes || [] };
   }
 
-  function tryPlacePillOnSegment(pillCtx, sg, spec, nonAncestorBoxes, passOpts) {
+  function tryPlacePillOnSegment(pillCtx, sg, spec, nonAncestorBoxes, commonProjectBoxes, passOpts) {
     const ts = passOpts.use2D ? PILL_TS_RELAXED : PILL_TS_STRICT;
-    const shifts = pillShiftsFor(passOpts.use2D, sg.isH);
+    const shifts = pillShiftsFor(passOpts, sg.isH);
     const { pw, ph, label, color, edgeIndices } = spec;
     for (const t of ts) {
       const ax = sg.a.x + (sg.b.x - sg.a.x) * t;
@@ -1998,7 +2230,7 @@
           width: pw,
           height: ph
         };
-        if (isPillClear(pillCtx, pr, sg.segRef, nonAncestorBoxes, passOpts)) {
+        if (isPillClear(pillCtx, pr, sg.segRef, nonAncestorBoxes, commonProjectBoxes, passOpts)) {
           return { rect: pr, cx, cy, label, color, edgeIndices, owningSeg: sg.segRef };
         }
       }
@@ -2009,12 +2241,12 @@
   function tryPlacePill(pillCtx, label, routeIndices, edgeIndices, color, preferEnd) {
     const pw = measurePillWidth(label, pillCtx.pillFontSize);
     const ph = pillCtx.pillHeight;
-    const { segs, nonAncestorBoxes } = collectCandidatePillSegs(pillCtx, routeIndices);
+    const { segs, nonAncestorBoxes, commonProjectBoxes } = collectCandidatePillSegs(pillCtx, routeIndices);
     segs.sort((u, v) => comparePillSegments(u, v, pw, preferEnd));
     const spec = { label, color, edgeIndices, pw, ph };
     for (const passOpts of PILL_PASSES) {
       for (const sg of segs) {
-        const placed = tryPlacePillOnSegment(pillCtx, sg, spec, nonAncestorBoxes, passOpts);
+        const placed = tryPlacePillOnSegment(pillCtx, sg, spec, nonAncestorBoxes, commonProjectBoxes, passOpts);
         if (placed) return placed;
       }
     }
@@ -2024,7 +2256,7 @@
   function tryPlaceBundledPill(pillCtx, idxs, preferEnd) {
     const e0 = pillCtx.activeEdges[idxs[0]];
     const st = edgeStyle(e0);
-    const bundledLabel = `${e0.verb.trim()} (${idxs.length}×)`;
+    const bundledLabel = `${e0.verb.trim()} (${idxs.length}×)${formatFootnoteSuffix(pillCtx.activeEdges, idxs)}`;
     const rIdxs = idxs
       .map(ei => pillCtx.singletonRouteIdxByEdge.get(ei))
       .filter(v => v !== undefined);
@@ -2050,7 +2282,8 @@
     const e = pillCtx.activeEdges[item.edgeIdx];
     const verb = (e.verb || '').trim();
     if (!verb) return;
-    const placed = tryPlacePill(pillCtx, verb, [routeIdx], [item.edgeIdx], edgeStyle(e).color, null);
+    const label = `${verb}${formatFootnoteSuffix(pillCtx.activeEdges, [item.edgeIdx])}`;
+    const placed = tryPlacePill(pillCtx, label, [routeIdx], [item.edgeIdx], edgeStyle(e).color, null);
     if (placed) {
       pillCtx.placedPills.push(placed);
     } else {
@@ -2325,8 +2558,8 @@
     const pillHeight = isDense ? 17 : PILL_HEIGHT;
 
     const geom = measureStageGeometry(stage, stageRect);
-    const { xs, ys } = buildChannelCoords(geom.cardRects, geom.headerRects, geom.boxRects, stageW, stageH);
-    const gridMasks = buildStaticGridMasks(xs, ys, geom.cardRects, geom.headerRects, geom.boxEntries, geom.boxTopBands);
+    const { xs, ys } = buildChannelCoords(geom.cardRects, geom.headerRects, geom.boxRects, geom.orphanShelfRects, stageW, stageH);
+    const gridMasks = buildStaticGridMasks(xs, ys, geom.cardRects, geom.headerRects, geom.boxEntries, geom.boxTopBands, geom.orphanShelfRects);
     const viewCtx = { ...geom, xs, ys, gridMasks, stageW, stageH };
 
     const activeEdges = rawEdges.filter(e => geom.nodeRects.has(e.from) && geom.nodeRects.has(e.to));
@@ -2415,18 +2648,25 @@
 
   function paintWirePass(wireLayer, finalSegs, verticalSegs, viewId) {
     const bridgedHorizontals = [];
+    const seenLines = new Set();
     for (const seg of finalSegs) {
       const e = seg.edgeSample;
       const st = edgeStyle(e);
       const strokeW = segmentStrokeWidth(seg, st.width);
       const isLast = seg.segIdx === seg.totalSegs - 1 && seg.hasArrow;
       if (seg.isH) {
-        const d = buildHorizontalJumperPath({ x: seg.x1, y: seg.y1 }, { x: seg.x2, y: seg.y2 }, verticalSegs, seg.routeIdx, seg.bundleId);
-        if (d) {
-          bridgedHorizontals.push({ seg, d, st, strokeW, isLast, heuristic: e.heuristic });
+        const jumper = buildHorizontalJumperPath({ x: seg.x1, y: seg.y1 }, { x: seg.x2, y: seg.y2 }, verticalSegs, seg.routeIdx, seg.bundleId);
+        if (jumper) {
+          bridgedHorizontals.push({ seg, d: jumper.d, haloD: jumper.haloD, st, strokeW, isLast, heuristic: e.heuristic });
           continue;
         }
       }
+      const lineKey = isLast
+        ? `${seg.x1.toFixed(1)},${seg.y1.toFixed(1)}->${seg.x2.toFixed(1)},${seg.y2.toFixed(1)}|${st.color}|${strokeW}|${st.dash}|${Boolean(e.heuristic)}|1`
+        : `${seg.minX.toFixed(1)},${seg.minY.toFixed(1)}-${seg.maxX.toFixed(1)},${seg.maxY.toFixed(1)}|${st.color}|${strokeW}|${st.dash}|${Boolean(e.heuristic)}|0`;
+      if (seenLines.has(lineKey)) continue;
+      seenLines.add(lineKey);
+
       const line = document.createElementNS(SVG_NS, 'line');
       line.setAttribute('x1', seg.x1.toFixed(1));
       line.setAttribute('y1', seg.y1.toFixed(1));
@@ -2442,15 +2682,26 @@
   }
 
   function paintBridgePass(bridgeLayer, bridgedHorizontals, viewId) {
+    const seenHalos = new Set();
+    const seenPaths = new Set();
     for (const bh of bridgedHorizontals) {
+      const haloKey = `${bh.haloD}|${bh.strokeW}`;
+      if (seenHalos.has(haloKey)) continue;
+      seenHalos.add(haloKey);
+
       const halo = document.createElementNS(SVG_NS, 'path');
-      halo.setAttribute('d', bh.d);
+      halo.setAttribute('d', bh.haloD);
       halo.setAttribute('fill', 'none');
       halo.setAttribute('stroke', '#FFFFFF');
       halo.setAttribute('stroke-width', String(bh.strokeW + 3.8));
       halo.setAttribute('stroke-linecap', 'round');
       halo.dataset.bridgeHalo = '1';
       bridgeLayer.appendChild(halo);
+    }
+    for (const bh of bridgedHorizontals) {
+      const pathKey = `${bh.d}|${bh.st.color}|${bh.strokeW}|${bh.st.dash}|${Boolean(bh.heuristic)}|${bh.isLast ? 1 : 0}`;
+      if (seenPaths.has(pathKey)) continue;
+      seenPaths.add(pathKey);
 
       const path = document.createElementNS(SVG_NS, 'path');
       path.setAttribute('d', bh.d);
@@ -2630,13 +2881,18 @@
 
   function applyPrintScale(sheet) {
     const rect = sheet.getBoundingClientRect();
-    const w = Math.max(1, rect.width, sheet.scrollWidth);
-    const h = Math.max(1, rect.height, sheet.scrollHeight);
-    sheet.style.setProperty('--print-w', Math.ceil(w) + 'px');
-    sheet.style.setProperty('--print-h', Math.ceil(h) + 'px');
+    const w = Math.ceil(Math.max(1, rect.width, sheet.scrollWidth));
+    const h = Math.ceil(Math.max(1, rect.height, sheet.scrollHeight));
+    sheet.style.setProperty('--print-w', w + 'px');
+    sheet.style.setProperty('--print-h', h + 'px');
     const scale = Math.min(1, PRINT_MAX_HEIGHT / h, PRINT_MAX_WIDTH / w);
     if (scale < 1) {
       sheet.style.setProperty('--print-scale', scale.toFixed(4));
+    }
+    const printPage = sheet.closest('.print-page');
+    if (printPage) {
+      printPage.style.setProperty('--print-frame-w', Math.ceil(w * scale) + 'px');
+      printPage.style.setProperty('--print-frame-h', Math.ceil(h * scale) + 'px');
     }
   }
 
@@ -2784,7 +3040,10 @@
       root.style.margin = '0';
     }
     sheets.forEach((s, idx) => {
-      s.style.display = idx === targetIdx ? '' : 'none';
+      const show = idx === targetIdx;
+      const page = s.closest('.print-page');
+      if (page) page.style.display = show ? '' : 'none';
+      s.style.display = show ? '' : 'none';
     });
     const sheet = sheets[targetIdx];
     if (!sheet) {
@@ -2816,8 +3075,11 @@
 
   window.__GCP_ARCH_HIDE_VIEW__ = function (targetIdx) {
     const sheets = document.querySelectorAll('.view-sheet');
-    if (sheets[targetIdx]) {
-      sheets[targetIdx].style.display = 'none';
+    const sheet = sheets[targetIdx];
+    if (sheet) {
+      const page = sheet.closest('.print-page');
+      if (page) page.style.display = 'none';
+      sheet.style.display = 'none';
     }
   };
 

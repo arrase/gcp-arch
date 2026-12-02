@@ -705,3 +705,224 @@ func TestCloudRunDirectVPCEgressWorkerPoolAndClassicVPN(t *testing.T) {
 		}
 	}
 }
+
+func TestStage1PlumbingAndPSCDNSZonePruning(t *testing.T) {
+	plumbingTypes := []string{
+		"aiplatform.googleapis.com/BatchPredictionJob",
+		"firebaserules.googleapis.com/Ruleset",
+		"firebaserules.googleapis.com/Release",
+		"firebase.googleapis.com/FirebaseProject",
+		"observability.googleapis.com/Dataset",
+		"observability.googleapis.com/View",
+		"observability.googleapis.com/Bucket",
+	}
+	for _, at := range plumbingTypes {
+		if !IsPlumbingAssetType(at) {
+			t.Errorf("IsPlumbingAssetType(%q) = false, want true", at)
+		}
+	}
+
+	if !isDefaultSandboxAsset("dns.googleapis.com/ManagedZone", "//dns.googleapis.com/projects/p1/managedZones/goog-psc-vpc-1234", "", "", "") {
+		t.Error("expected goog-psc-vpc-* URI tail to be classified as default sandbox asset")
+	}
+	if !isDefaultSandboxAsset("dns.googleapis.com/ManagedZone", "//dns.googleapis.com/projects/p1/managedZones/999", "goog-psc-vpc-auto", "", "") {
+		t.Error("expected goog-psc-vpc-* displayName to be classified as default sandbox asset")
+	}
+	if isDefaultSandboxAsset("dns.googleapis.com/ManagedZone", "//dns.googleapis.com/projects/p1/managedZones/corp-internal", "corp-internal", "", "") {
+		t.Error("expected user-created ManagedZone not to be classified as default sandbox asset")
+	}
+
+	const (
+		pscZone  = "//dns.googleapis.com/projects/p1/managedZones/goog-psc-vpc-abc"
+		userZone = "//dns.googleapis.com/projects/p1/managedZones/corp-internal"
+	)
+	assetHandler := func(_ context.Context, req *assetpb.ListAssetsRequest) (*assetpb.ListAssetsResponse, error) {
+		if req.ContentType != assetpb.ContentType_RESOURCE {
+			return &assetpb.ListAssetsResponse{ReadTime: timestamppb.Now()}, nil
+		}
+		return &assetpb.ListAssetsResponse{
+			ReadTime: timestamppb.Now(),
+			Assets: []*assetpb.Asset{
+				{Name: "//cloudresourcemanager.googleapis.com/projects/101", AssetType: assetTypeProject, Resource: &assetpb.Resource{Data: mustStruct(t, map[string]any{"projectId": "p1", "projectNumber": "101"})}},
+				{Name: pscZone, AssetType: "dns.googleapis.com/ManagedZone", Ancestors: []string{"projects/101"}, Resource: &assetpb.Resource{Data: mustStruct(t, map[string]any{"dnsName": "p.googleapis.com.", "visibility": "private"})}},
+				{Name: userZone, AssetType: "dns.googleapis.com/ManagedZone", Ancestors: []string{"projects/101"}, Resource: &assetpb.Resource{Data: mustStruct(t, map[string]any{"dnsName": "corp.internal.", "visibility": "private"})}},
+			},
+		}, nil
+	}
+
+	clients, _ := newTestClients(t, assetHandler, nil, nil, nil)
+	facts, err := Extract(context.Background(), clients, ExtractOptions{Scopes: []string{"projects/p1"}})
+	if err != nil {
+		t.Fatalf("Extract: %v", err)
+	}
+	if findResource(facts.Resources, pscZone) != nil {
+		t.Errorf("unreferenced %s should be pruned", pscZone)
+	}
+	if findResource(facts.Resources, userZone) == nil {
+		t.Errorf("user-created %s should be retained", userZone)
+	}
+	if facts.SuppressedPlumbingCounts["dns.googleapis.com/ManagedZone"] != 1 {
+		t.Errorf("expected 1 suppressed ManagedZone, got %d", facts.SuppressedPlumbingCounts["dns.googleapis.com/ManagedZone"])
+	}
+}
+
+func TestPublisherModelDeduplicationAcrossLocations(t *testing.T) {
+	const (
+		runURI    = "//run.googleapis.com/projects/p1/locations/europe-west1/services/ai-app"
+		saEmail   = "ai-app@p1.iam.gserviceaccount.com"
+		saUID     = "9001"
+		canonURI  = "//aiplatform.googleapis.com/projects/p1/locations/global/publishers/google/models/gemini-4-hydrogen"
+		regURI    = "//aiplatform.googleapis.com/projects/p2/locations/eu/publishers/google/models/gemini-4-carbon"
+		singleURI = "//aiplatform.googleapis.com/projects/p3/locations/us-central1/publishers/google/models/gemini-4-flash"
+	)
+
+	st := newExtractState([]string{"projects/p1", "projects/p2", "projects/p3"}, nil, 0)
+	st.saByUniqueID[saUID] = saEmail
+	appAsset := &ingestedAsset{
+		uri:         runURI,
+		assetType:   assetTypeRunService,
+		projectID:   "p1",
+		location:    "europe-west1",
+		displayName: "ai-app",
+		attrs:       map[string]any{"service_account": saEmail},
+	}
+	st.assets = append(st.assets, appAsset)
+	st.assetsByURI[runURI] = appAsset
+
+	models := []*publisherModelStat{
+		{projectID: "p1", location: "eu", publisher: "google", modelID: "gemini-4-hydrogen", invocations: 40, dedicatedThroughput: false},
+		{projectID: "p1", location: "global", publisher: "google", modelID: "gemini-4-hydrogen", invocations: 60, dedicatedThroughput: true},
+		// Regional-only multi-location should pick lexicographically first location ("eu" < "us-central1").
+		{projectID: "p2", location: "us-central1", publisher: "google", modelID: "gemini-4-carbon", invocations: 10},
+		{projectID: "p2", location: "eu", publisher: "google", modelID: "gemini-4-carbon", invocations: 15},
+		// Single-location model should keep its location URI and omit the "locations" attribute.
+		{projectID: "p3", location: "us-central1", publisher: "google", modelID: "gemini-4-flash", invocations: 5},
+	}
+
+	pubByProj := st.materializePublisherModels(models)
+	if got := pubByProj["p1"]; len(got) != 1 || got[0] != canonURI {
+		t.Fatalf("pubByProj[p1] = %v, want [%s]", got, canonURI)
+	}
+	rec := st.assetsByURI[canonURI]
+	if rec == nil {
+		t.Fatalf("missing deduplicated asset %s", canonURI)
+	}
+	if rec.location != "global" {
+		t.Errorf("location = %q, want global", rec.location)
+	}
+	if rec.attrs["invocations"] != 100 {
+		t.Errorf("invocations = %v, want 100", rec.attrs["invocations"])
+	}
+	if rec.attrs["dedicated_throughput"] != true {
+		t.Errorf("dedicated_throughput = %v, want true", rec.attrs["dedicated_throughput"])
+	}
+	if rec.attrs["locations"] != "eu, global" {
+		t.Errorf("locations = %v, want %q", rec.attrs["locations"], "eu, global")
+	}
+
+	regRec := st.assetsByURI[regURI]
+	if regRec == nil {
+		t.Fatalf("missing regional deduplicated asset %s", regURI)
+	}
+	if regRec.location != "eu" || regRec.attrs["invocations"] != 25 || regRec.attrs["locations"] != "eu, us-central1" {
+		t.Errorf("unexpected regional deduplicated asset: loc=%q attrs=%+v", regRec.location, regRec.attrs)
+	}
+
+	singleRec := st.assetsByURI[singleURI]
+	if singleRec == nil {
+		t.Fatalf("missing single-location asset %s", singleURI)
+	}
+	if _, hasLocs := singleRec.attrs["locations"]; hasLocs {
+		t.Errorf("single-location model should omit locations attr, got %+v", singleRec.attrs)
+	}
+
+	// Verify emitPublisherModelEdges emits the GenAI edge now that p1 deduplicated to 1 model.
+	saWorkloads := st.indexSAEmailToWorkloads()
+	genTotals := map[monitoringAggKey]int64{
+		{proj: "p1", host: "aiplatform.googleapis.com", saUID: saUID}: 100,
+	}
+	st.emitPublisherModelEdges(genTotals, map[string]bool{}, pubByProj, saWorkloads)
+
+	e := findEdge(st.edges, runURI, canonURI, EdgeMonitoringTraffic)
+	if e == nil || !e.Heuristic {
+		t.Fatalf("expected heuristic MONITORING_TRAFFIC edge %s -> %s, got %+v", runURI, canonURI, st.edges)
+	}
+}
+
+func TestNetworkAttachmentSubnetAndVPCExtraction(t *testing.T) {
+	const (
+		vpcURI = "//compute.googleapis.com/projects/roiback-shared-vpn/global/networks/vpc-eu-vpn"
+		subURI = "//compute.googleapis.com/projects/roiback-shared-vpn/regions/europe-west1/subnetworks/snet-psc-datastream-eu-vpn"
+		naURI  = "//compute.googleapis.com/projects/roiback-shared-vpn/regions/europe-west1/networkAttachments/na-datastream-eu-vpn"
+	)
+
+	assetHandler := func(_ context.Context, req *assetpb.ListAssetsRequest) (*assetpb.ListAssetsResponse, error) {
+		if req.ContentType != assetpb.ContentType_RESOURCE {
+			return &assetpb.ListAssetsResponse{ReadTime: timestamppb.Now()}, nil
+		}
+		return &assetpb.ListAssetsResponse{
+			ReadTime: timestamppb.Now(),
+			Assets: []*assetpb.Asset{
+				// Deliver NetworkAttachment with numeric project number BEFORE Project asset.
+				{
+					Name:      "//compute.googleapis.com/projects/202/regions/europe-west1/networkAttachments/na-datastream-eu-vpn",
+					AssetType: "compute.googleapis.com/NetworkAttachment",
+					Ancestors: []string{"projects/202"},
+					Resource: &assetpb.Resource{
+						Location: "europe-west1",
+						Parent:   "//cloudresourcemanager.googleapis.com/projects/202",
+						Data: mustStruct(t, map[string]any{
+							"connectionPreference": "ACCEPT_AUTOMATIC",
+							"region":               "https://www.googleapis.com/compute/v1/projects/202/regions/europe-west1",
+							"subnetworks": []any{
+								"https://www.googleapis.com/compute/v1/projects/202/regions/europe-west1/subnetworks/snet-psc-datastream-eu-vpn",
+							},
+						}),
+					},
+				},
+				{
+					Name:      "//compute.googleapis.com/projects/202/regions/europe-west1/subnetworks/snet-psc-datastream-eu-vpn",
+					AssetType: assetTypeSubnetwork,
+					Ancestors: []string{"projects/202"},
+					Resource: &assetpb.Resource{Location: "europe-west1", Data: mustStruct(t, map[string]any{
+						"network": "projects/202/global/networks/vpc-eu-vpn",
+						"purpose": "PRIVATE",
+					})},
+				},
+				{
+					Name:      "//compute.googleapis.com/projects/202/global/networks/vpc-eu-vpn",
+					AssetType: "compute.googleapis.com/Network",
+					Ancestors: []string{"projects/202"},
+				},
+				{
+					Name:      "//cloudresourcemanager.googleapis.com/projects/202",
+					AssetType: assetTypeProject,
+					Resource: &assetpb.Resource{Data: mustStruct(t, map[string]any{
+						"projectId":     "roiback-shared-vpn",
+						"projectNumber": "202",
+					})},
+				},
+			},
+		}, nil
+	}
+
+	clients, _ := newTestClients(t, assetHandler, nil, nil, nil)
+	facts, err := Extract(context.Background(), clients, ExtractOptions{Scopes: []string{"projects/roiback-shared-vpn"}})
+	if err != nil {
+		t.Fatalf("Extract: %v", err)
+	}
+
+	naRes := findResource(facts.Resources, naURI)
+	if naRes == nil {
+		t.Fatalf("missing NetworkAttachment resource %s in %+v", naURI, facts.Resources)
+	}
+	if naRes.Attributes["subnet"] != subURI {
+		t.Errorf("NetworkAttachment subnet = %v, want %s", naRes.Attributes["subnet"], subURI)
+	}
+	if naRes.Attributes["vpc"] != vpcURI {
+		t.Errorf("NetworkAttachment vpc = %v, want %s", naRes.Attributes["vpc"], vpcURI)
+	}
+	if naRes.ParentURI != subURI {
+		t.Errorf("NetworkAttachment ParentURI = %q, want %q", naRes.ParentURI, subURI)
+	}
+}

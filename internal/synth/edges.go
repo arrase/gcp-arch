@@ -27,6 +27,7 @@ type edgeBuilder struct {
 	resByURI            map[string]extract.FactResource
 	resolveRep          func(string) string
 	pureNetwork         bool
+	execSAByNode        map[string]map[string]bool
 }
 
 func (eb *edgeBuilder) nodeAt(id string) *skeletonNode {
@@ -150,9 +151,23 @@ func (eb *edgeBuilder) attachTransversalEdge(
 	if !ok {
 		return
 	}
-	appendUniqueStr(&ti.AttachedNodeIDs, nid)
 	cn := eb.nodeAt(nid)
-	if cn == nil {
+	if cn == nil || isExternalComponentKind(cn.ComponentKind) {
+		return
+	}
+	skipAttach, skipBadge := eb.shouldSkipSABadgeOrAttachment(ti, e, cn)
+	if !skipAttach {
+		appendUniqueStr(&ti.AttachedNodeIDs, nid)
+	}
+	if ti.AssetType == "iam.googleapis.com/ServiceAccount" &&
+		((e.Kind == extract.EdgeConfigRef && e.Detail == "service_account") || e.Kind == extract.EdgeWorkloadIdentity) &&
+		e.FromURI == otherURI {
+		if eb.execSAByNode[nid] == nil {
+			eb.execSAByNode[nid] = make(map[string]bool)
+		}
+		eb.execSAByNode[nid][ti.ID] = true
+	}
+	if skipBadge {
 		return
 	}
 	if badge, hasBadge := eb.transversalBadge(ti); hasBadge {
@@ -160,15 +175,79 @@ func (eb *edgeBuilder) attachTransversalEdge(
 	}
 }
 
+func isExternalComponentKind(k manifest.ComponentKind) bool {
+	return k == manifest.KindExternalTarget || k == manifest.KindExternalCaller
+}
+
+func effectiveComponentKind(cn *skeletonNode) manifest.ComponentKind {
+	if cn.ComponentKind == manifest.KindCohort {
+		if spec, ok := internalAssetSpecs[cn.AssetType]; ok {
+			return spec.componentKind
+		}
+	}
+	return cn.ComponentKind
+}
+
+func (eb *edgeBuilder) shouldSkipSABadgeOrAttachment(
+	ti *manifest.TransversalItem,
+	e extract.FactEdge,
+	cn *skeletonNode,
+) (skipAttach, skipBadge bool) {
+	if ti.Category != "IAM_SA" || ti.AssetType != "iam.googleapis.com/ServiceAccount" {
+		return false, false
+	}
+	switch effectiveComponentKind(cn) {
+	case manifest.KindWorkload, manifest.KindPipeline:
+		if e.Kind != extract.EdgeConfigRef && e.Kind != extract.EdgeWorkloadIdentity {
+			return true, true
+		}
+	case manifest.KindMessaging, manifest.KindDatastore:
+		if e.Kind != extract.EdgeConfigRef && eb.isIaCOrCrossProjectAdminSA(ti, e, cn) {
+			crossProj := ti.ProjectID != "" && cn.ProjectID != "" && ti.ProjectID != cn.ProjectID
+			return crossProj, true
+		}
+	}
+	return false, false
+}
+
+func (eb *edgeBuilder) isIaCOrCrossProjectAdminSA(
+	ti *manifest.TransversalItem,
+	e extract.FactEdge,
+	cn *skeletonNode,
+) bool {
+	saText := strings.ToLower(ti.DisplayName)
+	if len(ti.BackedBy) > 0 {
+		if em := serviceAccountEmail(eb.resByURI[ti.BackedBy[0].URI]); em != "" {
+			saText += " " + strings.ToLower(em)
+		}
+	}
+	for _, kw := range []string{"atlantis", "terraform", "deployer"} {
+		if strings.Contains(saText, kw) {
+			return true
+		}
+	}
+	if ti.ProjectID != "" && cn.ProjectID != "" && ti.ProjectID != cn.ProjectID {
+		if strings.HasSuffix(strings.ToLower(strings.TrimSpace(e.Detail)), ".admin") {
+			return true
+		}
+	}
+	return false
+}
+
 func (eb *edgeBuilder) transversalBadge(ti *manifest.TransversalItem) (manifest.ComponentBadge, bool) {
 	switch ti.Category {
 	case "IAM_SA":
-		if ti.AssetType == "iam.googleapis.com/WorkloadIdentityPool" || ti.AssetType == "iam.googleapis.com/WorkloadIdentityPoolProvider" {
+		switch ti.AssetType {
+		case "iam.googleapis.com/WorkloadIdentityPool", "iam.googleapis.com/WorkloadIdentityPoolProvider":
 			return manifest.ComponentBadge{Kind: "sa", Label: "WIF: " + ti.DisplayName}, true
+		case "iam.googleapis.com/Role":
+			return manifest.ComponentBadge{Kind: "iam", Label: "Role: " + ti.DisplayName}, true
+		case "identitytoolkit.googleapis.com/Config":
+			return manifest.ComponentBadge{Kind: "iam", Label: "Auth: " + ti.DisplayName}, true
 		}
 		rawSA := ti.DisplayName
 		if len(ti.BackedBy) > 0 {
-			if em := attrStr(eb.resByURI[ti.BackedBy[0].URI].Attributes, "email"); em != "" {
+			if em := serviceAccountEmail(eb.resByURI[ti.BackedBy[0].URI]); em != "" {
 				rawSA = em
 			}
 		}
@@ -400,28 +479,47 @@ func (eb *edgeBuilder) connectOrphanSkeletonNodes(
 }
 
 type orphanEdgeAdder struct {
-	eb          *edgeBuilder
-	edges       []skeletonEdge
-	pairSeen    map[edgePairKey]bool
-	deg         map[string]int
-	nodesInCont map[string][]skeletonNode
+	eb                    *edgeBuilder
+	edges                 []skeletonEdge
+	pairSeen              map[edgePairKey]bool
+	deg                   map[string]int
+	functionalInternalDeg map[string]int
+	nodesInCont           map[string][]skeletonNode
 }
 
 func newOrphanEdgeAdder(eb *edgeBuilder, edges []skeletonEdge) *orphanEdgeAdder {
 	pairSeen := make(map[edgePairKey]bool, len(edges))
 	deg := make(map[string]int, len(eb.nodes))
+	functionalInternalDeg := make(map[string]int, len(eb.nodes))
 	for _, e := range edges {
 		pairSeen[edgePairKey{from: e.FromNodeID, to: e.ToNodeID}] = true
 		deg[e.FromNodeID]++
 		deg[e.ToNodeID]++
+		if eb.isFunctionalInternalEdge(e.FromNodeID, e.ToNodeID, e.FlowKind) {
+			functionalInternalDeg[e.FromNodeID]++
+			functionalInternalDeg[e.ToNodeID]++
+		}
 	}
 	return &orphanEdgeAdder{
-		eb:          eb,
-		edges:       edges,
-		pairSeen:    pairSeen,
-		deg:         deg,
-		nodesInCont: indexNodesUnderContainers(eb.nodes, eb.cb),
+		eb:                    eb,
+		edges:                 edges,
+		pairSeen:              pairSeen,
+		deg:                   deg,
+		functionalInternalDeg: functionalInternalDeg,
+		nodesInCont:           indexNodesUnderContainers(eb.nodes, eb.cb),
 	}
+}
+
+func (eb *edgeBuilder) isFunctionalInternalEdge(fromID, toID string, fk manifest.FlowKind) bool {
+	if fk == manifest.FlowAdmin {
+		return false
+	}
+	fn := eb.nodeAt(fromID)
+	tn := eb.nodeAt(toID)
+	if fn == nil || tn == nil {
+		return false
+	}
+	return fn.ComponentKind != manifest.KindExternalTarget && tn.ComponentKind != manifest.KindExternalTarget
 }
 
 func (a *orphanEdgeAdder) addInferred(fromID, toID, verb, semTag string, fk manifest.FlowKind, rationale string) {
@@ -435,6 +533,10 @@ func (a *orphanEdgeAdder) addInferred(fromID, toID, verb, semTag string, fk mani
 	a.pairSeen[k] = true
 	a.deg[fromID]++
 	a.deg[toID]++
+	if a.eb.isFunctionalInternalEdge(fromID, toID, fk) {
+		a.functionalInternalDeg[fromID]++
+		a.functionalInternalDeg[toID]++
+	}
 	a.edges = append(a.edges, skeletonEdge{
 		ID:                 fmt.Sprintf("edge_%03d", len(a.edges)+1),
 		FromNodeID:         fromID,
@@ -605,8 +707,9 @@ func (a *orphanEdgeAdder) nodeVPCAndRegion(n skeletonNode) (vpcURI, region strin
 
 func (a *orphanEdgeAdder) connectSharedSAOrphans() {
 	tiByNode := make(map[string][]manifest.TransversalItem)
+	execOwnerCount := a.countNonCohortExecutionOwners()
 	for _, ti := range a.eb.transversalItems {
-		if ti.Category != "IAM_SA" {
+		if ti.Category != "IAM_SA" || ti.AssetType != "iam.googleapis.com/ServiceAccount" {
 			continue
 		}
 		for _, nid := range ti.AttachedNodeIDs {
@@ -614,11 +717,26 @@ func (a *orphanEdgeAdder) connectSharedSAOrphans() {
 		}
 	}
 	for _, n := range a.eb.nodes {
-		if a.deg[n.ID] > 0 {
+		if isExternalComponentKind(n.ComponentKind) || a.functionalInternalDeg[n.ID] > 0 {
 			continue
 		}
-		a.connectOrphanViaSharedSA(n, tiByNode[n.ID])
+		a.connectOrphanViaSharedSA(n, tiByNode[n.ID], execOwnerCount)
 	}
+}
+
+func (a *orphanEdgeAdder) countNonCohortExecutionOwners() map[string]int {
+	counts := make(map[string]int)
+	for _, ti := range a.eb.transversalItems {
+		if ti.Category != "IAM_SA" || ti.AssetType != "iam.googleapis.com/ServiceAccount" {
+			continue
+		}
+		for _, n := range a.eb.nodes {
+			if (n.ComponentKind == manifest.KindWorkload || n.ComponentKind == manifest.KindPipeline) && a.isExecutionSA(n, ti) {
+				counts[ti.ID]++
+			}
+		}
+	}
+	return counts
 }
 
 type sharedSACandidate struct {
@@ -626,12 +744,16 @@ type sharedSACandidate struct {
 	ti   manifest.TransversalItem
 }
 
-func (a *orphanEdgeAdder) connectOrphanViaSharedSA(n skeletonNode, items []manifest.TransversalItem) {
-	cand, ok := a.pickBestSharedSACandidate(n, items)
+func (a *orphanEdgeAdder) connectOrphanViaSharedSA(
+	n skeletonNode,
+	items []manifest.TransversalItem,
+	execOwnerCount map[string]int,
+) {
+	cand, ok := a.pickBestSharedSACandidate(n, items, execOwnerCount)
 	if !ok {
 		return
 	}
-	from, to := orientSharedSAPair(n, cand.peer)
+	from, to := a.orientSharedSAPairWithExec(n, cand.peer, cand.ti)
 	fk, tag, verb := manifest.FlowRuntime, "traffic", "Shared SA"
 	if from.RoleTag == "cicd" {
 		fk, tag, verb = manifest.FlowCICD, "cicd", "Build staging"
@@ -640,18 +762,31 @@ func (a *orphanEdgeAdder) connectOrphanViaSharedSA(n skeletonNode, items []manif
 		fmt.Sprintf("Shared service account %s connects %s to %s", cand.ti.DisplayName, from.Title, to.Title))
 }
 
-func (a *orphanEdgeAdder) pickBestSharedSACandidate(orphan skeletonNode, items []manifest.TransversalItem) (sharedSACandidate, bool) {
+func (a *orphanEdgeAdder) pickBestSharedSACandidate(
+	orphan skeletonNode,
+	items []manifest.TransversalItem,
+	execOwnerCount map[string]int,
+) (sharedSACandidate, bool) {
 	var best sharedSACandidate
 	hasBest := false
 	orphanActive := isActiveSharedSAActor(orphan.ComponentKind)
 
 	for _, ti := range items {
+		if ti.AssetType != "iam.googleapis.com/ServiceAccount" {
+			continue
+		}
 		for _, peerID := range ti.AttachedNodeIDs {
 			peer := a.eb.nodeAt(peerID)
-			if peer == nil || peerID == orphan.ID {
+			if peer == nil || peerID == orphan.ID || isExternalComponentKind(peer.ComponentKind) {
 				continue
 			}
 			if !orphanActive && !isActiveSharedSAActor(peer.ComponentKind) {
+				continue
+			}
+			from, to := a.orientSharedSAPairWithExec(orphan, *peer, ti)
+			if !a.isExecutionSA(from, ti) || a.isExecutionSA(to, ti) ||
+				!hasUniqueExecutionOwner(from, ti, execOwnerCount) ||
+				a.isBlockedSharedSA(ti, from, to) {
 				continue
 			}
 			cand := sharedSACandidate{peer: *peer, ti: ti}
@@ -662,6 +797,91 @@ func (a *orphanEdgeAdder) pickBestSharedSACandidate(orphan skeletonNode, items [
 		}
 	}
 	return best, hasBest
+}
+
+func hasUniqueExecutionOwner(from skeletonNode, ti manifest.TransversalItem, execOwnerCount map[string]int) bool {
+	if from.ComponentKind == manifest.KindCohort {
+		return execOwnerCount[ti.ID] == 0
+	}
+	if from.ComponentKind == manifest.KindWorkload || from.ComponentKind == manifest.KindPipeline {
+		return execOwnerCount[ti.ID] == 1
+	}
+	return execOwnerCount[ti.ID] <= 1
+}
+
+func (a *orphanEdgeAdder) orientSharedSAPairWithExec(orphan, peer skeletonNode, ti manifest.TransversalItem) (from, to skeletonNode) {
+	orphanExec := a.isExecutionSA(orphan, ti)
+	peerExec := a.isExecutionSA(peer, ti)
+	if orphanExec && !peerExec {
+		return orphan, peer
+	}
+	if peerExec && !orphanExec {
+		return peer, orphan
+	}
+	return orientSharedSAPair(orphan, peer)
+}
+
+func (a *orphanEdgeAdder) isExecutionSA(n skeletonNode, ti manifest.TransversalItem) bool {
+	if a.eb.execSAByNode[n.ID][ti.ID] {
+		return true
+	}
+	if len(ti.BackedBy) == 0 {
+		return false
+	}
+	tiURI := strings.ToLower(ti.BackedBy[0].URI)
+	tiEmail := strings.ToLower(serviceAccountEmail(a.eb.resByURI[ti.BackedBy[0].URI]))
+	tiShort := strings.ToLower(shortSA(cmp.Or(tiEmail, tiURI)))
+	for _, br := range n.BackedBy {
+		rawSA := attrStr(a.eb.resByURI[br.URI].Attributes, "service_account")
+		if rawSA == "" {
+			continue
+		}
+		low := strings.ToLower(rawSA)
+		if low == tiURI || "//iam.googleapis.com/"+strings.TrimPrefix(low, "/") == tiURI {
+			return true
+		}
+		base := low
+		if slash := strings.LastIndexByte(base, '/'); slash >= 0 {
+			base = base[slash+1:]
+		}
+		if tiEmail != "" && base == tiEmail {
+			return true
+		}
+		if tiShort != "" && !strings.Contains(rawSA, "@") && strings.ToLower(shortSA(rawSA)) == tiShort && n.ProjectID == ti.ProjectID {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *orphanEdgeAdder) isBlockedSharedSA(ti manifest.TransversalItem, from, to skeletonNode) bool {
+	if ti.AssetType != "iam.googleapis.com/ServiceAccount" {
+		return true
+	}
+	raw := ti.DisplayName
+	if len(ti.BackedBy) > 0 {
+		if em := serviceAccountEmail(a.eb.resByURI[ti.BackedBy[0].URI]); em != "" {
+			raw = em
+		}
+	}
+	low := strings.ToLower(shortSA(raw) + " " + raw)
+	for _, kw := range []string{"deployer", "terraform", "gitlab"} {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	if strings.Contains(low, "atlantis") {
+		return !strings.Contains(strings.ToLower(from.Title), "atlantis") ||
+			effectiveComponentKind(&to) != manifest.KindDatastore ||
+			from.ProjectID != to.ProjectID
+	}
+	if strings.Contains(low, "cloudbuild") {
+		if from.RoleTag == "cicd" && effectiveComponentKind(&to) == manifest.KindDatastore {
+			return false
+		}
+		return true
+	}
+	return false
 }
 
 func (a *orphanEdgeAdder) betterSharedSACandidate(cand, best sharedSACandidate, orphan skeletonNode) bool {
@@ -675,8 +895,8 @@ func (a *orphanEdgeAdder) betterSharedSACandidate(cand, best sharedSACandidate, 
 	if candRank != bestRank {
 		return candRank < bestRank
 	}
-	candConn := a.deg[cand.peer.ID] > 0
-	bestConn := a.deg[best.peer.ID] > 0
+	candConn := a.functionalInternalDeg[cand.peer.ID] > 0
+	bestConn := a.functionalInternalDeg[best.peer.ID] > 0
 	if candConn != bestConn {
 		return candConn
 	}

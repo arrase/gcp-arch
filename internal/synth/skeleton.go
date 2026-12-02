@@ -112,11 +112,12 @@ func buildSkeleton(facts *extract.FactsFile, reg *icons.Registry) *skeleton {
 		resByURI:            resByURI,
 		resolveRep:          resolveRep,
 		pureNetwork:         pureNetwork,
+		execSAByNode:        make(map[string]map[string]bool),
 	}
 	edges, structuralEdges := eb.buildSkeletonEdges(sortedEdges, structuralEdges)
+	attachResourceBadges(nodes, resByURI, transversalItems)
 	edges = eb.connectOrphanSkeletonNodes(edges, sortedEdges)
 
-	attachResourceBadges(nodes, resByURI)
 	markIngressBuckets(nodes, edges)
 	computeTopoRanks(nodes, edges)
 	refineSubRanks(nodes, edges)
@@ -341,16 +342,16 @@ func (nm *nodeMaterializer) buildCohortNode(coh cohortGroup) (skeletonNode, []ma
 	nid := nm.nextNodeID("cohort", first.ProjectID, coh.title)
 
 	backed := make([]manifest.BackedResource, 0, len(coh.members))
-	memberNames := make([]string, 0, len(coh.members))
+	memberRes := make([]extract.FactResource, 0, len(coh.members))
 	var foldedEdgeIDs []string
 	var structEdges []manifest.StructuralEdge
 	for _, m := range coh.members {
 		backed = append(backed, manifest.BackedResource{URI: m.URI, AssetType: m.AssetType, ProjectID: m.ProjectID})
-		memberNames = append(memberNames, m.DisplayName)
+		memberRes = append(memberRes, m)
 		nm.uriToNodeID[m.URI] = nid
 		for _, child := range nm.foldedChildrenByRep[m.URI] {
 			backed = append(backed, manifest.BackedResource{URI: child.URI, AssetType: child.AssetType, ProjectID: child.ProjectID})
-			memberNames = append(memberNames, child.DisplayName)
+			memberRes = append(memberRes, child)
 			nm.uriToNodeID[child.URI] = nid
 		}
 		for _, fe := range nm.foldedEdgesByRep[m.URI] {
@@ -365,8 +366,7 @@ func (nm *nodeMaterializer) buildCohortNode(coh cohortGroup) (skeletonNode, []ma
 			})
 		}
 	}
-	slices.Sort(memberNames)
-	memberNames = slices.Compact(memberNames)
+	memberNames := buildCohortMemberNames(memberRes)
 
 	var badges []manifest.ComponentBadge
 	svcProj := nm.cb.serviceProjectID(first.ProjectID)
@@ -408,11 +408,16 @@ func (nm *nodeMaterializer) buildSingleNode(r extract.FactResource) (skeletonNod
 	title := r.DisplayName
 	if isTriggerlessCloudBuildProject(r) {
 		title = "Cloud Build (Ad-hoc)"
+	} else if r.AssetType == "firestore.googleapis.com/Database" && strings.TrimSpace(r.DisplayName) == "(default)" {
+		title = "Firestore (default)"
 	}
 	nid := nm.nextNodeID("n", r.ProjectID, title)
 
 	backed := []manifest.BackedResource{{URI: r.URI, AssetType: r.AssetType, ProjectID: r.ProjectID}}
 	memberNames := []string{r.DisplayName}
+	if isTriggerlessCloudBuildProject(r) {
+		memberNames = []string{title}
+	}
 	nm.uriToNodeID[r.URI] = nid
 
 	svcProj := nm.cb.serviceProjectID(r.ProjectID)
@@ -531,7 +536,7 @@ func buildSkeletonTransversalItems(
 			ID:               tid,
 			Category:         cat,
 			AssetType:        r.AssetType,
-			DisplayName:      r.DisplayName,
+			DisplayName:      formatTransversalDisplayName(r),
 			Detail:           summarizeTransversal(r),
 			ProjectID:        r.ProjectID,
 			OwnerContainerID: cb.resolveTransversalOwnerContainer(r),
@@ -545,15 +550,135 @@ func buildSkeletonTransversalItems(
 	return items, idxByURI
 }
 
-func attachResourceBadges(nodes []skeletonNode, resByURI map[string]extract.FactResource) {
-	for i := range nodes {
-		n := &nodes[i]
-		if len(n.BackedBy) == 0 {
+func serviceAccountEmail(r extract.FactResource) string {
+	if em := attrStr(r.Attributes, "email"); em != "" {
+		return em
+	}
+	if base := path.Base(r.URI); strings.Contains(base, "@") {
+		return base
+	}
+	return ""
+}
+
+func formatTransversalDisplayName(r extract.FactResource) string {
+	raw := strings.TrimSpace(r.DisplayName)
+	if r.AssetType != "iam.googleapis.com/ServiceAccount" {
+		return raw
+	}
+	email := serviceAccountEmail(r)
+	short := shortSA(email)
+	if short == "" {
+		return raw
+	}
+	if raw == "" {
+		return short
+	}
+	if strings.EqualFold(short, raw) ||
+		strings.EqualFold(email, raw) ||
+		strings.EqualFold(short, shortSA(raw)) ||
+		strings.HasPrefix(strings.ToLower(raw), strings.ToLower(short)+" (") {
+		return raw
+	}
+	return fmt.Sprintf("%s (%s)", short, raw)
+}
+
+type saTransversalLookup struct {
+	byURI         map[string]int
+	byEmail       map[string]int
+	byProjShort   map[string]int
+	byShort       map[string]int
+	shortAmbig    map[string]bool
+	byDisplayName map[string]int
+}
+
+func buildSATransversalLookup(items []manifest.TransversalItem, resByURI map[string]extract.FactResource) saTransversalLookup {
+	idx := saTransversalLookup{
+		byURI:         make(map[string]int),
+		byEmail:       make(map[string]int),
+		byProjShort:   make(map[string]int),
+		byShort:       make(map[string]int),
+		shortAmbig:    make(map[string]bool),
+		byDisplayName: make(map[string]int),
+	}
+	for i, ti := range items {
+		if ti.AssetType != "iam.googleapis.com/ServiceAccount" || len(ti.BackedBy) == 0 {
 			continue
 		}
-		if r, ok := resByURI[n.BackedBy[0].URI]; ok {
-			if sa := shortSA(attrStr(r.Attributes, "service_account")); sa != "" {
-				addUniqueBadge(n, manifest.ComponentBadge{Kind: "sa", Label: "SA: " + sa})
+		uri := ti.BackedBy[0].URI
+		idx.byURI[strings.ToLower(uri)] = i
+		r := resByURI[uri]
+		email := serviceAccountEmail(r)
+		if email != "" {
+			idx.byEmail[strings.ToLower(email)] = i
+		}
+		if short := strings.ToLower(shortSA(cmp.Or(email, uri))); short != "" {
+			if ti.ProjectID != "" {
+				idx.byProjShort[strings.ToLower(ti.ProjectID)+"|"+short] = i
+			}
+			if prev, exists := idx.byShort[short]; exists && prev != i {
+				idx.shortAmbig[short] = true
+			} else {
+				idx.byShort[short] = i
+			}
+		}
+		if dn := strings.ToLower(strings.TrimSpace(r.DisplayName)); dn != "" {
+			idx.byDisplayName[dn] = i
+		}
+	}
+	return idx
+}
+
+func (l saTransversalLookup) match(rawSA, projectID string) (int, bool) {
+	low := strings.ToLower(strings.TrimSpace(rawSA))
+	if low == "" {
+		return -1, false
+	}
+	if i, ok := l.byURI[low]; ok {
+		return i, true
+	}
+	if i, ok := l.byURI["//iam.googleapis.com/"+strings.TrimPrefix(low, "/")]; ok {
+		return i, true
+	}
+	base := low
+	if slash := strings.LastIndexByte(base, '/'); slash >= 0 {
+		base = base[slash+1:]
+	}
+	if i, ok := l.byEmail[base]; ok {
+		return i, true
+	}
+	short := strings.ToLower(shortSA(rawSA))
+	if short != "" && projectID != "" {
+		if i, ok := l.byProjShort[strings.ToLower(projectID)+"|"+short]; ok {
+			return i, true
+		}
+	}
+	if short != "" && !l.shortAmbig[short] {
+		if i, ok := l.byShort[short]; ok {
+			return i, true
+		}
+	}
+	if i, ok := l.byDisplayName[low]; ok {
+		return i, true
+	}
+	return -1, false
+}
+
+func attachResourceBadges(nodes []skeletonNode, resByURI map[string]extract.FactResource, transversalItems []manifest.TransversalItem) {
+	saLookup := buildSATransversalLookup(transversalItems, resByURI)
+	for i := range nodes {
+		n := &nodes[i]
+		for _, br := range n.BackedBy {
+			r, ok := resByURI[br.URI]
+			if !ok {
+				continue
+			}
+			if rawSA := attrStr(r.Attributes, "service_account"); rawSA != "" {
+				if sa := shortSA(rawSA); sa != "" {
+					addUniqueBadge(n, manifest.ComponentBadge{Kind: "sa", Label: "SA: " + sa})
+				}
+				if tiIdx, found := saLookup.match(rawSA, r.ProjectID); found {
+					appendUniqueStr(&transversalItems[tiIdx].AttachedNodeIDs, n.ID)
+				}
 			}
 			if kms := attrStr(r.Attributes, "kms_key_uri"); kms != "" {
 				addUniqueBadge(n, manifest.ComponentBadge{Kind: "kms", Label: "KMS: " + path.Base(kms)})
@@ -786,8 +911,13 @@ func buildHomogeneousCohorts(
 		})
 		first := members[0]
 		minCohort := 3
-		if first.AssetType == assetCloudBuildTrigger && triggerCountByProj[first.ProjectID] >= 3 {
-			minCohort = 2
+		switch first.AssetType {
+		case assetCloudBuildTrigger:
+			if triggerCountByProj[first.ProjectID] >= 3 {
+				minCohort = 2
+			}
+		case "bigquery.googleapis.com/Dataset":
+			minCohort = 4
 		}
 		if len(members) < minCohort {
 			passthrough = append(passthrough, members...)
@@ -803,6 +933,58 @@ func buildHomogeneousCohorts(
 	return cohorts, passthrough
 }
 
+func buildCohortMemberNames(resources []extract.FactResource) []string {
+	type nameLoc struct{ name, loc string }
+	nameCount := make(map[string]int, len(resources))
+	nameLocCount := make(map[nameLoc]int, len(resources))
+	for _, r := range resources {
+		name := cmp.Or(strings.TrimSpace(r.DisplayName), path.Base(r.URI))
+		nameCount[name]++
+		if r.Location != "" {
+			nameLocCount[nameLoc{name, r.Location}]++
+		}
+	}
+	used := make(map[string]bool, len(resources))
+	out := make([]string, 0, len(resources))
+	for _, r := range resources {
+		name := cmp.Or(strings.TrimSpace(r.DisplayName), path.Base(r.URI))
+		label := name
+		if nameCount[name] > 1 {
+			label = disambiguateCohortMember(name, r, nameLocCount[nameLoc{name, r.Location}])
+		}
+		if used[label] {
+			for n := 2; ; n++ {
+				cand := fmt.Sprintf("%s #%d", label, n)
+				if !used[cand] {
+					label = cand
+					break
+				}
+			}
+		}
+		used[label] = true
+		out = append(out, label)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func disambiguateCohortMember(name string, r extract.FactResource, sameLocCount int) string {
+	if r.Location != "" && sameLocCount == 1 {
+		return fmt.Sprintf("%s (%s)", name, r.Location)
+	}
+	suffix := path.Base(r.URI)
+	if len(suffix) > 16 {
+		suffix = suffix[:8]
+	}
+	if r.Location != "" && suffix != "" && !strings.EqualFold(suffix, name) {
+		return fmt.Sprintf("%s (%s/%s)", name, r.Location, suffix)
+	}
+	if suffix != "" && !strings.EqualFold(suffix, name) {
+		return fmt.Sprintf("%s (%s)", name, suffix)
+	}
+	return name
+}
+
 func buildCohortEdgeSignatures(
 	edges []extract.FactEdge,
 	resByURI map[string]extract.FactResource,
@@ -813,10 +995,13 @@ func buildCohortEdgeSignatures(
 		if e.Heuristic {
 			continue
 		}
-		if _, isTransTo := classifyTransversalAsset(resByURI[e.ToURI].AssetType); !isTransTo {
+		fromRes := resByURI[e.FromURI]
+		toRes := resByURI[e.ToURI]
+		if _, isTransTo := classifyTransversalAsset(toRes.AssetType); !isTransTo {
 			outSig[e.FromURI] = append(outSig[e.FromURI], string(e.Kind)+":"+e.ToURI)
 		}
-		if _, isTransFrom := classifyTransversalAsset(resByURI[e.FromURI].AssetType); !isTransFrom {
+		fromTransCat, isTransFrom := classifyTransversalAsset(fromRes.AssetType)
+		if !isTransFrom || (toRes.AssetType == "bigquery.googleapis.com/Dataset" && fromTransCat == "IAM_SA") {
 			inSig[e.ToURI] = append(inSig[e.ToURI], string(e.Kind)+":"+e.FromURI)
 		}
 	}
@@ -853,7 +1038,9 @@ func isCohortEligibleResource(r extract.FactResource) bool {
 		"run.googleapis.com/WorkerPool",
 		"cloudfunctions.googleapis.com/CloudFunction",
 		"batch.k8s.io/CronJob",
-		"geminidataanalytics.googleapis.com/DataAgent":
+		"geminidataanalytics.googleapis.com/DataAgent",
+		"bigquery.googleapis.com/Dataset",
+		"dataform.googleapis.com/Repository":
 		return true
 	default:
 		return false

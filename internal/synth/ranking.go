@@ -35,7 +35,8 @@ func filterActiveTopoEdges(edges []skeletonEdge, nodeByID map[string]skeletonNod
 		if e.IsRetryOrDLQ || e.FromNodeID == e.ToNodeID {
 			continue
 		}
-		if _, okF := nodeByID[e.FromNodeID]; !okF {
+		fromNode, okF := nodeByID[e.FromNodeID]
+		if !okF || fromNode.ComponentKind == manifest.KindExternalTarget {
 			continue
 		}
 		if _, okT := nodeByID[e.ToNodeID]; !okT {

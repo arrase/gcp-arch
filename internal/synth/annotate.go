@@ -163,8 +163,18 @@ func targetDetailViewCount(nodeCount int) int {
 	}
 }
 
+func pluralCount(n int, singular, plural string) string {
+	if n == 1 {
+		return fmt.Sprintf("1 %s", singular)
+	}
+	return fmt.Sprintf("%d %s", n, plural)
+}
+
 func overviewSubtitle(compCount, edgeCount, transCount int) string {
-	return fmt.Sprintf("%d components · %d flows · %d governance items", compCount, edgeCount, transCount)
+	return fmt.Sprintf("%s · %s · %s",
+		pluralCount(compCount, "component", "components"),
+		pluralCount(edgeCount, "flow", "flows"),
+		pluralCount(transCount, "governance item", "governance items"))
 }
 
 func annotateSkeleton(
@@ -280,7 +290,9 @@ func assembleManifest(
 
 	focusSummary := cleanAnnotation(llm.FocusSummary)
 	if focusSummary == "" {
-		focusSummary = fmt.Sprintf("End-to-end architecture across %d components and %d functional flows", len(components), len(edges))
+		focusSummary = fmt.Sprintf("End-to-end architecture across %s and %s",
+			pluralCount(len(components), "component", "components"),
+			pluralCount(len(edges), "functional flow", "functional flows"))
 	}
 
 	views := []manifest.View{{
@@ -1097,12 +1109,20 @@ func fallbackDetailViewSpec(
 	if titleCounts[base] > 1 {
 		title = fmt.Sprintf("%s (%d)", base, seenTitles[base])
 	}
-	subtitle = fmt.Sprintf("%d components · %d flows", len(picked), len(viewEdges))
+	subtitle = fmt.Sprintf("%s · %s",
+		pluralCount(len(picked), "component", "components"),
+		pluralCount(len(viewEdges), "flow", "flows"))
 	lead := leadFlowAnchorTitles(picked, nodeByID)
 	if lead != "" {
-		focus = fmt.Sprintf("End-to-end %s centered on %s (%d components, %d flows)", strings.ToLower(base), lead, len(picked), len(viewEdges))
+		focus = fmt.Sprintf("End-to-end %s centered on %s (%s, %s)",
+			strings.ToLower(base), lead,
+			pluralCount(len(picked), "component", "components"),
+			pluralCount(len(viewEdges), "flow", "flows"))
 	} else {
-		focus = fmt.Sprintf("End-to-end %s across %d components and %d flows", strings.ToLower(base), len(picked), len(viewEdges))
+		focus = fmt.Sprintf("End-to-end %s across %s and %s",
+			strings.ToLower(base),
+			pluralCount(len(picked), "component", "components"),
+			pluralCount(len(viewEdges), "flow", "flows"))
 	}
 	return title, subtitle, focus
 }
@@ -1226,6 +1246,10 @@ type offPageRefKey struct {
 
 func populateOffPageRefs(views []manifest.View, allEdges []manifest.Edge, nodeByID map[string]skeletonNode) {
 	viewIDsByNode := indexViewIDsByNode(views)
+	viewTitleByID := make(map[string]string, len(views))
+	for _, v := range views {
+		viewTitleByID[v.ID] = shortenViewLabel(v.Title, v.ID, 34)
+	}
 	outEdges := make(map[string][]manifest.Edge)
 	inEdges := make(map[string][]manifest.Edge)
 	for _, e := range allEdges {
@@ -1242,8 +1266,51 @@ func populateOffPageRefs(views []manifest.View, allEdges []manifest.Edge, nodeBy
 		for pi := range v.Placements {
 			nid := v.Placements[pi].ComponentID
 			v.Placements[pi].OffPageRefs = buildPlacementOffPageRefs(
-				v.ID, inView, outEdges[nid], inEdges[nid], nodeByID, viewIDsByNode,
+				v.ID, inView, outEdges[nid], inEdges[nid], nodeByID, viewIDsByNode, viewTitleByID,
 			)
+		}
+	}
+}
+
+func shortenViewLabel(title, fallbackID string, maxRunes int) string {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return fallbackID
+	}
+	runes := []rune(title)
+	if len(runes) <= maxRunes {
+		return title
+	}
+	limit := max(1, maxRunes-1)
+	cut := string(runes[:limit])
+	if runes[limit] != ' ' {
+		if sp := strings.LastIndex(cut, " "); sp >= 4 {
+			cut = cut[:sp]
+		}
+	}
+	cut = trimTrailingViewLabelJoiners(cut)
+	if cut == "" {
+		cut = strings.TrimSpace(string(runes[:limit]))
+	}
+	if cut == "" {
+		return fallbackID
+	}
+	return cut + "…"
+}
+
+func trimTrailingViewLabelJoiners(s string) string {
+	for {
+		prev := s
+		s = strings.TrimRight(stripTrailingStrayPunct(s), " &-:/,")
+		lower := strings.ToLower(s)
+		for _, suffix := range []string{" and", " in"} {
+			if strings.HasSuffix(lower, suffix) {
+				s = strings.TrimSpace(s[:len(s)-len(suffix)])
+				break
+			}
+		}
+		if s == prev {
+			return s
 		}
 	}
 }
@@ -1268,10 +1335,16 @@ func buildPlacementOffPageRefs(
 	outList, inList []manifest.Edge,
 	nodeByID map[string]skeletonNode,
 	viewIDsByNode map[string][]string,
+	viewTitleByID map[string]string,
 ) []manifest.OffPageRef {
 	peersByKey := make(map[offPageRefKey][]string)
+	seenPeerDir := make(map[string]bool)
 	addPeer := func(other, dir string) {
 		if inView[other] {
+			return
+		}
+		peerDirKey := dir + "|" + other
+		if seenPeerDir[peerDirKey] {
 			return
 		}
 		otherTitle := other
@@ -1286,6 +1359,8 @@ func buildPlacementOffPageRefs(
 			if !slices.Contains(peersByKey[k], otherTitle) {
 				peersByKey[k] = append(peersByKey[k], otherTitle)
 			}
+			seenPeerDir[peerDirKey] = true
+			break
 		}
 	}
 	for _, e := range outList {
@@ -1294,19 +1369,23 @@ func buildPlacementOffPageRefs(
 	for _, e := range inList {
 		addPeer(e.From, "IN")
 	}
-	return formatOffPageRefs(peersByKey)
+	return formatOffPageRefs(peersByKey, viewTitleByID)
 }
 
-func formatOffPageRefs(peersByKey map[offPageRefKey][]string) []manifest.OffPageRef {
+func formatOffPageRefs(peersByKey map[offPageRefKey][]string, viewTitleByID map[string]string) []manifest.OffPageRef {
 	if len(peersByKey) == 0 {
 		return nil
 	}
 	refs := make([]manifest.OffPageRef, 0, len(peersByKey))
 	for k, peers := range peersByKey {
 		slices.Sort(peers)
-		label := fmt.Sprintf("%s (%s)", peers[0], k.targetViewID)
+		targetLabel := viewTitleByID[k.targetViewID]
+		if targetLabel == "" {
+			targetLabel = k.targetViewID
+		}
+		label := fmt.Sprintf("%s (%s)", peers[0], targetLabel)
 		if len(peers) > 1 {
-			label = fmt.Sprintf("%s (+%d in %s)", peers[0], len(peers)-1, k.targetViewID)
+			label = fmt.Sprintf("%s (+%d in %s)", peers[0], len(peers)-1, targetLabel)
 		}
 		refs = append(refs, manifest.OffPageRef{
 			TargetViewID: k.targetViewID,

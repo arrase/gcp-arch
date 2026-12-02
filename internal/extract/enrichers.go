@@ -1115,13 +1115,58 @@ func (st *extractState) applyMonitoringResult(res *monitoringResult, saWorkloads
 	st.emitPublisherModelEdges(genTotals, hasNonSAGenAI, pubByProj, saWorkloads)
 }
 
+type publisherModelAggKey struct {
+	proj, pub, model string
+}
+
+type publisherModelAgg struct {
+	invocations         int64
+	dedicatedThroughput bool
+	locations           []string
+}
+
 func (st *extractState) materializePublisherModels(models []*publisherModelStat) map[string][]string {
+	keys, byKey := aggregatePublisherModels(models, st.projIdx)
 	pubByProj := make(map[string][]string)
+	for _, k := range keys {
+		agg := byKey[k]
+		loc := canonicalPublisherLocation(agg.locations)
+		uri := fmt.Sprintf("//aiplatform.googleapis.com/projects/%s/locations/%s/publishers/%s/models/%s", k.proj, loc, k.pub, k.model)
+		if st.assetsByURI[uri] == nil {
+			attrs := map[string]any{
+				"publisher":   k.pub,
+				"model_id":    k.model,
+				"invocations": int(agg.invocations),
+			}
+			if agg.dedicatedThroughput {
+				attrs["dedicated_throughput"] = true
+			}
+			if len(agg.locations) > 1 {
+				attrs["locations"] = strings.Join(agg.locations, ", ")
+			}
+			rec := &ingestedAsset{
+				uri:         uri,
+				assetType:   "aiplatform.googleapis.com/PublisherModel",
+				projectID:   k.proj,
+				location:    loc,
+				displayName: k.model,
+				attrs:       attrs,
+			}
+			st.assets = append(st.assets, rec)
+			st.assetsByURI[uri] = rec
+		}
+		appendUniqueMap(pubByProj, k.proj, uri)
+	}
+	return pubByProj
+}
+
+func aggregatePublisherModels(models []*publisherModelStat, projIdx map[string]string) ([]publisherModelAggKey, map[publisherModelAggKey]*publisherModelAgg) {
+	byKey := make(map[publisherModelAggKey]*publisherModelAgg)
 	for _, pm := range models {
 		if pm.invocations <= 0 || pm.modelID == "" {
 			continue
 		}
-		proj := mapProject(pm.projectID, st.projIdx)
+		proj := mapProject(pm.projectID, projIdx)
 		loc := pm.location
 		if loc == "" {
 			loc = "global"
@@ -1130,30 +1175,35 @@ func (st *extractState) materializePublisherModels(models []*publisherModelStat)
 		if pub == "" {
 			pub = "google"
 		}
-		uri := fmt.Sprintf("//aiplatform.googleapis.com/projects/%s/locations/%s/publishers/%s/models/%s", proj, loc, pub, pm.modelID)
-		if st.assetsByURI[uri] == nil {
-			attrs := map[string]any{
-				"publisher":   pub,
-				"model_id":    pm.modelID,
-				"invocations": int(pm.invocations),
-			}
-			if pm.dedicatedThroughput {
-				attrs["dedicated_throughput"] = true
-			}
-			rec := &ingestedAsset{
-				uri:         uri,
-				assetType:   "aiplatform.googleapis.com/PublisherModel",
-				projectID:   proj,
-				location:    loc,
-				displayName: pm.modelID,
-				attrs:       attrs,
-			}
-			st.assets = append(st.assets, rec)
-			st.assetsByURI[uri] = rec
+		k := publisherModelAggKey{proj: proj, pub: pub, model: pm.modelID}
+		agg := byKey[k]
+		if agg == nil {
+			agg = &publisherModelAgg{}
+			byKey[k] = agg
 		}
-		appendUniqueMap(pubByProj, proj, uri)
+		agg.invocations += pm.invocations
+		agg.dedicatedThroughput = agg.dedicatedThroughput || pm.dedicatedThroughput
+		appendUnique(&agg.locations, loc)
 	}
-	return pubByProj
+	keys := slices.Collect(maps.Keys(byKey))
+	slices.SortFunc(keys, func(a, b publisherModelAggKey) int {
+		return cmp.Or(
+			cmp.Compare(a.proj, b.proj),
+			cmp.Compare(a.pub, b.pub),
+			cmp.Compare(a.model, b.model),
+		)
+	})
+	for _, agg := range byKey {
+		slices.Sort(agg.locations)
+	}
+	return keys, byKey
+}
+
+func canonicalPublisherLocation(sortedLocs []string) string {
+	if slices.Contains(sortedLocs, "global") {
+		return "global"
+	}
+	return sortedLocs[0]
 }
 
 func (st *extractState) indexTargetsByProjType() map[projAssetTypeKey][]string {

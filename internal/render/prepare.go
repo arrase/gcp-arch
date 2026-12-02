@@ -28,6 +28,7 @@ type PreparedView struct {
 	FocusSummary            string
 	IncludeTransversalPanel bool
 	IsDense                 bool
+	LegendItems             []PreparedLegendItem
 	StageBanners            []StageBanner
 	RootContainers          []PreparedContainerNode
 	LeftUncontainedLanes    []PreparedLane
@@ -40,6 +41,12 @@ type PreparedView struct {
 	SuppressedSummary       string
 	Footnotes               []PreparedFootnote
 	Excluded                []manifest.ExcludedResource
+}
+
+// PreparedLegendItem describes one semantic connector style shown in a view's header legend.
+type PreparedLegendItem struct {
+	CSSClass string
+	Label    string
 }
 
 // StageBanner labels a topological column in a stage_pipeline view.
@@ -64,6 +71,8 @@ type PreparedContainerNode struct {
 	SplitTopBottom    bool
 	SplitSideStack    bool
 	DirectLanes       []PreparedLane
+	OrphanCards       []PreparedCard
+	OrphanCols        int
 	Children          []PreparedContainerNode
 	PrimaryChildren   []PreparedContainerNode
 	SecondaryChildren []PreparedContainerNode
@@ -101,6 +110,7 @@ type RoutingEdge struct {
 	SemanticTag  string            `json:"semantic_tag,omitempty"`
 	IsRetryOrDLQ bool              `json:"is_retry_or_dlq,omitempty"`
 	Heuristic    bool              `json:"heuristic,omitempty"`
+	FootnoteNum  int               `json:"footnote_num,omitempty"`
 }
 
 // PreparedFootnote records a numbered inference rationale rendered below a view sheet.
@@ -193,31 +203,29 @@ type docPreparer struct {
 func (dp *docPreparer) prepareView(index int, v manifest.View) PreparedView {
 	isOverview := index == 0 || v.ID == manifest.SystemIndexViewID
 	viewParent := buildViewParents(v.ContainerIDs, dp.contByID)
+	singleProject := isSingleProjectView(v.Placements, dp.compByID)
 
-	placedSet, activeContainers, directCardsByCont, uncontainedCards := dp.collectViewPlacements(v, viewParent)
+	placedSet, activeContainers, directCardsByCont, uncontainedCards, cardTitles := dp.collectViewPlacements(v, viewParent, singleProject)
 	activateEdgeContainers(v.Edges, dp.contByID, viewParent, activeContainers)
-	routingEdges, footnotes := buildPreparedEdges(v.Edges, placedSet, activeContainers, dp.compByID)
+	routingEdges, footnotes := dp.buildPreparedEdges(v.Edges, placedSet, activeContainers, cardTitles)
 	connectedIDs := collectConnectedIDs(routingEdges)
 
-	maxCardsPerLane := 4
-	if len(v.Placements) > 28 {
-		maxCardsPerLane = 6
-	}
+	const maxCardsPerLane = 6
 
 	rootContainers := buildContainerTree(v.ContainerIDs, activeContainers, viewParent, dp.contByID, directCardsByCont, connectedIDs, maxCardsPerLane)
 	leftLanes, rightLanes := splitUncontainedLanes(uncontainedCards, maxCardsPerLane)
 	banners := buildStageBanners(v.Archetype, v.Placements, dp.compByID)
 
-	includePanel := v.IncludeTransversalPanel || (isOverview && (len(dp.m.TransversalItems) > 0 || len(dp.m.SuppressedPlumbingCounts) > 0))
+	wantTransversal := v.IncludeTransversalPanel || (isOverview && len(dp.m.TransversalItems) > 0)
 	var transGroups []PreparedTransversalGroup
 	var transCount, suppressedTotal, suppressedTypes int
 	var suppressedSummary string
-	if includePanel {
-		transGroups, transCount = buildTransversalGroups(dp.m.TransversalItems, placedSet, activeContainers, isOverview)
-		if isOverview && len(dp.m.SuppressedPlumbingCounts) > 0 {
-			suppressedTypes = len(dp.m.SuppressedPlumbingCounts)
-			suppressedSummary = formatSuppressedSummary(dp.m.SuppressedPlumbingCounts, &suppressedTotal)
-		}
+	if wantTransversal {
+		transGroups, transCount = buildTransversalGroups(dp.m.TransversalItems, placedSet, activeContainers, dp.compByID, dp.contByID, isOverview)
+	}
+	if isOverview && len(dp.m.SuppressedPlumbingCounts) > 0 {
+		suppressedTypes = len(dp.m.SuppressedPlumbingCounts)
+		suppressedSummary = formatSuppressedSummary(dp.m.SuppressedPlumbingCounts, &suppressedTotal)
 	}
 
 	return PreparedView{
@@ -226,8 +234,9 @@ func (dp *docPreparer) prepareView(index int, v manifest.View) PreparedView {
 		Title:                   v.Title,
 		Subtitle:                v.Subtitle,
 		FocusSummary:            v.FocusSummary,
-		IncludeTransversalPanel: includePanel && (transCount > 0 || suppressedTotal > 0),
+		IncludeTransversalPanel: wantTransversal && transCount > 0,
 		IsDense:                 isOverview && len(v.Placements) >= 15,
+		LegendItems:             buildViewLegend(routingEdges),
 		StageBanners:            banners,
 		RootContainers:          rootContainers,
 		LeftUncontainedLanes:    leftLanes,
@@ -242,13 +251,35 @@ func (dp *docPreparer) prepareView(index int, v manifest.View) PreparedView {
 	}
 }
 
+func isSingleProjectView(placements []manifest.Placement, compByID map[string]manifest.Component) bool {
+	seenProject := ""
+	for _, p := range placements {
+		c, ok := compByID[p.ComponentID]
+		if !ok || c.ComponentKind == manifest.KindExternalCaller || c.ComponentKind == manifest.KindExternalTarget {
+			continue
+		}
+		pid := strings.TrimSpace(c.ProjectID)
+		if pid == "" || strings.EqualFold(pid, "external") {
+			continue
+		}
+		if seenProject == "" {
+			seenProject = pid
+		} else if seenProject != pid {
+			return false
+		}
+	}
+	return seenProject != ""
+}
+
 func (dp *docPreparer) collectViewPlacements(
 	v manifest.View,
 	viewParent map[string]string,
+	singleProject bool,
 ) (
 	placedSet, activeContainers map[string]bool,
 	directCardsByCont map[string][]PreparedCard,
 	uncontainedCards []PreparedCard,
+	cardTitles map[string]string,
 ) {
 	placedSet = make(map[string]bool, len(v.Placements))
 	activeContainers = make(map[string]bool, len(v.ContainerIDs))
@@ -256,7 +287,7 @@ func (dp *docPreparer) collectViewPlacements(
 
 	for pIdx, p := range v.Placements {
 		placedSet[p.ComponentID] = true
-		card := dp.resolveCard(v.ID, p, pIdx)
+		card := dp.resolveCard(v.ID, p, pIdx, singleProject)
 		dp.usedIcons[card.IconKey] = true
 
 		if p.ContainerID != "" {
@@ -270,7 +301,137 @@ func (dp *docPreparer) collectViewPlacements(
 		}
 		uncontainedCards = append(uncontainedCards, card)
 	}
-	return placedSet, activeContainers, directCardsByCont, uncontainedCards
+	cardTitles = disambiguateViewCardTitles(directCardsByCont, uncontainedCards, dp.compByID)
+	return placedSet, activeContainers, directCardsByCont, uncontainedCards, cardTitles
+}
+
+var iconKeyDisambiguators = map[string]string{
+	"artifact_registry":        "Registry",
+	"cloud_tasks":              "Queue",
+	"pubsub":                   "Topic",
+	"cloud_storage":            "Bucket",
+	"bigquery":                 "Dataset",
+	"firestore":                "Firestore",
+	"data_transfer":            "Transfer",
+	"cloud_scheduler":          "Scheduler",
+	"cloud_build":              "Build",
+	"cloud_deploy":             "Pipeline",
+	"workflows":                "Workflow",
+	"eventarc":                 "Trigger",
+	"managed_kafka":            "Kafka",
+	"dataflow":                 "Dataflow",
+	"datastream":               "Stream",
+	"cloud_composer":           "Composer",
+	"dataproc":                 "Dataproc",
+	"dataform":                 "Dataform",
+	"cloud_sql":                "SQL",
+	"alloydb":                  "AlloyDB",
+	"memorystore":              "Redis",
+	"cloud_spanner":            "Spanner",
+	"cloud_bigtable":           "Bigtable",
+	"filestore":                "Filestore",
+	"cloud_run":                "Cloud Run",
+	"cloud_functions":          "Function",
+	"k8s_workload":             "Workload",
+	"google_kubernetes_engine": "GKE",
+	"compute_engine":           "VM",
+	"app_engine":               "App Engine",
+	"batch":                    "Batch",
+	"api_gateway":              "Gateway",
+	"apigee_api_platform":      "Apigee",
+	"cloud_load_balancing":     "LB",
+	"cloud_dns":                "DNS",
+	"cloud_vpn":                "VPN",
+	"private_service_connect":  "PSC",
+	"vertex_agent_engine":      "Agent",
+	"vertexai":                 "Vertex AI",
+	"vertex_search":            "Search",
+	"vertex_vector_search":     "Vector Search",
+	"foundation_model":         "Model",
+}
+
+func cardTitleDisambiguator(c manifest.Component) string {
+	if s, ok := iconKeyDisambiguators[c.IconKey]; ok {
+		return s
+	}
+	switch c.ComponentKind {
+	case manifest.KindIngress:
+		return "Ingress"
+	case manifest.KindWorkload:
+		return "Workload"
+	case manifest.KindPipeline:
+		return "Pipeline"
+	case manifest.KindMessaging:
+		return "Messaging"
+	case manifest.KindDatastore:
+		return "Store"
+	case manifest.KindCohort:
+		return "Cohort"
+	case manifest.KindExternalCaller, manifest.KindExternalTarget:
+		return "External"
+	default:
+		return ""
+	}
+}
+
+func disambiguateViewCardTitles(
+	directCardsByCont map[string][]PreparedCard,
+	uncontainedCards []PreparedCard,
+	compByID map[string]manifest.Component,
+) map[string]string {
+	var all []*PreparedCard
+	for cid := range directCardsByCont {
+		cards := directCardsByCont[cid]
+		for i := range cards {
+			all = append(all, &cards[i])
+		}
+	}
+	for i := range uncontainedCards {
+		all = append(all, &uncontainedCards[i])
+	}
+
+	byTitle := make(map[string][]*PreparedCard, len(all))
+	for _, card := range all {
+		if key := strings.ToLower(strings.TrimSpace(card.Title)); key != "" {
+			byTitle[key] = append(byTitle[key], card)
+		}
+	}
+	for _, group := range byTitle {
+		if len(group) >= 2 {
+			disambiguateTitleGroup(group, compByID)
+		}
+	}
+
+	titles := make(map[string]string, len(all))
+	for _, card := range all {
+		titles[card.ComponentID] = card.Title
+	}
+	return titles
+}
+
+func disambiguateTitleGroup(group []*PreparedCard, compByID map[string]manifest.Component) {
+	workloadCount := 0
+	for _, card := range group {
+		if compByID[card.ComponentID].ComponentKind == manifest.KindWorkload {
+			workloadCount++
+		}
+	}
+	for _, card := range group {
+		comp, ok := compByID[card.ComponentID]
+		if !ok || (workloadCount == 1 && comp.ComponentKind == manifest.KindWorkload) {
+			continue
+		}
+		suffix := cardTitleDisambiguator(comp)
+		if suffix == "" {
+			continue
+		}
+		tag := " (" + suffix + ")"
+		if !strings.HasSuffix(strings.ToLower(card.Title), strings.ToLower(tag)) {
+			card.Title += tag
+			card.Wide = isCardWide(card.Title, card.RawName, card.Members, card.Badges)
+			card.ExtraWide = isCardExtraWide(card.Title, card.RawName)
+		}
+	}
 }
 
 func activateEdgeContainers(
@@ -421,8 +582,9 @@ func buildPreparedContainerNode(
 	}
 
 	var lanes []PreparedLane
+	var orphans []PreparedCard
 	if len(kids) == 0 {
-		lanes = groupLeafContainerLanes(directCards[ct.ID], maxCardsPerLane, connectedIDs)
+		lanes, orphans = groupLeafContainerLanes(directCards[ct.ID], maxCardsPerLane, connectedIDs, ct.Kind != manifest.ContainerExternalZone)
 	} else {
 		lanes = groupCardsIntoLanes(directCards[ct.ID], maxCardsPerLane)
 	}
@@ -438,6 +600,8 @@ func buildPreparedContainerNode(
 		BackedAnchor:  len(ct.BackedBy) > 0,
 		Badges:        slices.Clone(ct.Badges),
 		DirectLanes:   lanes,
+		OrphanCards:   orphans,
+		OrphanCols:    orphanGridColumnCount(len(orphans)),
 		Children:      kids,
 	}
 	configureContainerLayoutMode(&node, ct, kids, childRaw, vpcCache)
@@ -654,26 +818,33 @@ func collectConnectedIDs(edges []RoutingEdge) map[string]bool {
 }
 
 func wrapLaneColumnCount(laneCount int) int {
-	if laneCount <= 6 {
+	if laneCount <= 7 {
 		return 0
 	}
-	return max(3, int(math.Ceil(math.Sqrt(float64(laneCount)*1.5))))
+	return max(4, int(math.Ceil(math.Sqrt(float64(laneCount)*1.8))))
 }
 
-func disconnectedOrder(id string, connectedIDs map[string]bool) int {
-	if connectedIDs[id] {
+func orphanGridColumnCount(n int) int {
+	if n <= 0 {
 		return 0
 	}
-	return 1
+	if n == 1 {
+		return 1
+	}
+	return min(5, max(2, int(math.Ceil(math.Sqrt(float64(n))))))
 }
 
-func laneHasConnectedCard(lane PreparedLane, connectedIDs map[string]bool) bool {
-	for i := range lane.Cards {
-		if connectedIDs[lane.Cards[i].ComponentID] {
-			return true
-		}
-	}
-	return false
+func sortCardsByRank(cards []PreparedCard) []PreparedCard {
+	sorted := slices.Clone(cards)
+	slices.SortStableFunc(sorted, func(a, b PreparedCard) int {
+		return cmp.Or(
+			cmp.Compare(a.TopoRank, b.TopoRank),
+			cmp.Compare(a.SubRank, b.SubRank),
+			cmp.Compare(a.Title, b.Title),
+			cmp.Compare(a.ComponentID, b.ComponentID),
+		)
+	})
+	return sorted
 }
 
 func chunkSortedCardsByRank(sorted []PreparedCard, maxCardsPerLane int) []PreparedLane {
@@ -696,52 +867,36 @@ func chunkSortedCardsByRank(sorted []PreparedCard, maxCardsPerLane int) []Prepar
 	return lanes
 }
 
-func groupLeafContainerLanes(cards []PreparedCard, maxCardsPerLane int, connectedIDs map[string]bool) []PreparedLane {
+func groupLeafContainerLanes(cards []PreparedCard, maxCardsPerLane int, connectedIDs map[string]bool, allowOrphanShelf bool) ([]PreparedLane, []PreparedCard) {
 	if len(cards) == 0 {
-		return nil
+		return nil, nil
 	}
-	sorted := slices.Clone(cards)
-	slices.SortStableFunc(sorted, func(a, b PreparedCard) int {
-		return cmp.Or(
-			cmp.Compare(a.TopoRank, b.TopoRank),
-			cmp.Compare(disconnectedOrder(a.ComponentID, connectedIDs), disconnectedOrder(b.ComponentID, connectedIDs)),
-			cmp.Compare(a.SubRank, b.SubRank),
-			cmp.Compare(a.Title, b.Title),
-			cmp.Compare(a.ComponentID, b.ComponentID),
-		)
-	})
-	rawLanes := chunkSortedCardsByRank(sorted, maxCardsPerLane)
-	connectedLanes := make([]PreparedLane, 0, len(rawLanes))
-	disconnectedLanes := make([]PreparedLane, 0, len(rawLanes))
-	for _, lane := range rawLanes {
-		if laneHasConnectedCard(lane, connectedIDs) {
-			connectedLanes = append(connectedLanes, lane)
-		} else {
-			disconnectedLanes = append(disconnectedLanes, lane)
+	if allowOrphanShelf {
+		var connected, disconnected []PreparedCard
+		for _, c := range cards {
+			if connectedIDs[c.ComponentID] {
+				connected = append(connected, c)
+			} else {
+				disconnected = append(disconnected, c)
+			}
+		}
+		if len(connected) > 0 && len(disconnected) > 0 {
+			return groupCardsIntoLanes(connected, maxCardsPerLane), sortCardsByRank(disconnected)
 		}
 	}
-	return append(connectedLanes, disconnectedLanes...)
+	return groupCardsIntoLanes(cards, maxCardsPerLane), nil
 }
 
 func groupCardsIntoLanes(cards []PreparedCard, maxCardsPerLane int) []PreparedLane {
 	if len(cards) == 0 {
 		return nil
 	}
-	sorted := slices.Clone(cards)
-	slices.SortStableFunc(sorted, func(a, b PreparedCard) int {
-		return cmp.Or(
-			cmp.Compare(a.TopoRank, b.TopoRank),
-			cmp.Compare(a.SubRank, b.SubRank),
-			cmp.Compare(a.Title, b.Title),
-			cmp.Compare(a.ComponentID, b.ComponentID),
-		)
-	})
-	return chunkSortedCardsByRank(sorted, maxCardsPerLane)
+	return chunkSortedCardsByRank(sortCardsByRank(cards), maxCardsPerLane)
 }
 
-func (dp *docPreparer) resolveCard(viewID string, p manifest.Placement, placementIdx int) PreparedCard {
+func (dp *docPreparer) resolveCard(viewID string, p manifest.Placement, placementIdx int, singleProject bool) PreparedCard {
 	if c, ok := dp.compByID[p.ComponentID]; ok {
-		return resolveComponentCard(c, p, placementIdx)
+		return resolveComponentCardForView(c, p, placementIdx, singleProject)
 	}
 	if viewID == manifest.SystemIndexViewID {
 		if dv, ok := dp.detailByID[p.ComponentID]; ok {
@@ -760,6 +915,10 @@ func (dp *docPreparer) resolveCard(viewID string, p manifest.Placement, placemen
 }
 
 func resolveComponentCard(c manifest.Component, p manifest.Placement, placementIdx int) PreparedCard {
+	return resolveComponentCardForView(c, p, placementIdx, false)
+}
+
+func resolveComponentCardForView(c manifest.Component, p manifest.Placement, placementIdx int, singleProject bool) PreparedCard {
 	rank := p.Column
 	if p.Column == 0 && c.TopoRank > 0 {
 		rank = c.TopoRank
@@ -773,7 +932,13 @@ func resolveComponentCard(c manifest.Component, p manifest.Placement, placementI
 	if len(members) == 1 && members[0] != "" && members[0] != c.Title {
 		rawName = members[0]
 	}
-	badges := appendProjectBadge(slices.Clone(c.Badges), c.ServiceProjectID)
+	badges := appendProjectBadge(slices.Clone(c.Badges), c.ProjectID, c.ServiceProjectID, singleProject)
+	inlineMeta := slices.Clone(c.InlineMeta)
+	if c.ComponentKind == manifest.KindCohort && len(members) > 1 {
+		inlineMeta = slices.DeleteFunc(inlineMeta, func(m manifest.InlineMeta) bool {
+			return strings.EqualFold(strings.TrimSpace(m.Label), "Members")
+		})
+	}
 	sub := strings.Join(slices.Compact(strings.Fields(c.Subtitle)), " ")
 	return PreparedCard{
 		ComponentID: c.ID,
@@ -788,13 +953,18 @@ func resolveComponentCard(c manifest.Component, p manifest.Placement, placementI
 		RawName:     rawName,
 		Members:     members,
 		Badges:      badges,
-		InlineMeta:  slices.Clone(c.InlineMeta),
+		InlineMeta:  inlineMeta,
 		OffPageRefs: slices.Clone(p.OffPageRefs),
 	}
 }
 
-func appendProjectBadge(badges []manifest.ComponentBadge, serviceProjectID string) []manifest.ComponentBadge {
-	if serviceProjectID == "" {
+func appendProjectBadge(badges []manifest.ComponentBadge, projectID, serviceProjectID string, singleProject bool) []manifest.ComponentBadge {
+	if singleProject && projectID != "" {
+		badges = slices.DeleteFunc(badges, func(b manifest.ComponentBadge) bool {
+			return b.Kind == "project" && b.Label == projectID
+		})
+	}
+	if serviceProjectID == "" || (singleProject && serviceProjectID == projectID) {
 		return badges
 	}
 	for _, b := range badges {
@@ -806,12 +976,33 @@ func appendProjectBadge(badges []manifest.ComponentBadge, serviceProjectID strin
 }
 
 func isCardWide(title, rawName string, members []string, badges []manifest.ComponentBadge) bool {
-	if utf8.RuneCountInString(title) >= 34 || utf8.RuneCountInString(rawName) >= 34 || len(members) >= 5 || len(badges) >= 5 {
+	if utf8.RuneCountInString(title) >= 34 || utf8.RuneCountInString(rawName) >= 34 || len(members) >= 5 || len(badges) >= 5 || hasLongStemWithShortTail(title) {
 		return true
 	}
 	for _, m := range members {
 		if utf8.RuneCountInString(m) >= 34 {
 			return true
+		}
+	}
+	return false
+}
+
+func hasLongStemWithShortTail(s string) bool {
+	for _, tok := range strings.Fields(s) {
+		if utf8.RuneCountInString(tok) < 22 {
+			continue
+		}
+		sep := strings.LastIndexAny(tok, "-_")
+		if sep <= 0 {
+			continue
+		}
+		tailLen := utf8.RuneCountInString(tok[sep+1:])
+		if tailLen >= 1 && tailLen <= 3 {
+			prevSep := strings.LastIndexAny(tok[:sep], "-_")
+			prevAndTail := utf8.RuneCountInString(tok[prevSep+1:])
+			if prevAndTail > 18 {
+				return true
+			}
 		}
 	}
 	return false
@@ -865,11 +1056,13 @@ func deriveRoleTag(c manifest.Component) string {
 		return "hybrid"
 	case "vertexai", "vertex_agent_engine", "vertex_search", "foundation_model", "vertex_vector_search":
 		return "ai"
-	case "cloud_build", "cloud_scheduler":
+	case "cloud_build", "artifact_registry":
 		return "cicd"
-	case "pubsub", "eventarc", "cloud_tasks", "workflows":
+	case "pubsub", "eventarc", "cloud_tasks", "workflows", "cloud_scheduler":
 		return "async"
-	case "dataflow", "datastream", "cloud_composer", "dataproc", "dataplex":
+	case "dataflow", "datastream", "cloud_composer", "dataproc", "dataplex", "dataform",
+		"bigquery", "cloud_storage", "firestore", "cloud_sql", "alloydb", "memorystore",
+		"cloud_spanner", "cloud_bigtable", "filestore", "dataproc_metastore", "data_transfer":
 		return "data"
 	}
 	switch c.ComponentKind {
@@ -912,10 +1105,68 @@ func systemIndexViewIcon(dv manifest.View, reg *icons.Registry) string {
 	return candidates[len(candidates)-1]
 }
 
-func buildPreparedEdges(
+var legendCatalog = []PreparedLegendItem{
+	{CSSClass: "ingress", Label: "Ingress"},
+	{CSSClass: "traffic", Label: "Traffic"},
+	{CSSClass: "data", Label: "Data / AI"},
+	{CSSClass: "async", Label: "Async"},
+	{CSSClass: "retry", Label: "Retry"},
+	{CSSClass: "dlq", Label: "DLQ"},
+	{CSSClass: "cicd", Label: "CI/CD"},
+	{CSSClass: "peering", Label: "Peering"},
+	{CSSClass: "hybrid", Label: "Hybrid"},
+}
+
+func buildViewLegend(edges []RoutingEdge) []PreparedLegendItem {
+	if len(edges) == 0 {
+		return nil
+	}
+	seenTags := make(map[string]bool, len(edges))
+	hasInferred := false
+	for _, e := range edges {
+		if tag := strings.ToLower(strings.TrimSpace(e.SemanticTag)); tag != "" {
+			seenTags[tag] = true
+		}
+		if e.Heuristic {
+			hasInferred = true
+		}
+	}
+	items := make([]PreparedLegendItem, 0, len(legendCatalog)+1)
+	for _, spec := range legendCatalog {
+		if seenTags[spec.CSSClass] {
+			items = append(items, spec)
+		}
+	}
+	if hasInferred {
+		items = append(items, PreparedLegendItem{CSSClass: "inferred", Label: "Inferred"})
+	}
+	return items
+}
+
+func (dp *docPreparer) titleOf(id string) string {
+	if c, ok := dp.compByID[id]; ok && c.Title != "" {
+		return c.Title
+	}
+	if ct, ok := dp.contByID[id]; ok && ct.Title != "" {
+		return ct.Title
+	}
+	if dv, ok := dp.detailByID[id]; ok && dv.Title != "" {
+		return dv.Title
+	}
+	return id
+}
+
+func (dp *docPreparer) titleOfInView(id string, cardTitles map[string]string) string {
+	if t, ok := cardTitles[id]; ok && t != "" {
+		return t
+	}
+	return dp.titleOf(id)
+}
+
+func (dp *docPreparer) buildPreparedEdges(
 	edges []manifest.Edge,
 	placedSet, activeContainers map[string]bool,
-	compByID map[string]manifest.Component,
+	cardTitles map[string]string,
 ) ([]RoutingEdge, []PreparedFootnote) {
 	routingEdges := make([]RoutingEdge, 0, len(edges))
 	var footnotes []PreparedFootnote
@@ -932,14 +1183,16 @@ func buildPreparedEdges(
 			To:           e.To,
 			Verb:         e.Verb,
 			FlowKind:     e.FlowKind,
-			SemanticTag:  deriveSemanticTag(e, compByID),
+			SemanticTag:  deriveSemanticTag(e, dp.compByID),
 			IsRetryOrDLQ: e.IsRetryOrDLQ,
 			Heuristic:    e.Provenance == manifest.ProvenanceInferred,
 		}
 		if e.Provenance == manifest.ProvenanceInferred && strings.TrimSpace(e.InferenceRationale) != "" {
+			num := len(footnotes) + 1
+			re.FootnoteNum = num
 			footnotes = append(footnotes, PreparedFootnote{
-				Number:    len(footnotes) + 1,
-				EdgeLabel: e.From + " -> " + e.To,
+				Number:    num,
+				EdgeLabel: dp.titleOfInView(e.From, cardTitles) + " → " + dp.titleOfInView(e.To, cardTitles),
 				Rationale: e.InferenceRationale,
 			})
 		}
@@ -1071,6 +1324,8 @@ var transversalCategoryOrder = []struct {
 func buildTransversalGroups(
 	items []manifest.TransversalItem,
 	placedSet, activeContainers map[string]bool,
+	compByID map[string]manifest.Component,
+	contByID map[string]manifest.Container,
 	isOverview bool,
 ) ([]PreparedTransversalGroup, int) {
 	if len(items) == 0 {
@@ -1080,7 +1335,7 @@ func buildTransversalGroups(
 	byCat := make(map[string][]PreparedTransversalItem)
 	total := 0
 	for _, item := range items {
-		if !isTransversalItemRelevant(item, placedSet, activeContainers, isOverview) {
+		if !isTransversalItemRelevant(item, placedSet, activeContainers, compByID, contByID, isOverview) {
 			continue
 		}
 		cat := cmp.Or(item.Category, "OTHER")
@@ -1090,19 +1345,57 @@ func buildTransversalGroups(
 	return orderTransversalGroups(byCat), total
 }
 
+func isBroadGovernanceScope(kind manifest.ContainerKind) bool {
+	return kind == manifest.ContainerProject || kind == manifest.ContainerFolder || kind == manifest.ContainerOrg
+}
+
+func isPassiveDatastoreIcon(iconKey string) bool {
+	switch iconKey {
+	case "bigquery", "cloud_storage", "firestore", "cloud_sql", "alloydb",
+		"memorystore", "cloud_spanner", "cloud_bigtable", "filestore",
+		"dataproc_metastore", "dataplex", "artifact_registry":
+		return true
+	default:
+		return false
+	}
+}
+
+func isActiveGovernanceTarget(nid string, compByID map[string]manifest.Component) bool {
+	c, ok := compByID[nid]
+	if !ok {
+		return true
+	}
+	switch c.ComponentKind {
+	case manifest.KindWorkload, manifest.KindPipeline, manifest.KindMessaging, manifest.KindIngress:
+		return true
+	case manifest.KindCohort:
+		return !isPassiveDatastoreIcon(c.IconKey)
+	default:
+		return false
+	}
+}
+
 func isTransversalItemRelevant(
 	item manifest.TransversalItem,
 	placedSet, activeContainers map[string]bool,
+	compByID map[string]manifest.Component,
+	contByID map[string]manifest.Container,
 	isOverview bool,
 ) bool {
-	if isOverview || (len(item.AttachedNodeIDs) == 0 && item.OwnerContainerID == "") {
-		return true
-	}
-	if item.OwnerContainerID != "" && activeContainers[item.OwnerContainerID] {
+	if isOverview {
 		return true
 	}
 	for _, nid := range item.AttachedNodeIDs {
-		if placedSet[nid] {
+		if !placedSet[nid] {
+			continue
+		}
+		if item.Category == "IAM_SA" && !isActiveGovernanceTarget(nid, compByID) {
+			continue
+		}
+		return true
+	}
+	if item.OwnerContainerID != "" && activeContainers[item.OwnerContainerID] {
+		if ct, ok := contByID[item.OwnerContainerID]; !ok || !isBroadGovernanceScope(ct.Kind) {
 			return true
 		}
 	}
@@ -1158,22 +1451,41 @@ func orderTransversalGroups(byCat map[string][]PreparedTransversalItem) []Prepar
 	return groups
 }
 
+func shortAssetTypeName(assetType string) (service, kind string) {
+	idx := strings.LastIndex(assetType, "/")
+	if idx < 0 {
+		return "", assetType
+	}
+	host := assetType[:idx]
+	kind = assetType[idx+1:]
+	if dot := strings.Index(host, "."); dot > 0 {
+		service = host[:dot]
+	} else {
+		service = host
+	}
+	return service, kind
+}
+
 func formatSuppressedSummary(counts map[string]int, totalOut *int) string {
 	keys := make([]string, 0, len(counts))
+	shortFreq := make(map[string]int, len(counts))
 	total := 0
 	for k, c := range counts {
 		keys = append(keys, k)
+		_, kind := shortAssetTypeName(k)
+		shortFreq[kind]++
 		total += c
 	}
 	slices.Sort(keys)
 	*totalOut = total
 	parts := make([]string, 0, len(keys))
 	for _, k := range keys {
-		short := k
-		if idx := strings.LastIndex(k, "/"); idx >= 0 {
-			short = k[idx+1:]
+		svc, kind := shortAssetTypeName(k)
+		label := kind
+		if shortFreq[kind] > 1 && svc != "" {
+			label = svc + "/" + kind
 		}
-		parts = append(parts, fmt.Sprintf("%s: %d", short, counts[k]))
+		parts = append(parts, fmt.Sprintf("%s: %d", label, counts[k]))
 	}
 	return strings.Join(parts, ", ")
 }

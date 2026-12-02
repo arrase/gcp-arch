@@ -25,10 +25,13 @@ var structuralContainerAssets = map[string]bool{
 
 var transversalAssetCategories = map[string]string{
 	"iam.googleapis.com/ServiceAccount":               "IAM_SA",
+	"iam.googleapis.com/Role":                         "IAM_SA",
 	"iam.googleapis.com/WorkloadIdentityPool":         "IAM_SA",
 	"iam.googleapis.com/WorkloadIdentityPoolProvider": "IAM_SA",
+	"identitytoolkit.googleapis.com/Config":           "IAM_SA",
 	"cloudkms.googleapis.com/CryptoKey":               "KMS",
 	"secretmanager.googleapis.com/Secret":             "SECRET",
+	"apikeys.googleapis.com/Key":                      "SECRET",
 	"logging.googleapis.com/LogSink":                  "OBSERVABILITY",
 	"logging.googleapis.com/LogBucket":                "OBSERVABILITY",
 	"monitoring.googleapis.com/AlertPolicy":           "OBSERVABILITY",
@@ -39,6 +42,9 @@ var transversalAssetCategories = map[string]string{
 	"compute.googleapis.com/Policy":                   "FIREWALL_ARMOR",
 	"compute.googleapis.com/SecurityPolicy":           "FIREWALL_ARMOR",
 	"compute.googleapis.com/Route":                    "FIREWALL_ARMOR",
+	"modelarmor.googleapis.com/Template":              "FIREWALL_ARMOR",
+	"dlp.googleapis.com/InspectTemplate":              "FIREWALL_ARMOR",
+	"dlp.googleapis.com/DeidentifyTemplate":           "FIREWALL_ARMOR",
 	"vpcaccess.googleapis.com/Connector":              "VPC_ACCESS",
 }
 
@@ -162,11 +168,29 @@ func classifyAssetSpec(r extract.FactResource, reg *icons.Registry) assetSpec {
 			spec = defaultInternalAssetSpec
 		}
 		applyRetryDLQRoleOverride(&spec, r)
+		if isPSCForwardingRule(r) {
+			spec.iconKey = "private_service_connect"
+		}
 	}
 	if reg != nil && !reg.Has(spec.iconKey) && reg.Has("family_compute") {
 		spec.iconKey = "family_compute"
 	}
 	return spec
+}
+
+func isPSCForwardingRule(r extract.FactResource) bool {
+	if r.AssetType != "compute.googleapis.com/GlobalForwardingRule" && r.AssetType != "compute.googleapis.com/ForwardingRule" {
+		return false
+	}
+	target := strings.ToLower(attrStr(r.Attributes, "target"))
+	if strings.Contains(target, "all-apis") || strings.Contains(target, "vpc-sc") || strings.Contains(target, "serviceattachments") {
+		return true
+	}
+	scheme := attrStr(r.Attributes, "load_balancing_scheme")
+	if scheme == "" {
+		scheme = attrStr(r.Attributes, "loadBalancingScheme")
+	}
+	return scheme == "" && strings.Contains(strings.ToLower(r.DisplayName), "psc")
 }
 
 func applyRetryDLQRoleOverride(spec *assetSpec, r extract.FactResource) {

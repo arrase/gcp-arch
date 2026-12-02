@@ -91,10 +91,29 @@ type htmlTemplateData struct {
 }
 
 func formatBreakableText(s string) template.HTML {
-	escaped := template.HTMLEscapeString(s)
-	escaped = strings.ReplaceAll(escaped, "_", "_<wbr>")
-	escaped = strings.ReplaceAll(escaped, "-", "-<wbr>")
-	return template.HTML(escaped)
+	parts := strings.Split(s, " ")
+	for i, tok := range parts {
+		parts[i] = formatBreakableToken(tok)
+	}
+	return template.HTML(strings.Join(parts, " "))
+}
+
+func formatBreakableToken(tok string) string {
+	sep := strings.LastIndexAny(tok, "-_")
+	if sep > 0 {
+		tail := tok[sep+1:]
+		if n := len([]rune(tail)); n >= 1 && n <= 3 {
+			prevSep := strings.LastIndexAny(tok[:sep], "-_")
+			nbStart := prevSep + 1
+			nbChunk := tok[nbStart:]
+			if len([]rune(nbChunk)) <= 18 {
+				prefix := strings.ReplaceAll(template.HTMLEscapeString(tok[:nbStart]), "_", "_<wbr>")
+				return prefix + `<span class="nb">` + template.HTMLEscapeString(nbChunk) + `</span>`
+			}
+		}
+	}
+	escaped := template.HTMLEscapeString(tok)
+	return strings.ReplaceAll(escaped, "_", "_<wbr>")
 }
 
 var documentTemplate = template.Must(template.New("architecture").Funcs(template.FuncMap{
@@ -182,6 +201,14 @@ var documentTemplate = template.Must(template.New("architecture").Funcs(template
       {{- range .Children}}{{template "box" .}}{{end}}
     {{- end}}
   </div>
+  {{- if .OrphanCards}}
+  <div class="orphan-shelf">
+    <div class="orphan-shelf-header">STANDALONE / CROSS-VIEW RESOURCES</div>
+    <div class="orphan-shelf-grid" data-orphan-cols="{{.OrphanCols}}">
+      {{- range .OrphanCards}}{{template "card" .}}{{end}}
+    </div>
+  </div>
+  {{- end}}
 </div>
 {{- end -}}
 
@@ -201,6 +228,7 @@ var documentTemplate = template.Must(template.New("architecture").Funcs(template
 <main class="document-root">
 {{- $kicker := .ScopeKicker -}}
 {{- range .Views}}
+<div class="print-page">
 <section class="view-sheet" data-view-id="{{.ID}}" data-view-index="{{.Index}}"{{if .IsDense}} data-dense="1"{{end}}>
   <header class="view-header">
     <div class="view-title-group">
@@ -212,17 +240,13 @@ var documentTemplate = template.Must(template.New("architecture").Funcs(template
       <p class="view-subtitle">{{.Subtitle}}</p>
       {{- end}}
     </div>
+    {{- if .LegendItems}}
     <div class="view-legend">
-      <span class="legend-item"><span class="legend-line ingress"></span>Ingress</span>
-      <span class="legend-item"><span class="legend-line traffic"></span>Traffic</span>
-      <span class="legend-item"><span class="legend-line data"></span>Data / AI</span>
-      <span class="legend-item"><span class="legend-line async"></span>Async</span>
-      <span class="legend-item"><span class="legend-line retry"></span>Retry</span>
-      <span class="legend-item"><span class="legend-line dlq"></span>DLQ</span>
-      <span class="legend-item"><span class="legend-line cicd"></span>CI/CD</span>
-      <span class="legend-item"><span class="legend-line peering"></span>Peering</span>
-      <span class="legend-item"><span class="legend-line inferred"></span>Inferred</span>
+      {{- range .LegendItems}}
+      <span class="legend-item"><span class="legend-line {{.CSSClass}}"></span>{{.Label}}</span>
+      {{- end}}
     </div>
+    {{- end}}
   </header>
   {{- if .StageBanners}}
   <div class="stage-banners">
@@ -261,10 +285,13 @@ var documentTemplate = template.Must(template.New("architecture").Funcs(template
     </aside>
     {{- end}}
   </div>
-  {{- if or .Footnotes .Excluded}}
+  {{- if or .Footnotes .Excluded (and (gt .SuppressedTotal 0) (not .IncludeTransversalPanel))}}
   <footer class="view-footnotes">
     {{- range .Footnotes}}
     <div class="view-footnote-item"><span class="view-footnote-tag">[{{.Number}}]</span><strong>{{.EdgeLabel}}</strong>: {{.Rationale}}</div>
+    {{- end}}
+    {{- if and (gt .SuppressedTotal 0) (not .IncludeTransversalPanel)}}
+    <div class="view-footnote-item"><span class="view-footnote-tag">Suppressed plumbing ({{.SuppressedTotal}})</span>Stage 1 suppressed plumbing: {{.SuppressedTotal}} resource(s) across {{.SuppressedTypes}} asset type(s) ({{.SuppressedSummary}}).</div>
     {{- end}}
     {{- if .Excluded}}
     <div class="view-footnote-item"><span class="view-footnote-tag">Excluded ({{len .Excluded}})</span>{{- range $i, $ex := .Excluded}}{{if $i}}; {{end}}<strong>{{$ex.URI}}</strong>: {{$ex.Reason}}{{- end}}</div>
@@ -272,6 +299,7 @@ var documentTemplate = template.Must(template.New("architecture").Funcs(template
   </footer>
   {{- end}}
 </section>
+</div>
 {{- end}}
 </main>
 <script id="gcp-arch-routing-data" type="application/json">{{.RoutingJSON}}</script>

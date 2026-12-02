@@ -947,6 +947,7 @@ func buildHugeMultiViewManifest() *manifest.Manifest {
 				{Label: "Region", Value: "europe-west1"},
 				{Label: "Runtime", Value: "cloud-run-v2"},
 				{Label: "Tier", Value: "primary-worker"},
+				{Label: "Memory", Value: "2Gi"},
 			},
 			BackedBy: []manifest.BackedResource{{URI: "//run/" + id, AssetType: "run.googleapis.com/Service", ProjectID: "prod-core"}},
 		})
@@ -1284,5 +1285,533 @@ func assertOfflinePNGCase(t *testing.T, m *manifest.Manifest, reg *icons.Registr
 	joined := strings.Join(summary.GeometryReport.Views[0].Overlaps, "; ")
 	if !strings.Contains(joined, wantSnippet) {
 		t.Fatalf("expected %q in Overlaps for %s, got %v", wantSnippet, name, summary.GeometryReport.Views[0].Overlaps)
+	}
+}
+
+func TestGroupLeafContainerLanesRankOrderAndOrphanShelf(t *testing.T) {
+	cards := []PreparedCard{
+		{ComponentID: "idle_0", Title: "Idle 0", TopoRank: 0},
+		{ComponentID: "conn_1", Title: "Conn 1", TopoRank: 1},
+		{ComponentID: "idle_2", Title: "Idle 2", TopoRank: 2},
+		{ComponentID: "conn_7", Title: "Conn 7", TopoRank: 7},
+	}
+	connected := map[string]bool{"conn_1": true, "conn_7": true}
+
+	t.Run("InternalLeafSplitsOrphansAndPreservesRankOrder", func(t *testing.T) {
+		lanes, orphans := groupLeafContainerLanes(cards, 4, connected, true)
+		if len(lanes) != 2 {
+			t.Fatalf("expected 2 connected lanes, got %d: %+v", len(lanes), lanes)
+		}
+		if lanes[0].Cards[0].ComponentID != "conn_1" || lanes[1].Cards[0].ComponentID != "conn_7" {
+			t.Fatalf("expected strict ascending TopoRank (conn_1 then conn_7), got %+v", lanes)
+		}
+		if len(orphans) != 2 || orphans[0].ComponentID != "idle_0" || orphans[1].ComponentID != "idle_2" {
+			t.Fatalf("expected 2 sorted orphan cards, got %+v", orphans)
+		}
+		if cols := orphanGridColumnCount(len(orphans)); cols != 2 {
+			t.Fatalf("orphanGridColumnCount(2) = %d, want 2", cols)
+		}
+	})
+
+	t.Run("ExternalZoneNeverUsesOrphanShelfAndNeverInvertsRank", func(t *testing.T) {
+		lanes, orphans := groupLeafContainerLanes(cards, 4, connected, false)
+		if len(orphans) != 0 {
+			t.Fatalf("expected no orphans for EXTERNAL_ZONE, got %d", len(orphans))
+		}
+		if len(lanes) != 4 {
+			t.Fatalf("expected 4 lanes in ascending TopoRank, got %d", len(lanes))
+		}
+		gotRanks := []int{lanes[0].Cards[0].TopoRank, lanes[1].Cards[0].TopoRank, lanes[2].Cards[0].TopoRank, lanes[3].Cards[0].TopoRank}
+		if gotRanks[0] != 0 || gotRanks[1] != 1 || gotRanks[2] != 2 || gotRanks[3] != 7 {
+			t.Fatalf("expected ascending TopoRank [0 1 2 7], got %v", gotRanks)
+		}
+	})
+
+	t.Run("OnlyDisconnectedCardsStayInAscendingRankOrder", func(t *testing.T) {
+		lanes, orphans := groupLeafContainerLanes(cards, 4, map[string]bool{}, true)
+		if len(orphans) != 0 || len(lanes) != 4 {
+			t.Fatalf("expected all-disconnected cards in DirectLanes with 0 orphans, got lanes=%d orphans=%d", len(lanes), len(orphans))
+		}
+		if lanes[0].Cards[0].TopoRank != 0 || lanes[3].Cards[0].TopoRank != 7 {
+			t.Fatalf("expected ascending rank order, got first=%d last=%d", lanes[0].Cards[0].TopoRank, lanes[3].Cards[0].TopoRank)
+		}
+	})
+
+	t.Run("SingleDisconnectedCardAtSameRankMovesToOrphanShelf", func(t *testing.T) {
+		sameRankCards := []PreparedCard{
+			{ComponentID: "conn_job", Title: "Connected Job", TopoRank: 2},
+			{ComponentID: "roiback_jobs", Title: "roiback-jobs", TopoRank: 2},
+		}
+		lanes, orphans := groupLeafContainerLanes(sameRankCards, 6, map[string]bool{"conn_job": true}, true)
+		if len(lanes) != 1 || len(lanes[0].Cards) != 1 || lanes[0].Cards[0].ComponentID != "conn_job" {
+			t.Fatalf("expected 1 connected lane with conn_job, got %+v", lanes)
+		}
+		if len(orphans) != 1 || orphans[0].ComponentID != "roiback_jobs" {
+			t.Fatalf("expected single disconnected card in OrphanCards, got %+v", orphans)
+		}
+	})
+}
+
+func TestWrapLaneColumnThresholds(t *testing.T) {
+	if got := wrapLaneColumnCount(7); got != 0 {
+		t.Fatalf("wrapLaneColumnCount(7) = %d, want 0 (7 lanes must not wrap)", got)
+	}
+	if got := wrapLaneColumnCount(8); got < 4 {
+		t.Fatalf("wrapLaneColumnCount(8) = %d, want >= 4", got)
+	}
+	if got := wrapLaneColumnCount(9); got != 5 {
+		t.Fatalf("wrapLaneColumnCount(9) = %d, want 5", got)
+	}
+	if got := wrapLaneColumnCount(10); got != 5 {
+		t.Fatalf("wrapLaneColumnCount(10) = %d, want 5", got)
+	}
+}
+
+func TestDynamicViewLegendAndHybridTag(t *testing.T) {
+	reg := loadTestIcons(t)
+	m := &manifest.Manifest{
+		SchemaVersion: manifest.SchemaVersion,
+		Components: []manifest.Component{
+			{ID: "vpn", Title: "Cloud VPN", IconKey: "cloud_vpn", ComponentKind: manifest.KindIngress, ProjectID: "p", BackedBy: []manifest.BackedResource{{URI: "//vpn/1", AssetType: "compute.googleapis.com/VpnTunnel", ProjectID: "p"}}},
+			{ID: "app", Title: "Core App", IconKey: "cloud_run", ComponentKind: manifest.KindWorkload, ProjectID: "p", BackedBy: []manifest.BackedResource{{URI: "//run/1", AssetType: "run.googleapis.com/Service", ProjectID: "p"}}},
+			{ID: "db", Title: "Primary DB", IconKey: "cloud_sql", ComponentKind: manifest.KindDatastore, ProjectID: "p", BackedBy: []manifest.BackedResource{{URI: "//sql/1", AssetType: "sqladmin.googleapis.com/Instance", ProjectID: "p"}}},
+		},
+		Views: []manifest.View{
+			{
+				ID: manifest.SystemIndexViewID, Title: "Hybrid Verified View", Archetype: manifest.ArchetypeLayeredFlow, AccentMode: manifest.AccentRuntime,
+				Placements: []manifest.Placement{{ComponentID: "vpn", Column: 0}, {ComponentID: "app", Column: 1}, {ComponentID: "db", Column: 2}},
+				Edges: []manifest.Edge{
+					{From: "vpn", To: "app", Verb: "Tunnel", FlowKind: manifest.FlowRuntime, SemanticTag: "hybrid", Provenance: manifest.ProvenanceVerified, EvidenceEdgeIDs: []string{"e1"}},
+					{From: "app", To: "db", Verb: "Reads", FlowKind: manifest.FlowRuntime, SemanticTag: "data", Provenance: manifest.ProvenanceVerified, EvidenceEdgeIDs: []string{"e2"}},
+				},
+			},
+			{
+				ID: "inferred_view", Title: "Inferred View", Archetype: manifest.ArchetypeLayeredFlow, AccentMode: manifest.AccentRuntime,
+				Placements: []manifest.Placement{{ComponentID: "app", Column: 0}, {ComponentID: "db", Column: 1}},
+				Edges: []manifest.Edge{
+					{From: "app", To: "db", Verb: "Queries", FlowKind: manifest.FlowRuntime, SemanticTag: "data", Provenance: manifest.ProvenanceInferred, InferenceRationale: "SA read role"},
+				},
+			},
+		},
+	}
+
+	doc := mustPrepare(t, m, reg)
+	v0Legend := doc.Views[0].LegendItems
+	if len(v0Legend) != 2 || v0Legend[0].CSSClass != "data" || v0Legend[1].CSSClass != "hybrid" {
+		t.Fatalf("expected only [data, hybrid] in v0 legend, got %+v", v0Legend)
+	}
+	v1Legend := doc.Views[1].LegendItems
+	if len(v1Legend) != 2 || v1Legend[0].CSSClass != "data" || v1Legend[1].CSSClass != "inferred" {
+		t.Fatalf("expected [data, inferred] in v1 legend, got %+v", v1Legend)
+	}
+	if len(doc.Views[1].Footnotes) != 1 || doc.Views[1].Footnotes[0].EdgeLabel != "Core App → Primary DB" {
+		t.Fatalf("expected human-readable footnote label 'Core App → Primary DB', got %+v", doc.Views[1].Footnotes)
+	}
+	if len(doc.Views[1].Edges) != 1 || doc.Views[1].Edges[0].FootnoteNum != 1 {
+		t.Fatalf("expected RoutingEdge.FootnoteNum = 1, got %+v", doc.Views[1].Edges)
+	}
+
+	raw, err := BuildHTML(m, reg)
+	if err != nil {
+		t.Fatalf("BuildHTML: %v", err)
+	}
+	html := string(raw)
+	if !strings.Contains(html, `legend-line hybrid`) {
+		t.Fatalf("expected hybrid legend line in rendered HTML")
+	}
+	if strings.Contains(html, `legend-line dlq`) || strings.Contains(html, `legend-line cicd`) {
+		t.Fatalf("expected unused semantic tags omitted from dynamic legend")
+	}
+	if !strings.Contains(html, `"footnote_num":1`) {
+		t.Fatalf("expected footnote_num in routing JSON")
+	}
+}
+
+func TestDeriveRoleTagMappings(t *testing.T) {
+	cases := []struct {
+		name string
+		comp manifest.Component
+		want string
+	}{
+		{name: "cloud_scheduler", comp: manifest.Component{ID: "sched", Title: "Nightly Cron", IconKey: "cloud_scheduler", ComponentKind: manifest.KindPipeline}, want: "async"},
+		{name: "dataform", comp: manifest.Component{ID: "df", Title: "SQLX Repo", IconKey: "dataform", ComponentKind: manifest.KindPipeline}, want: "data"},
+		{name: "artifact_registry", comp: manifest.Component{ID: "ar", Title: "Container Repo", IconKey: "artifact_registry", ComponentKind: manifest.KindDatastore}, want: "cicd"},
+		{name: "cohort_bigquery", comp: manifest.Component{ID: "bq_coh", Title: "Dataset (6x)", IconKey: "bigquery", ComponentKind: manifest.KindCohort}, want: "data"},
+		{name: "cohort_cloud_storage", comp: manifest.Component{ID: "gcs_coh", Title: "Buckets (4x)", IconKey: "cloud_storage", ComponentKind: manifest.KindCohort}, want: "data"},
+		{name: "cohort_firestore", comp: manifest.Component{ID: "fs_coh", Title: "Firestore (2x)", IconKey: "firestore", ComponentKind: manifest.KindCohort}, want: "data"},
+		{name: "cohort_cloud_sql", comp: manifest.Component{ID: "sql_coh", Title: "SQL (3x)", IconKey: "cloud_sql", ComponentKind: manifest.KindCohort}, want: "data"},
+		{name: "cohort_alloydb", comp: manifest.Component{ID: "adb_coh", Title: "AlloyDB (2x)", IconKey: "alloydb", ComponentKind: manifest.KindCohort}, want: "data"},
+		{name: "cohort_memorystore", comp: manifest.Component{ID: "mem_coh", Title: "Redis (2x)", IconKey: "memorystore", ComponentKind: manifest.KindCohort}, want: "data"},
+		{name: "cohort_spanner", comp: manifest.Component{ID: "sp_coh", Title: "Spanner (2x)", IconKey: "cloud_spanner", ComponentKind: manifest.KindCohort}, want: "data"},
+		{name: "cohort_bigtable", comp: manifest.Component{ID: "bt_coh", Title: "Bigtable (2x)", IconKey: "cloud_bigtable", ComponentKind: manifest.KindCohort}, want: "data"},
+		{name: "cohort_data_transfer", comp: manifest.Component{ID: "dt_coh", Title: "Transfers (5x)", IconKey: "data_transfer", ComponentKind: manifest.KindCohort}, want: "data"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := deriveRoleTag(tc.comp); got != tc.want {
+				t.Fatalf("deriveRoleTag(%s) = %q, want %q", tc.name, got, tc.want)
+			}
+		})
+	}
+
+	cohortComp := manifest.Component{
+		ID:            "bq_coh",
+		Title:         "Dataset (3x)",
+		Subtitle:      "Dataset · 3 members",
+		IconKey:       "bigquery",
+		ComponentKind: manifest.KindCohort,
+		Members:       []string{"ds_1", "ds_2", "ds_3"},
+		InlineMeta: []manifest.InlineMeta{
+			{Label: "Members", Value: "3 homogeneous resources"},
+			{Label: "Location", Value: "EU"},
+		},
+	}
+	card := resolveComponentCard(cohortComp, manifest.Placement{ComponentID: "bq_coh", Column: 2}, 0)
+	if len(card.InlineMeta) != 1 || card.InlineMeta[0].Label != "Location" {
+		t.Fatalf("expected redundant Members InlineMeta stripped on COHORT card, got %+v", card.InlineMeta)
+	}
+}
+
+func TestSingleProjectBadgeSuppressionAndMultiProjectRetention(t *testing.T) {
+	reg := loadTestIcons(t)
+	m := &manifest.Manifest{
+		SchemaVersion: manifest.SchemaVersion,
+		Components: []manifest.Component{
+			{
+				ID: "a", Title: "App A", IconKey: "cloud_run", ComponentKind: manifest.KindWorkload,
+				ProjectID: "proj-a", ServiceProjectID: "proj-a",
+				Badges:   []manifest.ComponentBadge{{Kind: "project", Label: "proj-a"}, {Kind: "sa", Label: "sa: app-a"}},
+				BackedBy: []manifest.BackedResource{{URI: "//run/a", AssetType: "run.googleapis.com/Service", ProjectID: "proj-a"}},
+			},
+			{ID: "b", Title: "App B", IconKey: "cloud_run", ComponentKind: manifest.KindWorkload, ProjectID: "proj-b", ServiceProjectID: "proj-b", BackedBy: []manifest.BackedResource{{URI: "//run/b", AssetType: "run.googleapis.com/Service", ProjectID: "proj-b"}}},
+			{
+				ID: "c", Title: "Cross Svc", IconKey: "cloud_run", ComponentKind: manifest.KindWorkload,
+				ProjectID: "proj-a", ServiceProjectID: "svc-other",
+				Badges:   []manifest.ComponentBadge{{Kind: "project", Label: "proj-a"}, {Kind: "project", Label: "svc-other"}},
+				BackedBy: []manifest.BackedResource{{URI: "//run/c", AssetType: "run.googleapis.com/Service", ProjectID: "proj-a"}},
+			},
+		},
+		Views: []manifest.View{
+			{
+				ID: manifest.SystemIndexViewID, Title: "Multi-Project", Archetype: manifest.ArchetypeLayeredFlow, AccentMode: manifest.AccentRuntime,
+				Placements: []manifest.Placement{{ComponentID: "a", Column: 0}, {ComponentID: "b", Column: 1}},
+			},
+			{
+				ID: "single_proj", Title: "Single-Project", Archetype: manifest.ArchetypeLayeredFlow, AccentMode: manifest.AccentRuntime,
+				Placements: []manifest.Placement{{ComponentID: "a", Column: 0}, {ComponentID: "c", Column: 1}},
+			},
+		},
+	}
+
+	doc := mustPrepare(t, m, reg)
+	hasBadge := func(card PreparedCard, kind, label string) bool {
+		for _, b := range card.Badges {
+			if b.Kind == kind && b.Label == label {
+				return true
+			}
+		}
+		return false
+	}
+	// Multi-project view keeps proj-a badge on card a.
+	if !hasBadge(doc.Views[0].LeftUncontainedLanes[0].Cards[0], "project", "proj-a") {
+		t.Fatalf("expected project badge retained in multi-project view")
+	}
+	// Single-project view filters pre-baked redundant proj-a badge on cards a and c, while keeping non-project and cross-project badges.
+	cardA := doc.Views[1].LeftUncontainedLanes[0].Cards[0]
+	if hasBadge(cardA, "project", "proj-a") {
+		t.Fatalf("expected pre-baked redundant project badge suppressed in single-project view, got %+v", cardA.Badges)
+	}
+	if !hasBadge(cardA, "sa", "sa: app-a") {
+		t.Fatalf("expected non-project badge retained on card a, got %+v", cardA.Badges)
+	}
+	cardC := doc.Views[1].LeftUncontainedLanes[1].Cards[0]
+	if hasBadge(cardC, "project", "proj-a") {
+		t.Fatalf("expected pre-baked host project badge suppressed on card c, got %+v", cardC.Badges)
+	}
+	if !hasBadge(cardC, "project", "svc-other") {
+		t.Fatalf("expected cross-project ServiceProjectID badge retained in single-project view")
+	}
+}
+
+func TestGovernanceDetailScopingAndEmptySuppressedFooter(t *testing.T) {
+	reg := loadTestIcons(t)
+	contByID := map[string]manifest.Container{
+		"org_1":  {ID: "org_1", Kind: manifest.ContainerOrg},
+		"fld_1":  {ID: "fld_1", Kind: manifest.ContainerFolder},
+		"proj_1": {ID: "proj_1", Kind: manifest.ContainerProject},
+		"vpc_1":  {ID: "vpc_1", Kind: manifest.ContainerVPC},
+	}
+	compByID := map[string]manifest.Component{
+		"svc_a":  {ID: "svc_a", ComponentKind: manifest.KindWorkload, IconKey: "cloud_run"},
+		"bq_ds":  {ID: "bq_ds", ComponentKind: manifest.KindDatastore, IconKey: "bigquery"},
+		"bq_coh": {ID: "bq_coh", ComponentKind: manifest.KindCohort, IconKey: "bigquery"},
+		"cr_coh": {ID: "cr_coh", ComponentKind: manifest.KindCohort, IconKey: "cloud_run"},
+	}
+	placed := map[string]bool{"svc_a": true, "bq_ds": true, "bq_coh": true}
+	active := map[string]bool{"org_1": true, "fld_1": true, "proj_1": true, "vpc_1": true}
+
+	if isTransversalItemRelevant(manifest.TransversalItem{ID: "t1", OwnerContainerID: "proj_1"}, placed, active, compByID, contByID, false) {
+		t.Fatalf("project-owned transversal item must not match in detail view")
+	}
+	if isTransversalItemRelevant(manifest.TransversalItem{ID: "t2", OwnerContainerID: "fld_1"}, placed, active, compByID, contByID, false) {
+		t.Fatalf("folder-owned transversal item must not match in detail view")
+	}
+	if isTransversalItemRelevant(manifest.TransversalItem{ID: "t3", OwnerContainerID: "org_1"}, placed, active, compByID, contByID, false) {
+		t.Fatalf("org-owned transversal item must not match in detail view")
+	}
+	if isTransversalItemRelevant(manifest.TransversalItem{ID: "t4"}, placed, active, compByID, contByID, false) {
+		t.Fatalf("unattached/unowned transversal item must not match in detail view")
+	}
+	if !isTransversalItemRelevant(manifest.TransversalItem{ID: "t5", OwnerContainerID: "vpc_1"}, placed, active, compByID, contByID, false) {
+		t.Fatalf("VPC-owned transversal item should match in detail view when VPC is active")
+	}
+	if !isTransversalItemRelevant(manifest.TransversalItem{ID: "t6", Category: "IAM_SA", OwnerContainerID: "proj_1", AttachedNodeIDs: []string{"svc_a", "bq_ds"}}, placed, active, compByID, contByID, false) {
+		t.Fatalf("IAM_SA attached to placed WORKLOAD should match in detail view")
+	}
+	if isTransversalItemRelevant(manifest.TransversalItem{ID: "t7", Category: "IAM_SA", OwnerContainerID: "proj_1", AttachedNodeIDs: []string{"bq_ds", "bq_coh"}}, placed, active, compByID, contByID, false) {
+		t.Fatalf("IAM_SA attached ONLY to passive DATASTORE / datastore COHORT must be excluded in detail view")
+	}
+	if !isTransversalItemRelevant(manifest.TransversalItem{ID: "t8", Category: "KMS", OwnerContainerID: "proj_1", AttachedNodeIDs: []string{"bq_ds"}}, placed, active, compByID, contByID, false) {
+		t.Fatalf("non-IAM_SA KMS item attached to placed DATASTORE should remain relevant in detail view")
+	}
+	if !isTransversalItemRelevant(manifest.TransversalItem{ID: "t9", Category: "IAM_SA", AttachedNodeIDs: []string{"cr_coh"}}, map[string]bool{"cr_coh": true}, active, compByID, contByID, false) {
+		t.Fatalf("IAM_SA attached to active workload COHORT should match in detail view")
+	}
+
+	// Overview with 0 transversal items and >0 suppressed plumbing should suppress governance panel and render compact footer.
+	m := &manifest.Manifest{
+		SchemaVersion:            manifest.SchemaVersion,
+		SuppressedPlumbingCounts: map[string]int{"compute.googleapis.com/Route": 4},
+		Components: []manifest.Component{
+			{ID: "svc_a", Title: "App A", IconKey: "cloud_run", ComponentKind: manifest.KindWorkload, ProjectID: "p", BackedBy: []manifest.BackedResource{{URI: "//run/a", AssetType: "run.googleapis.com/Service", ProjectID: "p"}}},
+		},
+		Views: []manifest.View{{
+			ID: manifest.SystemIndexViewID, Title: "Overview", Archetype: manifest.ArchetypeLayeredFlow, AccentMode: manifest.AccentRuntime,
+			Placements: []manifest.Placement{{ComponentID: "svc_a", Column: 0}},
+		}},
+	}
+	doc := mustPrepare(t, m, reg)
+	if doc.Views[0].IncludeTransversalPanel {
+		t.Fatalf("expected IncludeTransversalPanel=false when TransversalCount==0")
+	}
+	if doc.Views[0].SuppressedTotal != 4 {
+		t.Fatalf("expected SuppressedTotal=4, got %d", doc.Views[0].SuppressedTotal)
+	}
+	raw, err := BuildHTML(m, reg)
+	if err != nil {
+		t.Fatalf("BuildHTML: %v", err)
+	}
+	html := string(raw)
+	if strings.Contains(html, `<aside class="governance-panel">`) {
+		t.Fatalf("expected no governance-panel aside when TransversalCount==0")
+	}
+	if !strings.Contains(html, `Suppressed plumbing (4)`) {
+		t.Fatalf("expected compact suppressed plumbing footer note")
+	}
+}
+
+func TestFormatSuppressedSummaryDisambiguation(t *testing.T) {
+	var total int
+	got := formatSuppressedSummary(map[string]int{
+		"aiplatform.googleapis.com/Model": 1,
+		"bigquery.googleapis.com/Model":   9,
+		"compute.googleapis.com/Route":    5,
+	}, &total)
+	if total != 15 {
+		t.Fatalf("total = %d, want 15", total)
+	}
+	want := "aiplatform/Model: 1, bigquery/Model: 9, Route: 5"
+	if got != want {
+		t.Fatalf("formatSuppressedSummary = %q, want %q", got, want)
+	}
+}
+
+func TestPrepareChromeWorkDirPrefersUserCacheDir(t *testing.T) {
+	cacheRoot := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cacheRoot)
+
+	workDir, htmlPath, userDataDir, err := prepareChromeWorkDir([]byte("<html></html>"))
+	if err != nil {
+		t.Fatalf("prepareChromeWorkDir: %v", err)
+	}
+	defer func() { _ = os.RemoveAll(workDir) }()
+
+	wantPrefix := filepath.Join(cacheRoot, "gcp-arch") + string(filepath.Separator)
+	if !strings.HasPrefix(workDir, wantPrefix) {
+		t.Fatalf("workDir = %q, want prefix %q", workDir, wantPrefix)
+	}
+	if _, err := os.Stat(htmlPath); err != nil {
+		t.Fatalf("expected htmlPath %q to exist: %v", htmlPath, err)
+	}
+	if info, err := os.Stat(userDataDir); err != nil || !info.IsDir() {
+		t.Fatalf("expected userDataDir %q to exist as dir: %v", userDataDir, err)
+	}
+}
+
+func TestDuplicateTitleDisambiguationAndSixCardLane(t *testing.T) {
+	reg := loadTestIcons(t)
+	m := &manifest.Manifest{
+		SchemaVersion: manifest.SchemaVersion,
+		Containers: []manifest.Container{
+			{ID: "proj", Title: "hkb-dev", Kind: manifest.ContainerProject},
+		},
+		Components: []manifest.Component{
+			{ID: "run_admin", Title: "admin-next", IconKey: "cloud_run", ComponentKind: manifest.KindWorkload, ProjectID: "p", BackedBy: []manifest.BackedResource{{URI: "//run/admin", AssetType: "run.googleapis.com/Service", ProjectID: "p"}}},
+			{ID: "ar_admin", Title: "admin-next", IconKey: "artifact_registry", ComponentKind: manifest.KindDatastore, ProjectID: "p", BackedBy: []manifest.BackedResource{{URI: "//ar/admin", AssetType: "artifactregistry.googleapis.com/Repository", ProjectID: "p"}}},
+			{ID: "run_scrape", Title: "scrape-chain", IconKey: "cloud_run", ComponentKind: manifest.KindWorkload, ProjectID: "p", BackedBy: []manifest.BackedResource{{URI: "//run/scrape", AssetType: "run.googleapis.com/Service", ProjectID: "p"}}},
+			{ID: "q_scrape", Title: "scrape-chain", IconKey: "cloud_tasks", ComponentKind: manifest.KindMessaging, ProjectID: "p", BackedBy: []manifest.BackedResource{{URI: "//tasks/scrape", AssetType: "cloudtasks.googleapis.com/Queue", ProjectID: "p"}}},
+			{ID: "ps_events", Title: "events", IconKey: "pubsub", ComponentKind: manifest.KindMessaging, ProjectID: "p", BackedBy: []manifest.BackedResource{{URI: "//ps/events", AssetType: "pubsub.googleapis.com/Topic", ProjectID: "p"}}},
+			{ID: "bq_events", Title: "events", IconKey: "bigquery", ComponentKind: manifest.KindDatastore, ProjectID: "p", BackedBy: []manifest.BackedResource{{URI: "//bq/events", AssetType: "bigquery.googleapis.com/Dataset", ProjectID: "p"}}},
+		},
+		Views: []manifest.View{
+			{
+				ID:           manifest.SystemIndexViewID,
+				Title:        "Duplicate Titles View",
+				Archetype:    manifest.ArchetypeLayeredFlow,
+				AccentMode:   manifest.AccentRuntime,
+				ContainerIDs: []string{"proj"},
+				Placements: []manifest.Placement{
+					{ComponentID: "run_admin", ContainerID: "proj", Column: 1},
+					{ComponentID: "ar_admin", ContainerID: "proj", Column: 1},
+					{ComponentID: "run_scrape", ContainerID: "proj", Column: 1},
+					{ComponentID: "q_scrape", ContainerID: "proj", Column: 1},
+					{ComponentID: "ps_events", ContainerID: "proj", Column: 1},
+					{ComponentID: "bq_events", ContainerID: "proj", Column: 1},
+				},
+				Edges: []manifest.Edge{
+					{From: "run_scrape", To: "q_scrape", Verb: "enqueues", FlowKind: manifest.FlowRuntime, Provenance: manifest.ProvenanceInferred, InferenceRationale: "queue dispatch"},
+				},
+			},
+			{
+				ID:         "registry_only",
+				Title:      "Single Admin Registry",
+				Archetype:  manifest.ArchetypeLayeredFlow,
+				AccentMode: manifest.AccentCICD,
+				Placements: []manifest.Placement{{ComponentID: "ar_admin", Column: 0}},
+			},
+		},
+	}
+
+	doc := mustPrepare(t, m, reg)
+	v0Root := doc.Views[0].RootContainers[0]
+	// 2 connected cards at Column 1 + 4 disconnected cards in OrphanCards; also check a 6-card connected view stays in 1 lane.
+	gotTitles := make(map[string]string)
+	for _, lane := range v0Root.DirectLanes {
+		for _, c := range lane.Cards {
+			gotTitles[c.ComponentID] = c.Title
+		}
+	}
+	for _, c := range v0Root.OrphanCards {
+		gotTitles[c.ComponentID] = c.Title
+	}
+	wantTitles := map[string]string{
+		"run_admin":  "admin-next",
+		"ar_admin":   "admin-next (Registry)",
+		"run_scrape": "scrape-chain",
+		"q_scrape":   "scrape-chain (Queue)",
+		"ps_events":  "events (Topic)",
+		"bq_events":  "events (Dataset)",
+	}
+	for id, want := range wantTitles {
+		if gotTitles[id] != want {
+			t.Fatalf("card %s Title = %q, want %q", id, gotTitles[id], want)
+		}
+	}
+	if len(doc.Views[0].Footnotes) != 1 || doc.Views[0].Footnotes[0].EdgeLabel != "scrape-chain → scrape-chain (Queue)" {
+		t.Fatalf("expected disambiguated footnote label, got %+v", doc.Views[0].Footnotes)
+	}
+	// In view 1, ar_admin is the only "admin-next" card so its title stays undisambiguated.
+	if got := doc.Views[1].LeftUncontainedLanes[0].Cards[0].Title; got != "admin-next" {
+		t.Fatalf("single placement Title = %q, want %q", got, "admin-next")
+	}
+
+	// Verify 6 disconnected cards sharing Column 1 in a <=28-placement view stay in 1 single lane (maxCardsPerLane == 6).
+	mSix := &manifest.Manifest{SchemaVersion: manifest.SchemaVersion}
+	var sixPlacements []manifest.Placement
+	for i := 1; i <= 6; i++ {
+		id := fmt.Sprintf("mock_%d", i)
+		mSix.Components = append(mSix.Components, manifest.Component{
+			ID: id, Title: fmt.Sprintf("mock-%d", i), IconKey: "cloud_run", ComponentKind: manifest.KindWorkload, ProjectID: "p",
+			BackedBy: []manifest.BackedResource{{URI: "//run/" + id, AssetType: "run.googleapis.com/Service", ProjectID: "p"}},
+		})
+		sixPlacements = append(sixPlacements, manifest.Placement{ComponentID: id, Column: 1})
+	}
+	mSix.Views = []manifest.View{{
+		ID: manifest.SystemIndexViewID, Title: "Six Cards", Archetype: manifest.ArchetypeLayeredFlow,
+		AccentMode: manifest.AccentRuntime, Placements: sixPlacements,
+	}}
+	docSix := mustPrepare(t, mSix, reg)
+	if len(docSix.Views[0].LeftUncontainedLanes) != 1 || len(docSix.Views[0].LeftUncontainedLanes[0].Cards) != 6 {
+		t.Fatalf("expected 6 cards at Column 1 to remain in 1 lane, got %d lanes", len(docSix.Views[0].LeftUncontainedLanes))
+	}
+}
+
+func TestBuildHTMLPrintWrapperWbrAndFontWeights(t *testing.T) {
+	reg := loadTestIcons(t)
+	m := &manifest.Manifest{
+		SchemaVersion: manifest.SchemaVersion,
+		Containers: []manifest.Container{
+			{ID: "proj", Title: "hkb-dev", Kind: manifest.ContainerProject},
+		},
+		Components: []manifest.Component{
+			{ID: "c1", Title: "admin-next_service", IconKey: "cloud_run", ComponentKind: manifest.KindWorkload, ProjectID: "p", BackedBy: []manifest.BackedResource{{URI: "//run/1", AssetType: "run.googleapis.com/Service", ProjectID: "p"}}},
+			{ID: "c2", Title: "bq-events_raw", IconKey: "bigquery", ComponentKind: manifest.KindDatastore, ProjectID: "p", BackedBy: []manifest.BackedResource{{URI: "//bq/1", AssetType: "bigquery.googleapis.com/Dataset", ProjectID: "p"}}},
+			{ID: "c3", Title: "roiback-jobs", IconKey: "cloud_run", ComponentKind: manifest.KindWorkload, ProjectID: "p", BackedBy: []manifest.BackedResource{{URI: "//run/3", AssetType: "run.googleapis.com/Job", ProjectID: "p"}}},
+		},
+		Views: []manifest.View{
+			{
+				ID:           manifest.SystemIndexViewID,
+				Title:        "Print & Wbr Check",
+				Archetype:    manifest.ArchetypeLayeredFlow,
+				AccentMode:   manifest.AccentRuntime,
+				ContainerIDs: []string{"proj"},
+				Placements: []manifest.Placement{
+					{ComponentID: "c1", ContainerID: "proj", Column: 0},
+					{ComponentID: "c2", ContainerID: "proj", Column: 1},
+					{ComponentID: "c3", ContainerID: "proj", Column: 1},
+				},
+				Edges: []manifest.Edge{
+					{From: "c1", To: "c2", Verb: "writes", FlowKind: manifest.FlowRuntime, Provenance: manifest.ProvenanceVerified, EvidenceEdgeIDs: []string{"e1"}},
+				},
+			},
+			{
+				ID:         "v2",
+				Title:      "Second Sheet",
+				Archetype:  manifest.ArchetypeLayeredFlow,
+				AccentMode: manifest.AccentRuntime,
+				Placements: []manifest.Placement{{ComponentID: "c1", Column: 0}},
+			},
+		},
+	}
+
+	raw, err := BuildHTML(m, reg)
+	if err != nil {
+		t.Fatalf("BuildHTML: %v", err)
+	}
+	html := string(raw)
+
+	if got := strings.Count(html, `<div class="print-page">`); got != 2 {
+		t.Fatalf("expected 2 .print-page wrappers for 2 views, got %d", got)
+	}
+	if strings.Contains(html, `-<wbr>`) {
+		t.Fatalf("unexpected -<wbr> in HTML output (causes U+FFFD PDF glyph corruption)")
+	}
+	if !strings.Contains(html, `admin-next_<wbr>service`) {
+		t.Fatalf("expected _<wbr> preserved on underscores, got HTML without admin-next_<wbr>service")
+	}
+	if !strings.Contains(html, `STANDALONE / CROSS-VIEW RESOURCES`) || strings.Contains(html, `UNCONNECTED / STANDALONE RESOURCES`) {
+		t.Fatalf("expected updated STANDALONE / CROSS-VIEW RESOURCES orphan shelf header")
+	}
+	if !strings.Contains(html, `transform: scale(var(--print-scale, 1));`) || strings.Contains(html, `zoom: var(--print-scale`) {
+		t.Fatalf("expected @media print affine transform scale instead of zoom")
+	}
+
+	_, css, _, err := loadStaticAssets()
+	if err != nil {
+		t.Fatalf("loadStaticAssets: %v", err)
+	}
+	monoWeight600 := regexp.MustCompile(`font-family:\s*'JetBrains Mono'[^}]*font-weight:\s*600`)
+	if monoWeight600.MatchString(css) {
+		t.Fatalf("diagram.css still pairs JetBrains Mono with font-weight: 600 (triggers synthetic bold)")
 	}
 }
