@@ -569,7 +569,7 @@
       "name": "cat5_high_fan_in_out_24svc",
       "file": "cat5_high_fan_in_out_24svc.facts.json",
       "category": "cat5",
-      "description": "Adversarial high fan-in/fan-out: 24 primary services (18 Cloud Run + 6 GKE Deployments) with 48-63 char resource names sharing Pub/Sub, SQL, AlloyDB, Redis, BQ, GCS",
+      "description": "Adversarial high fan-in/fan-out: 24 primary services (18 Cloud Run + 6 GKE Deployments) with 54-57 char resource names sharing Pub/Sub, SQL, AlloyDB, Redis, BQ, GCS",
       "total_resources": 70,
       "expected_primary_uris": [
         "//alloydb.googleapis.com/projects/ent-core-fulfillment-runtime-prod/locations/europe-west1/clusters/enterprise-fulfillment-inventory-alloydb-01",
@@ -819,7 +819,7 @@
       "name": "cat5_transversal_iam_mesh_explosion",
       "file": "cat5_transversal_iam_mesh_explosion.facts.json",
       "category": "cat5",
-      "description": "Adversarial transversal explosion: 22 primary services with 50-63 char names, 10 SAs, 6 KMS keys, 8 Secrets, 2 LogSinks, 2 AlertPolicies, 3 NAT Routers, dense IAM/WI/CMEK/Monitoring mesh",
+      "description": "Adversarial transversal explosion: 22 primary services with 51-56 char names, 10 SAs, 6 KMS keys, 8 Secrets, 2 LogSinks, 2 AlertPolicies, 3 NAT Routers, dense IAM/WI/CMEK/Monitoring mesh",
       "total_resources": 77,
       "expected_primary_uris": [
         "//aiplatform.googleapis.com/projects/plat-risk-scoring-svc-prod/locations/global/publishers/google/models/gemini-4-carbon",
