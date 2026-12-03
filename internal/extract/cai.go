@@ -67,9 +67,9 @@ var (
 	}
 
 	simpleFoldedCounters = map[string]foldedCounterSpec{
-		"artifactregistry.googleapis.com/DockerImage": {markers: []string{"/dockerImages/", "/packages/"}, attrKey: "image_count"},
-		"artifactregistry.googleapis.com/Package":     {markers: []string{"/dockerImages/", "/packages/"}, attrKey: "package_count"},
-		"artifactregistry.googleapis.com/Version":     {markers: []string{"/dockerImages/", "/packages/"}, attrKey: "version_count"},
+		"artifactregistry.googleapis.com/DockerImage": {markers: []string{segDockerImages, segPackages}, attrKey: "image_count"},
+		"artifactregistry.googleapis.com/Package":     {markers: []string{segDockerImages, segPackages}, attrKey: "package_count"},
+		"artifactregistry.googleapis.com/Version":     {markers: []string{segDockerImages, segPackages}, attrKey: "version_count"},
 		"spanner.googleapis.com/Database":             {markers: []string{"/databases/"}, attrKey: "database_count"},
 		"bigtableadmin.googleapis.com/Cluster":        {markers: []string{segClusters}, attrKey: "cluster_count"},
 		"bigtableadmin.googleapis.com/Table":          {markers: []string{"/tables/"}, attrKey: "table_count"},
@@ -1133,9 +1133,17 @@ func (st *extractState) foldCloudRunRevision(canonURI, projID string, data *stru
 			rev.serviceAccount = getStringField(spec, "serviceAccountName")
 		}
 		st.extractCloudRunRevisionVPC(rev, projID, loc, getStructField(data, "vpcAccess"))
-		extractContainerAndInitRefs(data, projID, st.projIdx, true, &rev.envRefs, &rev.secretRefs, &rev.cloudSQLInstances, nil)
+		targets := podRefTargets{
+			projID:           projID,
+			projIdx:          st.projIdx,
+			allowBareSecrets: true,
+			envRefs:          &rev.envRefs,
+			secretRefs:       &rev.secretRefs,
+			cloudSQL:         &rev.cloudSQLInstances,
+		}
+		extractContainerAndInitRefs(data, targets)
 		if spec != nil {
-			extractContainerAndInitRefs(spec, projID, st.projIdx, true, &rev.envRefs, &rev.secretRefs, &rev.cloudSQLInstances, nil)
+			extractContainerAndInitRefs(spec, targets)
 		}
 	}
 	st.revisions[canonURI] = rev

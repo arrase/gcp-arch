@@ -139,25 +139,11 @@ func (ps *preflightState) recordProbeWithQuota(quotaProject, scope, targetProj, 
 func (ps *preflightState) applyErrorClassification(p *PreflightProbe, ce ClassifiedError, quotaProject, scope, source, role string, rawErr error) {
 	switch {
 	case ce.IsFatalQuota():
-		p.Status = ProbeQuotaError
-		if source == sourceVertexIAM || source == sourceVertexModel {
-			p.Remediation = vertexQuotaRemediation(quotaProject, ce.Reason, ce.Metadata["service"])
-		} else {
-			p.Remediation = quotaRemediation(quotaProject, ce.Reason)
-		}
-		if ps.fatalErr == nil {
-			ps.fatalErr = &QuotaProjectError{Classified: ce}
-			ps.report.FatalError = ps.fatalErr.Error()
-		}
+		ps.applyQuotaClassification(p, ce, quotaProject, source)
 	case ce.Kind == ErrorKindUnauthenticated:
 		p.Status = ProbeError
 		p.Remediation = "Run `gcloud auth application-default login` to refresh Application Default Credentials"
-		if ps.unauthErr == nil {
-			ps.unauthErr = fmt.Errorf("authentication failed (%s on %s): %w", source, scope, rawErr)
-			if ps.report.FatalError == "" {
-				ps.report.FatalError = ps.unauthErr.Error()
-			}
-		}
+		ps.recordProbeError(&ps.unauthErr, fmt.Errorf("authentication failed (%s on %s): %w", source, scope, rawErr))
 	case ce.Kind == ErrorKindTargetServiceDisabled:
 		p.Status = ProbeServiceDisabled
 	case ce.Kind == ErrorKindVPCSCBlocked:
@@ -168,12 +154,30 @@ func (ps *preflightState) applyErrorClassification(p *PreflightProbe, ce Classif
 		p.Remediation = iamRemediation(scope, role)
 	default:
 		p.Status = ProbeError
-		if ps.probeErr == nil {
-			ps.probeErr = fmt.Errorf("probe failed (%s on %s): %w", source, scope, rawErr)
-			if ps.report.FatalError == "" {
-				ps.report.FatalError = ps.probeErr.Error()
-			}
-		}
+		ps.recordProbeError(&ps.probeErr, fmt.Errorf("probe failed (%s on %s): %w", source, scope, rawErr))
+	}
+}
+
+func (ps *preflightState) applyQuotaClassification(p *PreflightProbe, ce ClassifiedError, quotaProject, source string) {
+	p.Status = ProbeQuotaError
+	if source == sourceVertexIAM || source == sourceVertexModel {
+		p.Remediation = vertexQuotaRemediation(quotaProject, ce.Reason, ce.Metadata["service"])
+	} else {
+		p.Remediation = quotaRemediation(quotaProject, ce.Reason)
+	}
+	if ps.fatalErr == nil {
+		ps.fatalErr = &QuotaProjectError{Classified: ce}
+		ps.report.FatalError = ps.fatalErr.Error()
+	}
+}
+
+func (ps *preflightState) recordProbeError(dst *error, err error) {
+	if *dst != nil {
+		return
+	}
+	*dst = err
+	if ps.report.FatalError == "" {
+		ps.report.FatalError = err.Error()
 	}
 }
 
@@ -299,20 +303,33 @@ func extractAssetProjectIdentity(a *assetpb.Asset, aliases map[string]string) (p
 		return "", ""
 	}
 	if a.GetAssetType() == assetTypeProject {
-		data := a.GetResource().GetData()
-		projID = strings.TrimSpace(getStringField(data, "projectId"))
-		if pn := strings.TrimSpace(getStringField(data, "projectNumber")); IsAllDigits(pn) {
-			projNum = pn
-		}
-		if last := ShortResourceName(a.GetName()); last != "" {
-			if IsAllDigits(last) && projNum == "" {
-				projNum = last
-			} else if projID == "" {
-				projID = mapProject(last, aliases)
-			}
+		projID, projNum = projectIdentityFromResource(a, aliases)
+	}
+	projID, projNum = fillProjectIdentityFromAncestors(a.GetAncestors(), aliases, projID, projNum)
+	if projID == "" && projNum != "" {
+		projID = mapProject(projNum, aliases)
+	}
+	return projID, projNum
+}
+
+func projectIdentityFromResource(a *assetpb.Asset, aliases map[string]string) (projID, projNum string) {
+	data := a.GetResource().GetData()
+	projID = strings.TrimSpace(getStringField(data, "projectId"))
+	if pn := strings.TrimSpace(getStringField(data, "projectNumber")); IsAllDigits(pn) {
+		projNum = pn
+	}
+	if last := ShortResourceName(a.GetName()); last != "" {
+		if IsAllDigits(last) && projNum == "" {
+			projNum = last
+		} else if projID == "" {
+			projID = mapProject(last, aliases)
 		}
 	}
-	for _, anc := range a.GetAncestors() {
+	return projID, projNum
+}
+
+func fillProjectIdentityFromAncestors(ancestors []string, aliases map[string]string, projID, projNum string) (string, string) {
+	for _, anc := range ancestors {
 		raw, ok := strings.CutPrefix(anc, prefixProjects)
 		if !ok || raw == "" {
 			continue
@@ -324,9 +341,6 @@ func extractAssetProjectIdentity(a *assetpb.Asset, aliases map[string]string) (p
 			projID = mapProject(raw, aliases)
 		}
 		break
-	}
-	if projID == "" && projNum != "" {
-		projID = mapProject(projNum, aliases)
 	}
 	return projID, projNum
 }

@@ -252,31 +252,35 @@ func preserveAcknowledgedEdges(dst *manifest.Manifest, existing []manifest.Compo
 	}
 }
 
+func collectVerifiedFunctionalPairs(views []manifest.View) map[[2]string]bool {
+	pairs := make(map[[2]string]bool)
+	if len(views) == 0 {
+		return pairs
+	}
+	for _, e := range views[0].Edges {
+		if e.Provenance == manifest.ProvenanceVerified && e.FlowKind != manifest.FlowAdmin {
+			pairs[[2]string{e.From, e.To}] = true
+		}
+	}
+	return pairs
+}
+
 func preserveRejectedEdges(dst *manifest.Manifest, existing []manifest.RejectedEdge, compIDs map[string]bool) {
 	if len(existing) == 0 {
 		return
 	}
-	requiredFunctionalPairs := make(map[[2]string]bool)
-	if len(dst.Views) > 0 {
-		for _, e := range dst.Views[0].Edges {
-			if e.Provenance == manifest.ProvenanceVerified && e.FlowKind != manifest.FlowAdmin {
-				requiredFunctionalPairs[[2]string{e.From, e.To}] = true
-			}
-		}
-	}
+	requiredFunctionalPairs := collectVerifiedFunctionalPairs(dst.Views)
 	rejectedPairs := make(map[[2]string]bool, len(existing))
 	for _, re := range existing {
 		pair := [2]string{re.From, re.To}
 		if !compIDs[re.From] || !compIDs[re.To] || strings.TrimSpace(re.Reason) == "" {
 			continue
 		}
-		if dst.IsLayeredFlow() && requiredFunctionalPairs[pair] {
+		if (dst.IsLayeredFlow() && requiredFunctionalPairs[pair]) || rejectedPairs[pair] {
 			continue
 		}
-		if !rejectedPairs[pair] {
-			rejectedPairs[pair] = true
-			dst.RejectedEdges = append(dst.RejectedEdges, re)
-		}
+		rejectedPairs[pair] = true
+		dst.RejectedEdges = append(dst.RejectedEdges, re)
 	}
 	if len(rejectedPairs) > 0 {
 		stripRejectedEdgesFromViews(dst, rejectedPairs)

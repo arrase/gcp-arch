@@ -345,10 +345,18 @@ func extractCloudRunTraffic(data *structpb.Struct) []runTrafficEntry {
 
 func extractCloudRunTemplateRefs(rec *ingestedAsset, v2Tpl, v1SpecTpl *structpb.Struct, projIdx map[string]string) {
 	var csql []string
-	extractContainerAndInitRefs(v2Tpl, rec.projectID, projIdx, true, &rec.envRefs, &rec.secretRefs, &csql, nil)
+	targets := podRefTargets{
+		projID:           rec.projectID,
+		projIdx:          projIdx,
+		allowBareSecrets: true,
+		envRefs:          &rec.envRefs,
+		secretRefs:       &rec.secretRefs,
+		cloudSQL:         &csql,
+	}
+	extractContainerAndInitRefs(v2Tpl, targets)
 	collectRunAnnotationRefs(rec, getStructField(v2Tpl, "annotations"), projIdx, &csql)
 	if v1SpecTpl != nil {
-		extractContainerAndInitRefs(getStructField(v1SpecTpl, "spec"), rec.projectID, projIdx, true, &rec.envRefs, &rec.secretRefs, &csql, nil)
+		extractContainerAndInitRefs(getStructField(v1SpecTpl, "spec"), targets)
 		collectRunAnnotationRefs(rec, getStructField(getStructField(v1SpecTpl, "metadata"), "annotations"), projIdx, &csql)
 	}
 	for _, u := range csql {
@@ -379,13 +387,21 @@ func extractCloudRunJobMetadata(st *extractState, rec *ingestedAsset, data *stru
 	execTpl := getStructField(getStructField(data, "spec"), "template")
 	taskTpl := getStructField(getStructField(execTpl, "spec"), "template")
 	var csql []string
-	extractContainerAndInitRefs(inner, rec.projectID, st.projIdx, true, &rec.envRefs, &rec.secretRefs, &csql, nil)
+	targets := podRefTargets{
+		projID:           rec.projectID,
+		projIdx:          st.projIdx,
+		allowBareSecrets: true,
+		envRefs:          &rec.envRefs,
+		secretRefs:       &rec.secretRefs,
+		cloudSQL:         &csql,
+	}
+	extractContainerAndInitRefs(inner, targets)
 	collectRunAnnotationRefs(rec, getStructField(outer, "annotations"), st.projIdx, &csql)
 	if execTpl != nil {
 		collectRunAnnotationRefs(rec, getStructField(getStructField(execTpl, "metadata"), "annotations"), st.projIdx, &csql)
 	}
 	if taskTpl != nil {
-		extractContainerAndInitRefs(getStructField(taskTpl, "spec"), rec.projectID, st.projIdx, true, &rec.envRefs, &rec.secretRefs, &csql, nil)
+		extractContainerAndInitRefs(getStructField(taskTpl, "spec"), targets)
 		collectRunAnnotationRefs(rec, getStructField(getStructField(taskTpl, "metadata"), "annotations"), st.projIdx, &csql)
 	}
 	for _, u := range csql {
@@ -507,34 +523,42 @@ func extractEventarcTriggerMetadata(_ *extractState, rec *ingestedAsset, data *s
 	if dst == nil {
 		return
 	}
-	if cr := getStructField(dst, "cloudRun"); cr != nil {
-		if svc := getStringField(cr, "service"); svc != "" {
-			reg := getStringField(cr, "region")
-			if reg == "" {
-				reg = rec.location
-			}
-			if !strings.Contains(svc, "/") && rec.projectID != "" && reg != "" {
-				svc = prefixRunProjects + rec.projectID + segLocations + reg + segServices + svc
-			}
-			rec.addOutRef(svc, svcRun, detailEventarcDest, "")
-		}
-	}
+	extractEventarcCloudRunDest(rec, getStructField(dst, "cloudRun"))
 	rec.addOutRef(getStringField(dst, "cloudFunction"), svcCloudFunctions, detailEventarcDest, "")
 	rec.addOutRef(getStringField(dst, "workflow"), svcWorkflows, detailEventarcDest, "")
-	if gke := getStructField(dst, "gke"); gke != nil {
-		if cluster := strings.TrimSpace(getStringField(gke, "cluster")); cluster != "" {
-			if !strings.Contains(cluster, "/") {
-				loc := strings.TrimSpace(getStringField(gke, "location"))
-				if loc == "" {
-					loc = rec.location
-				}
-				if rec.projectID != "" && loc != "" {
-					cluster = "//container.googleapis.com/projects/" + rec.projectID + segLocations + loc + segClusters + cluster
-				}
-			}
-			rec.addOutRef(cluster, svcContainer, detailEventarcDest, "")
+	extractEventarcGKEDest(rec, getStructField(dst, "gke"))
+}
+
+func extractEventarcCloudRunDest(rec *ingestedAsset, cr *structpb.Struct) {
+	svc := getStringField(cr, "service")
+	if svc == "" {
+		return
+	}
+	reg := getStringField(cr, "region")
+	if reg == "" {
+		reg = rec.location
+	}
+	if !strings.Contains(svc, "/") && rec.projectID != "" && reg != "" {
+		svc = prefixRunProjects + rec.projectID + segLocations + reg + segServices + svc
+	}
+	rec.addOutRef(svc, svcRun, detailEventarcDest, "")
+}
+
+func extractEventarcGKEDest(rec *ingestedAsset, gke *structpb.Struct) {
+	cluster := strings.TrimSpace(getStringField(gke, "cluster"))
+	if cluster == "" {
+		return
+	}
+	if !strings.Contains(cluster, "/") {
+		loc := strings.TrimSpace(getStringField(gke, "location"))
+		if loc == "" {
+			loc = rec.location
+		}
+		if rec.projectID != "" && loc != "" {
+			cluster = "//container.googleapis.com/projects/" + rec.projectID + segLocations + loc + segClusters + cluster
 		}
 	}
+	rec.addOutRef(cluster, svcContainer, detailEventarcDest, "")
 }
 
 func extractCloudTasksQueueMetadata(_ *extractState, rec *ingestedAsset, data *structpb.Struct) {

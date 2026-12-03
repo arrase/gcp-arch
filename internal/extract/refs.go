@@ -232,50 +232,60 @@ func scanConnURLPrivateIPs(s string, c *refCollector) {
 	}
 }
 
+type podRefTargets struct {
+	projID           string
+	projIdx          map[string]string
+	allowBareSecrets bool
+	envRefs          *[]string
+	secretRefs       *[]string
+	cloudSQL         *[]string
+	configMaps       *[]string
+}
+
 // extractContainerAndInitRefs scans BOTH containers[] and initContainers[] (command, args, env)
 // plus volumes[] on any K8s pod spec or Cloud Run template BEFORE raw payloads are discarded.
-func extractContainerAndInitRefs(parent *structpb.Struct, projID string, projIdx map[string]string, allowBareSecrets bool, envRefs, secretRefs, cloudSQL, configMaps *[]string) {
+func extractContainerAndInitRefs(parent *structpb.Struct, dst podRefTargets) {
 	if parent == nil {
 		return
 	}
 	for _, field := range []string{"containers", "initContainers"} {
 		for _, cVal := range getListField(parent, field) {
 			if c := cVal.GetStructValue(); c != nil {
-				extractSingleContainerRefs(c, projID, projIdx, allowBareSecrets, envRefs, secretRefs, configMaps)
+				dst.extractSingleContainerRefs(c)
 			}
 		}
 	}
-	extractPodVolumeRefs(parent, projID, projIdx, allowBareSecrets, secretRefs, cloudSQL, configMaps)
+	dst.extractPodVolumeRefs(parent)
 }
 
-func extractSingleContainerRefs(c *structpb.Struct, projID string, projIdx map[string]string, allowBareSecrets bool, envRefs, secretRefs, configMaps *[]string) {
+func (dst podRefTargets) extractSingleContainerRefs(c *structpb.Struct) {
 	for _, cmd := range getStringListField(c, "command") {
-		addExtractedRefs(cmd, projIdx, envRefs, secretRefs)
+		addExtractedRefs(cmd, dst.projIdx, dst.envRefs, dst.secretRefs)
 	}
 	for _, arg := range getStringListField(c, "args") {
-		addExtractedRefs(arg, projIdx, envRefs, secretRefs)
+		addExtractedRefs(arg, dst.projIdx, dst.envRefs, dst.secretRefs)
 	}
 	for _, efVal := range getListField(c, "envFrom") {
 		if ef := efVal.GetStructValue(); ef != nil {
-			if cm := getStructField(ef, "configMapRef"); cm != nil && configMaps != nil {
-				appendUnique(configMaps, getStringField(cm, "name"))
+			if cm := getStructField(ef, "configMapRef"); cm != nil && dst.configMaps != nil {
+				appendUnique(dst.configMaps, getStringField(cm, "name"))
 			}
 		}
 	}
 	for _, eVal := range getListField(c, "env") {
 		if e := eVal.GetStructValue(); e != nil {
-			extractContainerEnvEntry(e, projID, projIdx, allowBareSecrets, envRefs, secretRefs, configMaps)
+			dst.extractContainerEnvEntry(e)
 		}
 	}
 }
 
-func extractContainerEnvEntry(e *structpb.Struct, projID string, projIdx map[string]string, allowBareSecrets bool, envRefs, secretRefs, configMaps *[]string) {
+func (dst podRefTargets) extractContainerEnvEntry(e *structpb.Struct) {
 	if val := getStringField(e, "value"); val != "" {
-		addExtractedRefs(val, projIdx, envRefs, secretRefs)
+		addExtractedRefs(val, dst.projIdx, dst.envRefs, dst.secretRefs)
 	}
 	if vs := getStructField(e, "valueSource"); vs != nil {
 		if sec := getStringField(getStructField(vs, "secretKeyRef"), "secret"); sec != "" {
-			appendUnique(secretRefs, normalizeSecretRef(sec, projID, projIdx))
+			appendUnique(dst.secretRefs, normalizeSecretRef(sec, dst.projID, dst.projIdx))
 		}
 	}
 	vf := getStructField(e, "valueFrom")
@@ -284,32 +294,32 @@ func extractContainerEnvEntry(e *structpb.Struct, projID string, projIdx map[str
 	}
 	if sec := getStringField(getStructField(vf, "secretKeyRef"), "name"); sec != "" {
 		// Cloud Run v1 secretKeyRef references Secret Manager; K8s secretKeyRef is local unless fully qualified.
-		if allowBareSecrets || strings.Contains(sec, "/") {
-			appendUnique(secretRefs, normalizeSecretRef(sec, projID, projIdx))
+		if dst.allowBareSecrets || strings.Contains(sec, "/") {
+			appendUnique(dst.secretRefs, normalizeSecretRef(sec, dst.projID, dst.projIdx))
 		}
 	}
-	if cmr := getStructField(vf, "configMapKeyRef"); cmr != nil && configMaps != nil {
-		appendUnique(configMaps, getStringField(cmr, "name"))
+	if cmr := getStructField(vf, "configMapKeyRef"); cmr != nil && dst.configMaps != nil {
+		appendUnique(dst.configMaps, getStringField(cmr, "name"))
 	}
 }
 
-func extractPodVolumeRefs(parent *structpb.Struct, projID string, projIdx map[string]string, allowBareSecrets bool, secretRefs, cloudSQL, configMaps *[]string) {
+func (dst podRefTargets) extractPodVolumeRefs(parent *structpb.Struct) {
 	for _, vVal := range getListField(parent, "volumes") {
 		if v := vVal.GetStructValue(); v != nil {
-			extractSingleVolumeRefs(v, projID, projIdx, allowBareSecrets, secretRefs, cloudSQL, configMaps)
+			dst.extractSingleVolumeRefs(v)
 		}
 	}
 }
 
-func extractSingleVolumeRefs(v *structpb.Struct, projID string, projIdx map[string]string, allowBareSecrets bool, secretRefs, cloudSQL, configMaps *[]string) {
-	if cm := getStructField(v, "configMap"); cm != nil && configMaps != nil {
-		appendUnique(configMaps, getStringField(cm, "name"))
+func (dst podRefTargets) extractSingleVolumeRefs(v *structpb.Struct) {
+	if cm := getStructField(v, "configMap"); cm != nil && dst.configMaps != nil {
+		appendUnique(dst.configMaps, getStringField(cm, "name"))
 	}
-	if secRef := extractVolumeSecretRef(getStructField(v, "secret"), projID, projIdx, allowBareSecrets); secRef != "" {
-		appendUnique(secretRefs, secRef)
+	if secRef := extractVolumeSecretRef(getStructField(v, "secret"), dst.projID, dst.projIdx, dst.allowBareSecrets); secRef != "" {
+		appendUnique(dst.secretRefs, secRef)
 	}
 	for _, inst := range getStringListField(getStructField(v, "cloudSqlInstance"), "instances") {
-		appendUnique(cloudSQL, cloudSQLConnNameToURI(inst, projIdx))
+		appendUnique(dst.cloudSQL, cloudSQLConnNameToURI(inst, dst.projIdx))
 	}
 }
 

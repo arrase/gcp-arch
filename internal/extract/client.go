@@ -56,6 +56,7 @@ const (
 	defaultAssetEndpoint       = "cloudasset.googleapis.com:443"
 	defaultMonitoringEndpoint  = "monitoring.googleapis.com:443"
 	defaultGlobalVertexBase    = "https://aiplatform.googleapis.com"
+	errorInfoTypeSuffix        = "google.rpc.ErrorInfo"
 )
 
 var optionalEnricherServices = map[string]bool{
@@ -208,7 +209,7 @@ func extractErrorInfoFromDetails(details []any, out *ClassifiedError) bool {
 			continue
 		}
 		typeURL, _ := m["@type"].(string)
-		if !strings.HasSuffix(typeURL, "google.rpc.ErrorInfo") {
+		if !strings.HasSuffix(typeURL, errorInfoTypeSuffix) {
 			continue
 		}
 		applyErrorInfoMap(m, out)
@@ -220,7 +221,7 @@ func extractErrorInfoFromDetails(details []any, out *ClassifiedError) bool {
 func extractErrorInfoFromMapDetails(details []map[string]any, out *ClassifiedError) bool {
 	for _, m := range details {
 		typeURL, _ := m["@type"].(string)
-		if !strings.HasSuffix(typeURL, "google.rpc.ErrorInfo") {
+		if !strings.HasSuffix(typeURL, errorInfoTypeSuffix) {
 			continue
 		}
 		applyErrorInfoMap(m, out)
@@ -269,7 +270,7 @@ func extractErrorInfoFromBody(body string, out *ClassifiedError) bool {
 		return false
 	}
 	for _, d := range payload.Error.Details {
-		if !strings.HasSuffix(d.Type, "google.rpc.ErrorInfo") {
+		if !strings.HasSuffix(d.Type, errorInfoTypeSuffix) {
 			continue
 		}
 		out.Reason = d.Reason
@@ -363,34 +364,46 @@ func isRateLimitError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if st, ok := status.FromError(err); ok {
-		if st.Code() == codes.ResourceExhausted {
-			return true
-		}
-		for _, detail := range st.Details() {
-			if ei, ok := detail.(*errdetails.ErrorInfo); ok && isRateLimitReason(ei.GetReason()) {
-				return true
-			}
-		}
-	}
-	var gerr *googleapi.Error
-	if errors.As(err, &gerr) {
-		if gerr.Code == http.StatusTooManyRequests {
-			return true
-		}
-		var ce ClassifiedError
-		extractRESTErrorInfo(gerr, &ce)
-		if isRateLimitReason(ce.Reason) {
-			return true
-		}
-		for _, item := range gerr.Errors {
-			if isRateLimitReason(item.Reason) {
-				return true
-			}
-		}
-	}
-	if apiErr, ok := extractGenAIError(err); ok && apiErr.Code == http.StatusTooManyRequests {
+	if isGRPCRateLimitError(err) || isRESTRateLimitError(err) {
 		return true
+	}
+	apiErr, ok := extractGenAIError(err)
+	return ok && apiErr.Code == http.StatusTooManyRequests
+}
+
+func isGRPCRateLimitError(err error) bool {
+	st, ok := status.FromError(err)
+	if !ok {
+		return false
+	}
+	if st.Code() == codes.ResourceExhausted {
+		return true
+	}
+	for _, detail := range st.Details() {
+		if ei, ok := detail.(*errdetails.ErrorInfo); ok && isRateLimitReason(ei.GetReason()) {
+			return true
+		}
+	}
+	return false
+}
+
+func isRESTRateLimitError(err error) bool {
+	var gerr *googleapi.Error
+	if !errors.As(err, &gerr) {
+		return false
+	}
+	if gerr.Code == http.StatusTooManyRequests {
+		return true
+	}
+	var ce ClassifiedError
+	extractRESTErrorInfo(gerr, &ce)
+	if isRateLimitReason(ce.Reason) {
+		return true
+	}
+	for _, item := range gerr.Errors {
+		if isRateLimitReason(item.Reason) {
+			return true
+		}
 	}
 	return false
 }

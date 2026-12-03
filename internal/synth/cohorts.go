@@ -48,7 +48,7 @@ func buildHomogeneousCohorts(
 			if triggerCountByProj[first.ProjectID] >= 3 {
 				minCohort = 2
 			}
-		case "bigquery.googleapis.com/Dataset":
+		case assetBigQueryDataset:
 			minCohort = 4
 		}
 		if len(members) < minCohort {
@@ -94,20 +94,24 @@ func buildCohortMemberNames(resources []extract.FactResource) []string {
 		if nameCount[name] > 1 {
 			label = disambiguateCohortMember(name, r, nameLocCount[cohortNameKey{name, r.Location}], tailCount, headCount)
 		}
-		if used[label] {
-			for n := 2; ; n++ {
-				cand := fmt.Sprintf("%s #%d", label, n)
-				if !used[cand] {
-					label = cand
-					break
-				}
-			}
-		}
+		label = uniqueCohortLabel(label, used)
 		used[label] = true
 		out = append(out, label)
 	}
 	slices.Sort(out)
 	return out
+}
+
+func uniqueCohortLabel(label string, used map[string]bool) string {
+	if !used[label] {
+		return label
+	}
+	for n := 2; ; n++ {
+		cand := fmt.Sprintf("%s #%d", label, n)
+		if !used[cand] {
+			return cand
+		}
+	}
 }
 
 func memberSuffixFragments(suffix string) (tail, head string, truncated bool) {
@@ -174,7 +178,7 @@ func buildCohortEdgeSignatures(
 		if !fromRes.IsExternal {
 			fromTransCat, isTransFrom = manifest.TransversalAssetCategory(fromRes.AssetType)
 		}
-		if !isTransFrom || (toRes.AssetType == "bigquery.googleapis.com/Dataset" && fromTransCat == manifest.TransversalCategoryIAMSA) {
+		if !isTransFrom || (toRes.AssetType == assetBigQueryDataset && fromTransCat == manifest.TransversalCategoryIAMSA) {
 			inSig[toRep] = append(inSig[toRep], string(e.Kind)+":"+fromRep)
 		}
 	}
@@ -212,7 +216,7 @@ func isCohortEligibleResource(r extract.FactResource) bool {
 		"cloudfunctions.googleapis.com/CloudFunction",
 		"batch.k8s.io/CronJob",
 		"geminidataanalytics.googleapis.com/DataAgent",
-		"bigquery.googleapis.com/Dataset",
+		assetBigQueryDataset,
 		"dataform.googleapis.com/Repository":
 		return true
 	default:

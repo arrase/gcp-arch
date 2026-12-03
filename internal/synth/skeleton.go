@@ -15,6 +15,8 @@ import (
 const (
 	assetK8sDeployment     = "apps.k8s.io/Deployment"
 	assetCloudBuildTrigger = "cloudbuild.googleapis.com/BuildTrigger"
+	assetBigQueryDataset   = "bigquery.googleapis.com/Dataset"
+	assetServiceAccount    = "iam.googleapis.com/ServiceAccount"
 )
 
 type skeletonNode struct {
@@ -580,35 +582,38 @@ func buildSATransversalLookup(items []manifest.TransversalItem, resByURI map[str
 		displayNameAmbig: make(map[string]bool),
 	}
 	for i, ti := range items {
-		if ti.AssetType != "iam.googleapis.com/ServiceAccount" || len(ti.BackedBy) == 0 {
+		if ti.AssetType != assetServiceAccount || len(ti.BackedBy) == 0 {
 			continue
 		}
-		uri := ti.BackedBy[0].URI
-		idx.byURI[strings.ToLower(uri)] = i
-		r := resByURI[uri]
-		email := serviceAccountEmail(r)
-		if email != "" {
-			idx.byEmail[strings.ToLower(email)] = i
-		}
-		if short := strings.ToLower(shortSA(cmp.Or(email, uri))); short != "" {
-			if ti.ProjectID != "" {
-				idx.byProjShort[strings.ToLower(ti.ProjectID)+"|"+short] = i
-			}
-			if prev, exists := idx.byShort[short]; exists && prev != i {
-				idx.shortAmbig[short] = true
-			} else {
-				idx.byShort[short] = i
-			}
-		}
-		if dn := strings.ToLower(strings.TrimSpace(r.DisplayName)); dn != "" {
-			if prev, exists := idx.byDisplayName[dn]; exists && prev != i {
-				idx.displayNameAmbig[dn] = true
-			} else {
-				idx.byDisplayName[dn] = i
-			}
-		}
+		idx.addItem(i, ti, resByURI[ti.BackedBy[0].URI])
 	}
 	return idx
+}
+
+func (l *saTransversalLookup) addItem(i int, ti manifest.TransversalItem, r extract.FactResource) {
+	uri := ti.BackedBy[0].URI
+	l.byURI[strings.ToLower(uri)] = i
+	email := serviceAccountEmail(r)
+	if email != "" {
+		l.byEmail[strings.ToLower(email)] = i
+	}
+	if short := strings.ToLower(shortSA(cmp.Or(email, uri))); short != "" {
+		if ti.ProjectID != "" {
+			l.byProjShort[strings.ToLower(ti.ProjectID)+"|"+short] = i
+		}
+		recordUniqueIndex(short, i, l.byShort, l.shortAmbig)
+	}
+	if dn := strings.ToLower(strings.TrimSpace(r.DisplayName)); dn != "" {
+		recordUniqueIndex(dn, i, l.byDisplayName, l.displayNameAmbig)
+	}
+}
+
+func recordUniqueIndex(key string, idx int, table map[string]int, ambig map[string]bool) {
+	if prev, exists := table[key]; exists && prev != idx {
+		ambig[key] = true
+		return
+	}
+	table[key] = idx
 }
 
 func (l saTransversalLookup) match(rawSA, projectID string) (int, bool) {
@@ -616,6 +621,23 @@ func (l saTransversalLookup) match(rawSA, projectID string) (int, bool) {
 	if low == "" {
 		return -1, false
 	}
+	if i, ok := l.matchURIOrEmail(low); ok {
+		return i, true
+	}
+	if !strings.Contains(rawSA, "@") {
+		if i, ok := l.matchShortName(rawSA, projectID); ok {
+			return i, true
+		}
+	}
+	if !l.displayNameAmbig[low] {
+		if i, ok := l.byDisplayName[low]; ok {
+			return i, true
+		}
+	}
+	return -1, false
+}
+
+func (l saTransversalLookup) matchURIOrEmail(low string) (int, bool) {
 	if i, ok := l.byURI[low]; ok {
 		return i, true
 	}
@@ -626,24 +648,22 @@ func (l saTransversalLookup) match(rawSA, projectID string) (int, bool) {
 	if slash := strings.LastIndexByte(base, '/'); slash >= 0 {
 		base = base[slash+1:]
 	}
-	if i, ok := l.byEmail[base]; ok {
-		return i, true
+	i, ok := l.byEmail[base]
+	return i, ok
+}
+
+func (l saTransversalLookup) matchShortName(rawSA, projectID string) (int, bool) {
+	short := strings.ToLower(shortSA(rawSA))
+	if short == "" {
+		return -1, false
 	}
-	if !strings.Contains(rawSA, "@") {
-		short := strings.ToLower(shortSA(rawSA))
-		if short != "" && projectID != "" {
-			if i, ok := l.byProjShort[strings.ToLower(projectID)+"|"+short]; ok {
-				return i, true
-			}
-		}
-		if short != "" && !l.shortAmbig[short] {
-			if i, ok := l.byShort[short]; ok {
-				return i, true
-			}
+	if projectID != "" {
+		if i, ok := l.byProjShort[strings.ToLower(projectID)+"|"+short]; ok {
+			return i, true
 		}
 	}
-	if !l.displayNameAmbig[low] {
-		if i, ok := l.byDisplayName[low]; ok {
+	if !l.shortAmbig[short] {
+		if i, ok := l.byShort[short]; ok {
 			return i, true
 		}
 	}
@@ -662,29 +682,53 @@ func attachResourceBadges(
 		if n.IsExternal || isExternalComponentKind(n.ComponentKind) {
 			continue
 		}
-		for _, br := range n.BackedBy {
-			r, ok := resByURI[br.URI]
-			if !ok {
-				continue
-			}
-			if rawSA := attrStr(r.Attributes, "service_account"); rawSA != "" {
-				if sa := shortSA(rawSA); sa != "" {
-					addUniqueBadge(n, manifest.ComponentBadge{Kind: "sa", Label: "SA: " + sa})
-				}
-				if tiIdx, found := saLookup.match(rawSA, r.ProjectID); found {
-					ti := &transversalItems[tiIdx]
-					ti.AttachedNodeIDs = extract.AppendUnique(ti.AttachedNodeIDs, n.ID)
-					if execSAByNode[n.ID] == nil {
-						execSAByNode[n.ID] = make(map[string]bool)
-					}
-					execSAByNode[n.ID][ti.ID] = true
-				}
-			}
-			if kms := attrStr(r.Attributes, "kms_key_uri"); kms != "" {
-				addUniqueBadge(n, manifest.ComponentBadge{Kind: "kms", Label: "KMS: " + extract.ShortResourceName(kms)})
-			}
+		attachNodeResourceBadges(n, resByURI, saLookup, transversalItems, execSAByNode)
+	}
+}
+
+func attachNodeResourceBadges(
+	n *skeletonNode,
+	resByURI map[string]extract.FactResource,
+	saLookup saTransversalLookup,
+	transversalItems []manifest.TransversalItem,
+	execSAByNode map[string]map[string]bool,
+) {
+	for _, br := range n.BackedBy {
+		r, ok := resByURI[br.URI]
+		if !ok {
+			continue
+		}
+		attachServiceAccountBadge(n, r, saLookup, transversalItems, execSAByNode)
+		if kms := attrStr(r.Attributes, "kms_key_uri"); kms != "" {
+			addUniqueBadge(n, manifest.ComponentBadge{Kind: "kms", Label: "KMS: " + extract.ShortResourceName(kms)})
 		}
 	}
+}
+
+func attachServiceAccountBadge(
+	n *skeletonNode,
+	r extract.FactResource,
+	saLookup saTransversalLookup,
+	transversalItems []manifest.TransversalItem,
+	execSAByNode map[string]map[string]bool,
+) {
+	rawSA := attrStr(r.Attributes, "service_account")
+	if rawSA == "" {
+		return
+	}
+	if sa := shortSA(rawSA); sa != "" {
+		addUniqueBadge(n, manifest.ComponentBadge{Kind: "sa", Label: "SA: " + sa})
+	}
+	tiIdx, found := saLookup.match(rawSA, r.ProjectID)
+	if !found {
+		return
+	}
+	ti := &transversalItems[tiIdx]
+	ti.AttachedNodeIDs = extract.AppendUnique(ti.AttachedNodeIDs, n.ID)
+	if execSAByNode[n.ID] == nil {
+		execSAByNode[n.ID] = make(map[string]bool)
+	}
+	execSAByNode[n.ID][ti.ID] = true
 }
 
 func markIngressBuckets(nodes []skeletonNode, edges []skeletonEdge) {

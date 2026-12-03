@@ -201,29 +201,38 @@ func (st *extractState) suppressGKENodeInfra() {
 		return
 	}
 	// Pass 1: suppress GKE MIGs first so Pass 2 never depends on URI sort order.
+	st.suppressGKEMIGs(clusterNamesByProj, gkeMIGURIs)
+	// Pass 2: suppress worker VMs created by those MIGs or matching GKE cluster metadata/labels/prefixes.
+	st.suppressGKEWorkerVMs(clusterNamesByProj, gkeMIGURIs)
+}
+
+func (st *extractState) suppressGKEMIGs(clusterNamesByProj map[string][]string, gkeMIGURIs map[string]bool) {
 	for _, a := range st.assets {
 		if a.suppressed || a.assetType != "compute.googleapis.com/InstanceGroupManager" {
 			continue
 		}
-		if clusters := clusterNamesByProj[a.projectID]; len(clusters) > 0 {
-			migURI := normalizeMIGURI(a.uri, st.projIdx)
-			if gkeMIGURIs[migURI] || matchesAnyGKEClusterPrefix(shortResourceName(a.uri), clusters) {
-				a.suppressed = true
-				st.suppressed[a.assetType]++
-				gkeMIGURIs[migURI] = true
-			}
+		clusters := clusterNamesByProj[a.projectID]
+		if len(clusters) == 0 {
+			continue
+		}
+		migURI := normalizeMIGURI(a.uri, st.projIdx)
+		if gkeMIGURIs[migURI] || matchesAnyGKEClusterPrefix(shortResourceName(a.uri), clusters) {
+			a.suppressed = true
+			st.suppressed[a.assetType]++
+			gkeMIGURIs[migURI] = true
 		}
 	}
-	// Pass 2: suppress worker VMs created by those MIGs or matching GKE cluster metadata/labels/prefixes.
+}
+
+func (st *extractState) suppressGKEWorkerVMs(clusterNamesByProj map[string][]string, gkeMIGURIs map[string]bool) {
 	for _, a := range st.assets {
 		if a.suppressed || a.assetType != "compute.googleapis.com/Instance" {
 			continue
 		}
-		if clusters := clusterNamesByProj[a.projectID]; len(clusters) > 0 {
-			if isGKEWorkerVM(a, clusters, gkeMIGURIs, st.projIdx) {
-				a.suppressed = true
-				st.suppressed[a.assetType]++
-			}
+		clusters := clusterNamesByProj[a.projectID]
+		if len(clusters) > 0 && isGKEWorkerVM(a, clusters, gkeMIGURIs, st.projIdx) {
+			a.suppressed = true
+			st.suppressed[a.assetType]++
 		}
 	}
 }
@@ -482,28 +491,44 @@ func (st *extractState) indexPrivateIPTargets() {
 		if a.suppressed {
 			continue
 		}
-		for _, nic := range a.nicPrivateIPs {
-			netURI := nic.network
-			if netURI == "" && nic.subnetwork != "" {
-				netURI = st.subnetToVPC[nic.subnetwork]
-			}
-			if netURI == "" {
-				netURI = st.assetNetworkURI(a)
-			}
-			if netURI != "" && nic.ip != "" {
-				appendUniqueMap(st.privateIPTargets, netIPKey{netURI: netURI, ip: nic.ip}, a.uri)
-			}
-		}
-		if len(a.privateIPs) == 0 {
+		st.indexAssetNICPrivateIPs(a)
+		st.indexAssetFlatPrivateIPs(a)
+	}
+}
+
+func (st *extractState) indexAssetNICPrivateIPs(a *ingestedAsset) {
+	for _, nic := range a.nicPrivateIPs {
+		if nic.ip == "" {
 			continue
 		}
-		netURI := st.assetNetworkURI(a)
-		if netURI == "" {
-			continue
+		if netURI := st.resolveNICNetworkURI(a, nic); netURI != "" {
+			appendUniqueMap(st.privateIPTargets, netIPKey{netURI: netURI, ip: nic.ip}, a.uri)
 		}
-		for _, ip := range a.privateIPs {
-			appendUniqueMap(st.privateIPTargets, netIPKey{netURI: netURI, ip: ip}, a.uri)
+	}
+}
+
+func (st *extractState) resolveNICNetworkURI(a *ingestedAsset, nic nicPrivateIP) string {
+	if nic.network != "" {
+		return nic.network
+	}
+	if nic.subnetwork != "" {
+		if netURI := st.subnetToVPC[nic.subnetwork]; netURI != "" {
+			return netURI
 		}
+	}
+	return st.assetNetworkURI(a)
+}
+
+func (st *extractState) indexAssetFlatPrivateIPs(a *ingestedAsset) {
+	if len(a.privateIPs) == 0 {
+		return
+	}
+	netURI := st.assetNetworkURI(a)
+	if netURI == "" {
+		return
+	}
+	for _, ip := range a.privateIPs {
+		appendUniqueMap(st.privateIPTargets, netIPKey{netURI: netURI, ip: ip}, a.uri)
 	}
 }
 
@@ -660,28 +685,35 @@ func (st *extractState) resolveHTTPTarget(rawURL string) string {
 	}
 	trimmed := stripHTTPURLScheme(su)
 	rawHost, path, _ := strings.Cut(trimmed, "/")
-	host := stripHostPort(rawHost)
-	if !strings.HasSuffix(host, ".cloudfunctions.net") {
-		if uri, ok := st.runHostToURI[host]; ok {
-			return uri
-		}
-		if uri := st.resolveRunAppHost(host); uri != "" {
-			return uri
-		}
-	} else if uri := st.resolveCloudFunctionsHost(host, path); uri != "" {
+	if uri := st.resolveServerlessHTTPHost(stripHostPort(rawHost), path); uri != "" {
 		return uri
 	}
 	if strings.Contains(su, ".googleapis.com/") {
-		canon := st.resolveGoogleAPIsResourceURI(CanonicalizeAIP122(sanitized, st.projIdx))
-		if a := st.assetsByURI[canon]; a != nil {
-			if a.suppressed {
-				return ""
-			}
-			return canon
+		return st.resolveGoogleAPIsHTTPTarget(sanitized)
+	}
+	return ""
+}
+
+func (st *extractState) resolveServerlessHTTPHost(host, path string) string {
+	if strings.HasSuffix(host, ".cloudfunctions.net") {
+		return st.resolveCloudFunctionsHost(host, path)
+	}
+	if uri, ok := st.runHostToURI[host]; ok {
+		return uri
+	}
+	return st.resolveRunAppHost(host)
+}
+
+func (st *extractState) resolveGoogleAPIsHTTPTarget(sanitized string) string {
+	canon := st.resolveGoogleAPIsResourceURI(CanonicalizeAIP122(sanitized, st.projIdx))
+	if a := st.assetsByURI[canon]; a != nil {
+		if a.suppressed {
+			return ""
 		}
-		if strings.HasPrefix(canon, "//") {
-			return canon
-		}
+		return canon
+	}
+	if strings.HasPrefix(canon, "//") {
+		return canon
 	}
 	return ""
 }
@@ -696,7 +728,7 @@ func (st *extractState) resolveRunAppHost(host string) string {
 		if a := st.assetsByURI[cand]; a != nil && !a.suppressed {
 			return cand
 		}
-		fnCand := "//cloudfunctions.googleapis.com/projects/" + mappedProj + segLocations + m[3] + "/functions/" + m[1]
+		fnCand := prefixCloudFunctionsProjects + mappedProj + segLocations + m[3] + segFunctions + m[1]
 		if a := st.assetsByURI[fnCand]; a != nil && !a.suppressed {
 			return fnCand
 		}
@@ -719,7 +751,7 @@ func (st *extractState) resolveCloudFunctionsHost(host, path string) string {
 	if m := cloudFuncHostRe.FindStringSubmatch(host); len(m) == 3 {
 		region := m[1]
 		proj := mapProject(m[2], st.projIdx)
-		fnCand := "//cloudfunctions.googleapis.com/projects/" + proj + segLocations + region + "/functions/" + fnName
+		fnCand := prefixCloudFunctionsProjects + proj + segLocations + region + segFunctions + fnName
 		if a := st.assetsByURI[fnCand]; a != nil && !a.suppressed {
 			return fnCand
 		}
@@ -812,19 +844,21 @@ func (st *extractState) resolveLoadBalancerNonGKEBackends() {
 		if a.suppressed || (a.assetType != assetTypeForwardingRule && a.assetType != assetTypeGlobalForwardingRule) {
 			continue
 		}
-		if a.frTarget != "" && st.lbAssets[a.frTarget] == nil {
-			tgt := st.assetsByURI[a.frTarget]
-			if tgt == nil || !tgt.suppressed {
-				st.emitTargetEdge(a.uri, a.frTarget, EdgeConfigRef, "forwarding_rule.target", oosConfigRefCrossProject)
-			}
-			if a.frBackendSvc == "" {
-				continue
-			}
+		st.resolveForwardingRuleNonGKEBackends(a)
+	}
+}
+
+func (st *extractState) resolveForwardingRuleNonGKEBackends(a *ingestedAsset) {
+	if a.frTarget != "" && st.lbAssets[a.frTarget] == nil {
+		if tgt := st.assetsByURI[a.frTarget]; tgt == nil || !tgt.suppressed {
+			st.emitTargetEdge(a.uri, a.frTarget, EdgeConfigRef, "forwarding_rule.target", oosConfigRefCrossProject)
 		}
-		tr := st.traceForwardingRule(a)
-		for _, be := range tr.backends {
-			st.resolveSingleNonGKEBackend(a.uri, be)
+		if a.frBackendSvc == "" {
+			return
 		}
+	}
+	for _, be := range st.traceForwardingRule(a).backends {
+		st.resolveSingleNonGKEBackend(a.uri, be)
 	}
 }
 
@@ -866,7 +900,7 @@ func (st *extractState) emitServerlessOrPSCNEGEdge(frURI, grpURI string, neg *lb
 		uri := prefixRunProjects + neg.projectID + segLocations + loc + segServices + neg.negCloudRunSvc
 		st.emitTargetEdge(frURI, uri, EdgeConfigRef, detail, oosConfigRefCrossProject)
 	case neg.negCloudFn != "":
-		uri := "//cloudfunctions.googleapis.com/projects/" + neg.projectID + segLocations + loc + "/functions/" + neg.negCloudFn
+		uri := prefixCloudFunctionsProjects + neg.projectID + segLocations + loc + segFunctions + neg.negCloudFn
 		st.emitTargetEdge(frURI, uri, EdgeConfigRef, detail, oosConfigRefCrossProject)
 	case neg.negAppEngineSvc != "":
 		uri := "//appengine.googleapis.com/apps/" + neg.projectID + segServices + neg.negAppEngineSvc
@@ -1147,7 +1181,7 @@ func (st *extractState) resolveEnvAndSecretRefs() {
 			st.resolveSingleConfigRef(a.uri, a.projectID, srcNet, ref, EdgeConfigRef, oosConfigRefCrossProject)
 		}
 		for _, sec := range a.secretRefs {
-			secURI, _ := truncateBeforeAny(CanonicalizeAIP122WithService(sec, svcSecretManager, st.projIdx), "/versions/")
+			secURI, _ := truncateBeforeAny(CanonicalizeAIP122WithService(sec, svcSecretManager, st.projIdx), segVersions)
 			st.emitTargetEdge(a.uri, secURI, EdgeConfigRef, "secret_ref", oosConfigRefCrossProject)
 		}
 	}
@@ -1160,7 +1194,7 @@ func (st *extractState) resolveCloudBuildRefList(sourceURI, srcProj string, refs
 		st.resolveConfigRefWithTargets(sourceURI, srcProj, "", ref, targetProjects, EdgeCloudBuildStepRef, oosCloudBuildDeployFlag)
 	}
 	for _, sec := range secRefs {
-		secURI, _ := truncateBeforeAny(CanonicalizeAIP122WithService(sec, svcSecretManager, st.projIdx), "/versions/")
+		secURI, _ := truncateBeforeAny(CanonicalizeAIP122WithService(sec, svcSecretManager, st.projIdx), segVersions)
 		st.emitTargetEdge(sourceURI, secURI, EdgeCloudBuildStepRef, "secret_ref", oosCloudBuildDeployFlag)
 	}
 }
@@ -1471,7 +1505,7 @@ func normalizeConditionPinnedURI(uri string) string {
 		return ""
 	}
 	if strings.HasPrefix(uri, "//secretmanager.googleapis.com/") {
-		uri, _ = truncateBeforeAny(uri, "/versions/")
+		uri, _ = truncateBeforeAny(uri, segVersions)
 		uri = strings.TrimSuffix(uri, "/versions")
 	}
 	if strings.HasPrefix(uri, prefixBQProjects) {

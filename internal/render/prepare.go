@@ -353,21 +353,29 @@ func deriveSemanticTag(e manifest.Edge, compByID map[string]manifest.Component) 
 		}
 		return manifest.SemanticTagTraffic
 	}
-	lowTo := strings.ToLower(e.To + " " + compByID[e.To].Title + " " + e.Verb)
 	if e.IsRetryOrDLQ {
-		if strings.Contains(lowTo, "dlq") || strings.Contains(lowTo, "dead") {
-			return manifest.SemanticTagDLQ
-		}
-		return manifest.SemanticTagRetry
+		return deriveRetryOrDLQTag(e, compByID[e.To].Title)
 	}
 	if e.FlowKind == manifest.FlowCICD {
 		return manifest.SemanticTagCICD
 	}
+	return deriveEndpointSemanticTag(e, compByID)
+}
+
+func deriveRetryOrDLQTag(e manifest.Edge, dstTitle string) string {
+	lowTo := strings.ToLower(e.To + " " + dstTitle + " " + e.Verb)
+	if strings.Contains(lowTo, "dlq") || strings.Contains(lowTo, "dead") {
+		return manifest.SemanticTagDLQ
+	}
+	return manifest.SemanticTagRetry
+}
+
+func deriveEndpointSemanticTag(e manifest.Edge, compByID map[string]manifest.Component) string {
 	if dst, ok := compByID[e.To]; ok {
-		if dst.ComponentKind == manifest.KindMessaging {
+		switch dst.ComponentKind {
+		case manifest.KindMessaging:
 			return manifest.SemanticTagAsync
-		}
-		if dst.ComponentKind == manifest.KindDatastore {
+		case manifest.KindDatastore:
 			return manifest.SemanticTagData
 		}
 	}
@@ -407,7 +415,10 @@ func buildStageBanners(archetype manifest.Archetype, placements []manifest.Place
 	return banners
 }
 
-const stageBannerPipelinesETL = "Pipelines & ETL"
+const (
+	stageBannerPipelinesETL = "Pipelines & ETL"
+	stageBannerDataStorage  = "Data & Storage"
+)
 
 func stageBannerRoleForComponent(c manifest.Component) string {
 	switch c.IconKey {
@@ -416,7 +427,7 @@ func stageBannerRoleForComponent(c manifest.Component) string {
 	case "vertexai", "vertex_agent_engine", "vertex_search", "foundation_model", "vertex_vector_search", "dialogflow", "document_ai":
 		return "AI & ML"
 	case "looker":
-		return "Data & Storage"
+		return stageBannerDataStorage
 	case "artifact_registry":
 		return "Artifacts & Registry"
 	case "cloud_build", "cloud_deploy":
@@ -438,7 +449,7 @@ func stageBannerRoleForComponent(c manifest.Component) string {
 	case manifest.KindMessaging:
 		return "Messaging"
 	case manifest.KindDatastore:
-		return "Data & Storage"
+		return stageBannerDataStorage
 	case manifest.KindCohort:
 		return "Services"
 	case manifest.KindExternalTarget:
@@ -460,7 +471,7 @@ func stageBannerLabel(stageIdx int, comps []manifest.Component) string {
 	for _, role := range []string{
 		"Source", "Ingress", "Build & CI", stageBannerPipelinesETL,
 		"Workloads", "Messaging", "AI & ML", "Artifacts & Registry",
-		"Data & Storage", "Services", "Deploy Targets",
+		stageBannerDataStorage, "Services", "Deploy Targets",
 	} {
 		if counts[role] > bestCount {
 			bestCount = counts[role]

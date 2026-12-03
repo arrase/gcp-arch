@@ -210,40 +210,47 @@ func buildConservationFactsIndex(facts *extract.FactsFile) conservationFactsInde
 		expectedFuncEdges:   make(map[string]bool),
 		expectedTransEdges:  make(map[string]bool),
 	}
-	for _, r := range facts.Resources {
+	fi.indexFactResources(facts.Resources)
+	fi.indexFactEdges(facts.Edges)
+	return fi
+}
+
+func (fi *conservationFactsIndex) indexFactResources(resources []extract.FactResource) {
+	for _, r := range resources {
 		fi.resByURI[r.URI] = r
 		if !r.IsExternal && IsTransversalAccountingAssetType(r.AssetType) {
 			fi.expectedTransversal[r.URI] = true
 			fi.transversalURIs[r.URI] = true
-		} else {
-			fi.expectedPrimary[r.URI] = true
-			if !r.IsExternal && IsTransversalEligiblePrimaryAssetType(r.AssetType) {
-				fi.transversalURIs[r.URI] = true
-			}
-		}
-	}
-	for _, e := range facts.Edges {
-		id := e.ID
-		if id == "" {
-			id = extract.EdgeID(e.Kind, e.FromURI, e.ToURI, e.Detail)
-		}
-		e.ID = id
-		fi.factEdgeByID[id] = e
-		if e.Heuristic {
 			continue
 		}
-		_, okFrom := fi.resByURI[e.FromURI]
-		_, okTo := fi.resByURI[e.ToURI]
-		if !okFrom || !okTo {
+		fi.expectedPrimary[r.URI] = true
+		if !r.IsExternal && IsTransversalEligiblePrimaryAssetType(r.AssetType) {
+			fi.transversalURIs[r.URI] = true
+		}
+	}
+}
+
+func (fi *conservationFactsIndex) indexFactEdges(edges []extract.FactEdge) {
+	for _, e := range edges {
+		if e.ID == "" {
+			e.ID = extract.EdgeID(e.Kind, e.FromURI, e.ToURI, e.Detail)
+		}
+		fi.factEdgeByID[e.ID] = e
+		if e.Heuristic || !fi.hasEdgeEndpoints(e) {
 			continue
 		}
 		if isManifestFunctionalEdge(e, fi.resByURI) {
-			fi.expectedFuncEdges[id] = true
+			fi.expectedFuncEdges[e.ID] = true
 		} else if e.Kind != extract.EdgeMonitoringTraffic {
-			fi.expectedTransEdges[id] = true
+			fi.expectedTransEdges[e.ID] = true
 		}
 	}
-	return fi
+}
+
+func (fi *conservationFactsIndex) hasEdgeEndpoints(e extract.FactEdge) bool {
+	_, okFrom := fi.resByURI[e.FromURI]
+	_, okTo := fi.resByURI[e.ToURI]
+	return okFrom && okTo
 }
 
 type uriOwnerKind int
