@@ -155,7 +155,7 @@ func (eb *edgeBuilder) attachTransversalEdge(
 	if !skipAttach {
 		ti.AttachedNodeIDs = extract.AppendUnique(ti.AttachedNodeIDs, nid)
 	}
-	if ti.AssetType == "iam.googleapis.com/ServiceAccount" && isExecSAEdge(e, otherURI) {
+	if ti.AssetType == assetServiceAccount && isExecSAEdge(e, otherURI) {
 		if eb.execSAByNode[nid] == nil {
 			eb.execSAByNode[nid] = make(map[string]bool)
 		}
@@ -193,30 +193,28 @@ func (eb *edgeBuilder) shouldSkipSABadgeOrAttachment(
 	cn *skeletonNode,
 	otherURI string,
 ) (skipAttach, skipBadge bool) {
-	if ti.Category != manifest.TransversalCategoryIAMSA || ti.AssetType != "iam.googleapis.com/ServiceAccount" {
-		return false, false
-	}
-	if isExecSAEdge(e, otherURI) {
+	if ti.Category != manifest.TransversalCategoryIAMSA || ti.AssetType != assetServiceAccount || isExecSAEdge(e, otherURI) {
 		return false, false
 	}
 	saText := saSearchText(*ti, eb.resByURI)
 	crossProj := ti.ProjectID != "" && cn.ProjectID != "" && ti.ProjectID != cn.ProjectID
-	switch effectiveComponentKind(cn) {
+	return saAttachmentPolicy(effectiveComponentKind(cn), saText, e.Detail, crossProj)
+}
+
+func saAttachmentPolicy(kind manifest.ComponentKind, saText, role string, crossProj bool) (skipAttach, skipBadge bool) {
+	switch kind {
 	case manifest.KindWorkload, manifest.KindPipeline:
 		return true, true
 	case manifest.KindIngress:
-		if hasAlwaysBlockedDeployerKeyword(saText) || hasScopedAutomationKeyword(saText) || (crossProj && isAdminIAMRole(e.Detail)) {
+		if hasAlwaysBlockedDeployerKeyword(saText) || hasScopedAutomationKeyword(saText) || (crossProj && isAdminIAMRole(role)) {
 			return true, true
 		}
 	case manifest.KindMessaging, manifest.KindDatastore:
-		if hasAlwaysBlockedDeployerKeyword(saText) {
+		if hasAlwaysBlockedDeployerKeyword(saText) || (crossProj && isAdminIAMRole(role)) {
 			return true, true
 		}
 		if hasScopedAutomationKeyword(saText) {
 			return crossProj, true
-		}
-		if crossProj && isAdminIAMRole(e.Detail) {
-			return true, true
 		}
 	}
 	return false, false
@@ -738,7 +736,7 @@ func (a *orphanEdgeAdder) connectSharedSAOrphans() {
 	tiByNode := make(map[string][]manifest.TransversalItem)
 	execOwnerCount := a.countExecutionOwners()
 	for _, ti := range a.eb.transversalItems {
-		if ti.Category != manifest.TransversalCategoryIAMSA || ti.AssetType != "iam.googleapis.com/ServiceAccount" {
+		if ti.Category != manifest.TransversalCategoryIAMSA || ti.AssetType != assetServiceAccount {
 			continue
 		}
 		for _, nid := range ti.AttachedNodeIDs {
@@ -756,7 +754,7 @@ func (a *orphanEdgeAdder) connectSharedSAOrphans() {
 func (a *orphanEdgeAdder) countExecutionOwners() map[string]int {
 	counts := make(map[string]int)
 	for _, ti := range a.eb.transversalItems {
-		if ti.Category != manifest.TransversalCategoryIAMSA || ti.AssetType != "iam.googleapis.com/ServiceAccount" {
+		if ti.Category != manifest.TransversalCategoryIAMSA || ti.AssetType != assetServiceAccount {
 			continue
 		}
 		for _, n := range a.eb.nodes {
@@ -801,31 +799,57 @@ func (a *orphanEdgeAdder) pickBestSharedSACandidate(
 	orphanActive := isActiveSharedSAActor(effectiveComponentKind(&orphan))
 
 	for _, ti := range items {
-		if ti.AssetType != "iam.googleapis.com/ServiceAccount" {
+		if ti.AssetType != assetServiceAccount {
 			continue
 		}
-		for _, peerID := range ti.AttachedNodeIDs {
-			peer := a.eb.nodeAt(peerID)
-			if peer == nil || peerID == orphan.ID || isExternalComponentKind(peer.ComponentKind) {
-				continue
-			}
-			if !orphanActive && !isActiveSharedSAActor(effectiveComponentKind(peer)) {
-				continue
-			}
-			from, to := a.orientSharedSAPairWithExec(orphan, *peer, ti)
-			if !a.isExecutionSA(from, ti) || a.isExecutionSA(to, ti) ||
-				!a.hasUniqueExecutionOwner(from, to, ti, execOwnerCount) ||
-				a.isBlockedSharedSA(ti, from, to) {
-				continue
-			}
-			cand := sharedSACandidate{peer: *peer, ti: ti}
-			if !hasBest || a.betterSharedSACandidate(cand, best, orphan) {
-				best = cand
-				hasBest = true
-			}
+		cand, ok := a.bestSharedSAPeerForItem(orphan, orphanActive, ti, execOwnerCount)
+		if ok && (!hasBest || a.betterSharedSACandidate(cand, best, orphan)) {
+			best = cand
+			hasBest = true
 		}
 	}
 	return best, hasBest
+}
+
+func (a *orphanEdgeAdder) bestSharedSAPeerForItem(
+	orphan skeletonNode,
+	orphanActive bool,
+	ti manifest.TransversalItem,
+	execOwnerCount map[string]int,
+) (sharedSACandidate, bool) {
+	var best sharedSACandidate
+	hasBest := false
+	for _, peerID := range ti.AttachedNodeIDs {
+		peer := a.eb.nodeAt(peerID)
+		if peer == nil || !a.isEligibleSharedSAPeer(orphan, *peer, orphanActive, ti, execOwnerCount) {
+			continue
+		}
+		cand := sharedSACandidate{peer: *peer, ti: ti}
+		if !hasBest || a.betterSharedSACandidate(cand, best, orphan) {
+			best = cand
+			hasBest = true
+		}
+	}
+	return best, hasBest
+}
+
+func (a *orphanEdgeAdder) isEligibleSharedSAPeer(
+	orphan, peer skeletonNode,
+	orphanActive bool,
+	ti manifest.TransversalItem,
+	execOwnerCount map[string]int,
+) bool {
+	if peer.ID == orphan.ID || isExternalComponentKind(peer.ComponentKind) {
+		return false
+	}
+	if !orphanActive && !isActiveSharedSAActor(effectiveComponentKind(&peer)) {
+		return false
+	}
+	from, to := a.orientSharedSAPairWithExec(orphan, peer, ti)
+	return a.isExecutionSA(from, ti) &&
+		!a.isExecutionSA(to, ti) &&
+		a.hasUniqueExecutionOwner(from, to, ti, execOwnerCount) &&
+		!a.isBlockedSharedSA(ti, from, to)
 }
 
 func (a *orphanEdgeAdder) hasUniqueExecutionOwner(

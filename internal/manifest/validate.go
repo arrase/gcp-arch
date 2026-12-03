@@ -698,34 +698,8 @@ func (sv *structureValidator) validateViewIndex(views []View) (map[string]bool, 
 	detailViewIDs := make(map[string]bool, len(views))
 	view0Idx := -1
 	for i, v := range views {
-		viewID := v.ID
-		subj := v.ID
-		if strings.TrimSpace(subj) == "" {
-			viewID = ""
-			subj = fmt.Sprintf("views[%d]", i)
-			sv.add(ErrEmptyViewID, "", subj, "view id must not be empty")
-		} else {
-			if !isSafeViewID(v.ID) {
-				sv.add(ErrInvalidViewID, v.ID, v.ID, fmt.Sprintf("view id %q must not contain path separators, '..', whitespace, or control characters", v.ID))
-			}
-			if viewIDs[v.ID] {
-				sv.add(ErrDuplicateViewID, v.ID, v.ID, fmt.Sprintf("duplicate view id %q", v.ID))
-			} else {
-				viewIDs[v.ID] = true
-				if v.ID == SystemIndexViewID {
-					view0Idx = i
-				} else {
-					detailViewIDs[v.ID] = true
-				}
-			}
-		}
-		if strings.TrimSpace(v.Title) == "" {
-			sv.add(ErrEmptyViewTitle, viewID, subj, "view title must not be empty")
-		}
-		if viewID != "" {
-			if _, clash := sv.compByID[viewID]; clash {
-				sv.add(ErrViewComponentIDCollision, viewID, subj, fmt.Sprintf("view id %q collides with a component id; View 0 placements reference both namespaces", viewID))
-			}
+		if sv.validateViewIdentity(i, v, viewIDs, detailViewIDs) {
+			view0Idx = i
 		}
 	}
 	if len(detailViewIDs) > maxDetailViews {
@@ -733,6 +707,40 @@ func (sv *structureValidator) validateViewIndex(views []View) (map[string]bool, 
 	}
 	sv.validateSystemIndexPosition(view0Idx, len(detailViewIDs))
 	return viewIDs, detailViewIDs
+}
+
+func (sv *structureValidator) validateViewIdentity(idx int, v View, viewIDs, detailViewIDs map[string]bool) bool {
+	viewID, subj, isView0 := sv.registerViewID(idx, v.ID, viewIDs, detailViewIDs)
+	if strings.TrimSpace(v.Title) == "" {
+		sv.add(ErrEmptyViewTitle, viewID, subj, "view title must not be empty")
+	}
+	if viewID != "" {
+		if _, clash := sv.compByID[viewID]; clash {
+			sv.add(ErrViewComponentIDCollision, viewID, subj, fmt.Sprintf("view id %q collides with a component id; View 0 placements reference both namespaces", viewID))
+		}
+	}
+	return isView0
+}
+
+func (sv *structureValidator) registerViewID(idx int, id string, viewIDs, detailViewIDs map[string]bool) (viewID, subj string, isView0 bool) {
+	if strings.TrimSpace(id) == "" {
+		subj = fmt.Sprintf("views[%d]", idx)
+		sv.add(ErrEmptyViewID, "", subj, "view id must not be empty")
+		return "", subj, false
+	}
+	if !isSafeViewID(id) {
+		sv.add(ErrInvalidViewID, id, id, fmt.Sprintf("view id %q must not contain path separators, '..', whitespace, or control characters", id))
+	}
+	if viewIDs[id] {
+		sv.add(ErrDuplicateViewID, id, id, fmt.Sprintf("duplicate view id %q", id))
+		return id, id, false
+	}
+	viewIDs[id] = true
+	if id == SystemIndexViewID {
+		return id, id, true
+	}
+	detailViewIDs[id] = true
+	return id, id, false
 }
 
 func isSafeViewID(id string) bool {

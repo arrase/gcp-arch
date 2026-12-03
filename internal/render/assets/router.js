@@ -579,7 +579,7 @@
     const s = endpointRect(item.srcPoint, item.from, nodeRects);
     const t = endpointRect(item.dstPoint, item.to, nodeRects);
     if (!s || !t) return null;
-    const isExternalSrc = Boolean(item.from && externalNodeIds && externalNodeIds.has(item.from));
+    const isExternalSrc = Boolean(item.from && externalNodeIds?.has(item.from));
     const pair = computePortSidePair(s, t, item.is_retry_or_dlq, isExternalSrc);
     const outSide = item.forcedOutSide || pair.outSide;
     const inSide = item.forcedInSide || pair.inSide;
@@ -990,23 +990,28 @@
     return out;
   }
 
+  function makeParallelSegItem(a, b, ei, si, laneGroup, isH) {
+    if (isH) {
+      if (Math.abs(a.y - b.y) >= 0.5) return null;
+      return { coord: (a.y + b.y) / 2, ei, si, laneGroup, min: Math.min(a.x, b.x), max: Math.max(a.x, b.x) };
+    }
+    if (Math.abs(a.x - b.x) >= 0.5) return null;
+    return { coord: (a.x + b.x) / 2, ei, si, laneGroup, min: Math.min(a.y, b.y), max: Math.max(a.y, b.y) };
+  }
+
+  function appendAxisSegments(pts, ei, laneGroup, isH, items) {
+    for (let si = 1; si < pts.length - 2; si++) {
+      const seg = makeParallelSegItem(pts[si], pts[si + 1], ei, si, laneGroup, isH);
+      if (seg) items.push(seg);
+    }
+  }
+
   function collectParallelClusters(allPaths, routeMetaList, isH) {
     const items = [];
     for (let ei = 0; ei < allPaths.length; ei++) {
-      const pts = allPaths[ei];
       const meta = routeMetaList[ei];
       const laneGroup = meta.bundleId && !meta.isTrunk ? meta.bundleId : `e_${ei}`;
-      for (let si = 1; si < pts.length - 2; si++) {
-        const a = pts[si];
-        const b = pts[si + 1];
-        if (isH) {
-          if (Math.abs(a.y - b.y) < 0.5) {
-            items.push({ coord: (a.y + b.y) / 2, ei, si, laneGroup, min: Math.min(a.x, b.x), max: Math.max(a.x, b.x) });
-          }
-        } else if (Math.abs(a.x - b.x) < 0.5) {
-          items.push({ coord: (a.x + b.x) / 2, ei, si, laneGroup, min: Math.min(a.y, b.y), max: Math.max(a.y, b.y) });
-        }
-      }
+      appendAxisSegments(allPaths[ei], ei, laneGroup, isH, items);
     }
     items.sort((u, v) => u.coord - v.coord);
     const clusters = [];
@@ -1021,7 +1026,8 @@
     return clusters;
   }
 
-  function isShiftedSegClear(sepCtx, meta, x1, y1, x2, y2, srcPad = 1, dstPad = 1) {
+  function isShiftedSegClear(sepCtx, meta, seg, srcPad = 1, dstPad = 1) {
+    const { x1, y1, x2, y2 } = seg;
     const { srcRect, dstRect, nonAncestorBoxes, commonProjectBoxes, avoidOrphanShelves } = meta;
     for (const ob of sepCtx.cardRects) {
       let pad = 4;
@@ -1083,12 +1089,12 @@
     const prevSrcPad = si === 1 ? 0 : 1;
     const nextDstPad = si === pts.length - 3 ? 0 : 1;
     const clear = isH
-      ? isShiftedSegClear(sepCtx, meta, a.x, newCoord, b.x, newCoord, 1, 1) &&
-        isShiftedSegClear(sepCtx, meta, prev.x, prev.y, a.x, newCoord, prevSrcPad, 1) &&
-        isShiftedSegClear(sepCtx, meta, b.x, newCoord, next.x, next.y, 1, nextDstPad)
-      : isShiftedSegClear(sepCtx, meta, newCoord, a.y, newCoord, b.y, 1, 1) &&
-        isShiftedSegClear(sepCtx, meta, prev.x, prev.y, newCoord, a.y, prevSrcPad, 1) &&
-        isShiftedSegClear(sepCtx, meta, newCoord, b.y, next.x, next.y, 1, nextDstPad);
+      ? isShiftedSegClear(sepCtx, meta, { x1: a.x, y1: newCoord, x2: b.x, y2: newCoord }, 1, 1) &&
+        isShiftedSegClear(sepCtx, meta, { x1: prev.x, y1: prev.y, x2: a.x, y2: newCoord }, prevSrcPad, 1) &&
+        isShiftedSegClear(sepCtx, meta, { x1: b.x, y1: newCoord, x2: next.x, y2: next.y }, 1, nextDstPad)
+      : isShiftedSegClear(sepCtx, meta, { x1: newCoord, y1: a.y, x2: newCoord, y2: b.y }, 1, 1) &&
+        isShiftedSegClear(sepCtx, meta, { x1: prev.x, y1: prev.y, x2: newCoord, y2: a.y }, prevSrcPad, 1) &&
+        isShiftedSegClear(sepCtx, meta, { x1: newCoord, y1: b.y, x2: next.x, y2: next.y }, 1, nextDstPad);
     if (!clear) return false;
     return !conflictsWithOtherPaths(sepCtx, ei, si, isH, newCoord);
   }
@@ -1118,31 +1124,37 @@
     return { groups, totalLanes: lanes.length };
   }
 
+  function canShiftLaneGroup(sepCtx, items, delta, isH) {
+    for (const item of items) {
+      const pts = sepCtx.allPaths[item.ei];
+      const base = isH ? pts[item.si].y : pts[item.si].x;
+      if (!canShiftSegment(sepCtx, item.ei, item.si, isH, base + delta)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function applyLaneGroupShift(sepCtx, items, delta, isH) {
+    for (const item of items) {
+      const pts = sepCtx.allPaths[item.ei];
+      const a = pts[item.si];
+      const b = pts[item.si + 1];
+      if (isH) {
+        a.y += delta;
+        b.y += delta;
+      } else {
+        a.x += delta;
+        b.x += delta;
+      }
+    }
+  }
+
   function shiftLaneGroup(sepCtx, group, offset, isH) {
     for (const mult of [1, -1, 1.5, -1.5]) {
       const delta = offset * mult;
-      let allClear = true;
-      for (const item of group.items) {
-        const pts = sepCtx.allPaths[item.ei];
-        const base = isH ? pts[item.si].y : pts[item.si].x;
-        if (!canShiftSegment(sepCtx, item.ei, item.si, isH, base + delta)) {
-          allClear = false;
-          break;
-        }
-      }
-      if (!allClear) continue;
-      for (const item of group.items) {
-        const pts = sepCtx.allPaths[item.ei];
-        const a = pts[item.si];
-        const b = pts[item.si + 1];
-        if (isH) {
-          a.y += delta;
-          b.y += delta;
-        } else {
-          a.x += delta;
-          b.x += delta;
-        }
-      }
+      if (!canShiftLaneGroup(sepCtx, group.items, delta, isH)) continue;
+      applyLaneGroupShift(sepCtx, group.items, delta, isH);
       return;
     }
   }
@@ -1823,27 +1835,46 @@
     return isH ? PILL_SHIFTS_1D_H : PILL_SHIFTS_1D_V;
   }
 
-  function measureStageGeometry(stage, stageOrigin) {
-    const ancestorsOfNode = new Map();
-    const externalNodeIds = new Set();
-    const nodeRects = new Map();
+  function registerNodeGeometry(el, id, rect, stage, nodeState) {
+    nodeState.nodeRects.set(id, rect);
+    nodeState.ancestorsOfNode.set(id, collectBoxAncestors(el, stage));
+    const extBox = el.closest('.arch-box[data-kind="EXTERNAL_ZONE"]');
+    if (extBox && stage.contains(extBox)) {
+      nodeState.externalNodeIds.add(id);
+    }
+  }
+
+  function measureStageCards(stage, stageOrigin, nodeState) {
     const cardEntries = [];
     const cardRects = [];
     for (const card of stage.querySelectorAll('.arch-card')) {
       const r = relRect(card, stageOrigin);
       const id = card.dataset.componentId || '';
-      if (id) {
-        nodeRects.set(id, r);
-        ancestorsOfNode.set(id, collectBoxAncestors(card, stage));
-        const extBox = card.closest('.arch-box[data-kind="EXTERNAL_ZONE"]');
-        if (extBox && stage.contains(extBox)) {
-          externalNodeIds.add(id);
-        }
-      }
+      if (id) registerNodeGeometry(card, id, r, stage, nodeState);
       cardRects.push(r);
       cardEntries.push({ id, stageRect: r });
     }
+    return { cardEntries, cardRects };
+  }
 
+  function recordBoxHeaders(box, cid, stageOrigin, headerRects, headerEntries) {
+    const hdr = box.querySelector(':scope > .arch-box-header');
+    let hr = null;
+    if (hdr) {
+      hr = headerContentRect(hdr, stageOrigin);
+      headerRects.push(hr);
+      headerEntries.push({ id: cid + ':header', stageRect: hr });
+    }
+    const shelfHdr = box.querySelector(':scope > .orphan-shelf > .orphan-shelf-header');
+    if (shelfHdr) {
+      const shr = headerContentRect(shelfHdr, stageOrigin);
+      headerRects.push(shr);
+      headerEntries.push({ id: cid + ':orphan-header', stageRect: shr });
+    }
+    return hr;
+  }
+
+  function measureStageBoxes(stage, stageOrigin, nodeState) {
     const boxEntries = [];
     const boxRects = [];
     const boxTopBands = [];
@@ -1855,28 +1886,10 @@
       const cid = box.dataset.containerId || '';
       boxRects.push(br);
       if (box.dataset.anchorId) {
-        nodeRects.set(box.dataset.anchorId, br);
-        ancestorsOfNode.set(box.dataset.anchorId, collectBoxAncestors(box, stage));
-        const extBox = box.closest('.arch-box[data-kind="EXTERNAL_ZONE"]');
-        if (extBox && stage.contains(extBox)) {
-          externalNodeIds.add(box.dataset.anchorId);
-        }
+        registerNodeGeometry(box, box.dataset.anchorId, br, stage, nodeState);
       }
-      const hdr = box.querySelector(':scope > .arch-box-header');
-      let hr = null;
-      if (hdr) {
-        hr = headerContentRect(hdr, stageOrigin);
-        headerRects.push(hr);
-        headerEntries.push({ id: cid + ':header', stageRect: hr });
-      }
-      const shelfHdr = box.querySelector(':scope > .orphan-shelf > .orphan-shelf-header');
-      if (shelfHdr) {
-        const shr = headerContentRect(shelfHdr, stageOrigin);
-        headerRects.push(shr);
-        headerEntries.push({ id: cid + ':orphan-header', stageRect: shr });
-      }
-      const topBand = { left: br.left, top: br.top, right: br.right, bottom: hr ? hr.bottom : br.top + 14 };
-      boxTopBands.push(topBand);
+      const hr = recordBoxHeaders(box, cid, stageOrigin, headerRects, headerEntries);
+      boxTopBands.push({ left: br.left, top: br.top, right: br.right, bottom: hr ? hr.bottom : br.top + 14 });
       boxEntries.push({ id: cid, kind: box.dataset.kind || '', stageRect: br });
       borderBands.push(
         { left: br.left - 2, top: br.top - 2, right: br.right + 2, bottom: br.top + 2 },
@@ -1885,13 +1898,24 @@
         { left: br.right - 2, top: br.top - 2, right: br.right + 2, bottom: br.bottom + 2 }
       );
     }
+    return { boxEntries, boxRects, boxTopBands, headerEntries, headerRects, borderBands };
+  }
 
+  function measureStageGeometry(stage, stageOrigin) {
+    const nodeState = {
+      ancestorsOfNode: new Map(),
+      externalNodeIds: new Set(),
+      nodeRects: new Map()
+    };
+    const { cardEntries, cardRects } = measureStageCards(stage, stageOrigin, nodeState);
+    const { boxEntries, boxRects, boxTopBands, headerEntries, headerRects, borderBands } =
+      measureStageBoxes(stage, stageOrigin, nodeState);
     const orphanShelfRects = Array.from(stage.querySelectorAll('.orphan-shelf')).map(el => relRect(el, stageOrigin));
 
     return {
-      ancestorsOfNode,
-      externalNodeIds,
-      nodeRects,
+      ancestorsOfNode: nodeState.ancestorsOfNode,
+      externalNodeIds: nodeState.externalNodeIds,
+      nodeRects: nodeState.nodeRects,
       cardEntries,
       cardRects,
       boxEntries,
@@ -2174,6 +2198,16 @@
     return false;
   }
 
+  function isPillInsideCommonProjects(pr, commonProjectBoxes) {
+    if (!commonProjectBoxes?.length) return true;
+    const pcx = (pr.left + pr.right) / 2;
+    const pcy = (pr.top + pr.bottom) / 2;
+    for (const pb of commonProjectBoxes) {
+      if (!pointInsideRect(pcx, pcy, pb, 0)) return false;
+    }
+    return true;
+  }
+
   function isPillClear(pillCtx, pr, owningSeg, nonAncestorBoxes, commonProjectBoxes, opts) {
     const {
       strictBoxes = true,
@@ -2185,13 +2219,7 @@
       headerPad = 3
     } = opts;
     if (pr.left < 4 || pr.top < 4 || pr.right > pillCtx.stageW - 4 || pr.bottom > pillCtx.stageH - 4) return false;
-    if (commonProjectBoxes && commonProjectBoxes.length > 0) {
-      const pcx = (pr.left + pr.right) / 2;
-      const pcy = (pr.top + pr.bottom) / 2;
-      for (const pb of commonProjectBoxes) {
-        if (!pointInsideRect(pcx, pcy, pb, 0)) return false;
-      }
-    }
+    if (!isPillInsideCommonProjects(pr, commonProjectBoxes)) return false;
     if (overlapsAnyRect(pr, pillCtx.cardRects, cardPad)) return false;
     if (overlapsAnyRect(pr, pillCtx.headerRects, headerPad)) return false;
     if (overlapsAnyRect(pr, pillCtx.borderBands, borderPad)) return false;
@@ -2828,7 +2856,7 @@
   }
 
   function paintViewSVG(res) {
-    if (!res || !res.svg) return;
+    if (!res?.svg) return;
     const { svg, viewId, stageW, stageH, finalSegs, verticalSegs, junctions, placedPills, pillFontSize } = res;
     const wStr = stageW.toFixed(1);
     const hStr = stageH.toFixed(1);
@@ -2879,6 +2907,12 @@
     };
   }
 
+  function resolveSVGOrigin(svg, stage, fallbackRect) {
+    if (svg) return svg.getBoundingClientRect();
+    if (stage) return stageContentOrigin(stage);
+    return fallbackRect;
+  }
+
   function measureViewBoxes(sheet) {
     const sr = sheet.getBoundingClientRect();
     const stage = sheet.querySelector('.diagram-stage');
@@ -2900,7 +2934,7 @@
     }
 
     const svg = sheet.querySelector('svg.connector-layer');
-    const svgOrigin = svg ? svg.getBoundingClientRect() : (stage ? stageContentOrigin(stage) : sr);
+    const svgOrigin = resolveSVGOrigin(svg, stage, sr);
     const dx = svgOrigin.left - sr.left;
     const dy = svgOrigin.top - sr.top;
     const labelBoxes = [];

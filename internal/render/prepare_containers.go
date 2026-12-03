@@ -132,34 +132,38 @@ func buildViewParents(containerIDs []string, rawParent map[string]string) map[st
 	return viewParent
 }
 
+const (
+	cycleVisiting uint8 = 1
+	cycleDone     uint8 = 2
+)
+
 func breakParentCycles(containerIDs []string, viewParent map[string]string) {
-	const (
-		unvisited uint8 = 0
-		visiting  uint8 = 1
-		done      uint8 = 2
-	)
 	state := make(map[string]uint8, len(containerIDs))
 	for _, cid := range containerIDs {
-		if state[cid] == done {
+		if state[cid] == cycleDone {
 			continue
 		}
-		var chain []string
-		for cur := cid; cur != ""; cur = viewParent[cur] {
-			if state[cur] == done {
-				break
-			}
-			if state[cur] == visiting {
-				if len(chain) > 0 {
-					viewParent[chain[len(chain)-1]] = ""
-				}
-				break
-			}
-			state[cur] = visiting
-			chain = append(chain, cur)
+		breakCycleFrom(cid, viewParent, state)
+	}
+}
+
+func breakCycleFrom(start string, viewParent map[string]string, state map[string]uint8) {
+	var chain []string
+	for cur := start; cur != ""; cur = viewParent[cur] {
+		if state[cur] == cycleDone {
+			break
 		}
-		for _, id := range chain {
-			state[id] = done
+		if state[cur] == cycleVisiting {
+			if len(chain) > 0 {
+				viewParent[chain[len(chain)-1]] = ""
+			}
+			break
 		}
+		state[cur] = cycleVisiting
+		chain = append(chain, cur)
+	}
+	for _, id := range chain {
+		state[id] = cycleDone
 	}
 }
 
@@ -191,10 +195,18 @@ func buildContainerTree(
 		sortContainersForLayout(childRaw[pid], childRaw, vpcCache)
 	}
 
-	visiting := make(map[string]bool, len(active))
+	builder := containerTreeBuilder{
+		childRaw:        childRaw,
+		viewParent:      viewParent,
+		directCards:     directCards,
+		connectedIDs:    connectedIDs,
+		maxCardsPerLane: maxCardsPerLane,
+		vpcCache:        vpcCache,
+		visiting:        make(map[string]bool, len(active)),
+	}
 	roots := make([]PreparedContainerNode, 0, len(rootsRaw))
 	for _, r := range rootsRaw {
-		roots = append(roots, buildPreparedContainerNode(r, childRaw, viewParent, directCards, connectedIDs, maxCardsPerLane, vpcCache, visiting))
+		roots = append(roots, builder.buildNode(r))
 	}
 	return roots
 }
@@ -238,26 +250,27 @@ func collectContainerHierarchy(
 	return rootsRaw, childRaw
 }
 
-func buildPreparedContainerNode(
-	ct manifest.Container,
-	childRaw map[string][]manifest.Container,
-	viewParent map[string]string,
-	directCards map[string][]PreparedCard,
-	connectedIDs map[string]bool,
-	maxCardsPerLane int,
-	vpcCache map[string]bool,
-	visiting map[string]bool,
-) PreparedContainerNode {
-	visiting[ct.ID] = true
-	rawKids := childRaw[ct.ID]
+type containerTreeBuilder struct {
+	childRaw        map[string][]manifest.Container
+	viewParent      map[string]string
+	directCards     map[string][]PreparedCard
+	connectedIDs    map[string]bool
+	maxCardsPerLane int
+	vpcCache        map[string]bool
+	visiting        map[string]bool
+}
+
+func (b *containerTreeBuilder) buildNode(ct manifest.Container) PreparedContainerNode {
+	b.visiting[ct.ID] = true
+	rawKids := b.childRaw[ct.ID]
 	kids := make([]PreparedContainerNode, 0, len(rawKids))
 	for _, ch := range rawKids {
-		if visiting[ch.ID] {
+		if b.visiting[ch.ID] {
 			continue
 		}
-		kids = append(kids, buildPreparedContainerNode(ch, childRaw, viewParent, directCards, connectedIDs, maxCardsPerLane, vpcCache, visiting))
+		kids = append(kids, b.buildNode(ch))
 	}
-	delete(visiting, ct.ID)
+	delete(b.visiting, ct.ID)
 
 	expLower := strings.ToLower(strings.TrimSpace(ct.Exposure))
 	pill := strings.ReplaceAll(string(ct.Kind), "_", " ")
@@ -268,9 +281,9 @@ func buildPreparedContainerNode(
 	var lanes []PreparedLane
 	var orphans []PreparedCard
 	if len(kids) == 0 {
-		lanes, orphans = groupLeafContainerLanes(directCards[ct.ID], maxCardsPerLane, connectedIDs, ct.Kind != manifest.ContainerExternalZone)
+		lanes, orphans = groupLeafContainerLanes(b.directCards[ct.ID], b.maxCardsPerLane, b.connectedIDs, ct.Kind != manifest.ContainerExternalZone)
 	} else {
-		lanes = groupCardsIntoLanes(directCards[ct.ID], maxCardsPerLane)
+		lanes = groupCardsIntoLanes(b.directCards[ct.ID], b.maxCardsPerLane)
 	}
 
 	node := PreparedContainerNode{
@@ -280,7 +293,7 @@ func buildPreparedContainerNode(
 		Kind:          ct.Kind,
 		KindPill:      pill,
 		ExposureLower: expLower,
-		Depth:         structuralDepth(ct.ID, viewParent),
+		Depth:         structuralDepth(ct.ID, b.viewParent),
 		BackedAnchor:  len(ct.BackedBy) > 0,
 		Badges:        slices.Clone(ct.Badges),
 		DirectLanes:   lanes,
@@ -288,7 +301,7 @@ func buildPreparedContainerNode(
 		OrphanCols:    orphanGridColumnCount(len(orphans)),
 		Children:      kids,
 	}
-	configureContainerLayoutMode(&node, ct, kids, childRaw, vpcCache)
+	configureContainerLayoutMode(&node, ct, kids, b.childRaw, b.vpcCache)
 	return node
 }
 

@@ -298,12 +298,12 @@ func TestRegexesVolumeRefsAndAttributeProjectionFixes(t *testing.T) {
 		"cloudSqlInstance": map[string]any{"instances": []any{"111222333:us-central1:db1"}},
 	})
 	var secK8s, csqlK8s, cmK8s []string
-	extractSingleVolumeRefs(vol, "acme-cicd", projIdx, false, &secK8s, &csqlK8s, &cmK8s)
+	podRefTargets{projID: "acme-cicd", projIdx: projIdx, secretRefs: &secK8s, cloudSQL: &csqlK8s, configMaps: &cmK8s}.extractSingleVolumeRefs(vol)
 	if len(secK8s) != 0 || !slices.Equal(cmK8s, []string{"app-cfg"}) || !slices.Equal(csqlK8s, []string{"//sqladmin.googleapis.com/projects/acme-cicd/instances/db1"}) {
 		t.Errorf("K8s volume refs unexpected: sec=%v cm=%v csql=%v", secK8s, cmK8s, csqlK8s)
 	}
 	var secRun, csqlRun []string
-	extractSingleVolumeRefs(vol, "acme-cicd", projIdx, true, &secRun, &csqlRun, nil)
+	podRefTargets{projID: "acme-cicd", projIdx: projIdx, allowBareSecrets: true, secretRefs: &secRun, cloudSQL: &csqlRun}.extractSingleVolumeRefs(vol)
 	if !slices.Equal(secRun, []string{"//secretmanager.googleapis.com/projects/acme-cicd/secrets/bare-secret"}) {
 		t.Errorf("Cloud Run bare volume secret = %v", secRun)
 	}

@@ -59,7 +59,7 @@ var (
 		"modelarmor.googleapis.com":       true,
 		"cloudtrace.googleapis.com":       true,
 		"logging.googleapis.com":          true,
-		"monitoring.googleapis.com":       true,
+		svcMonitoring:                     true,
 		"secretmanager.googleapis.com":    true,
 		svcCloudKMS:                       true,
 		"dlp.googleapis.com":              true,
@@ -254,7 +254,7 @@ func (st *extractState) runEnrichers(ctx context.Context, clients *Clients) erro
 		monQueried []string
 	)
 	if clients.Monitoring != nil {
-		monQueried = st.enabledProjects(st.monitoringCandidateProjects(), "monitoring.googleapis.com")
+		monQueried = st.enabledProjects(st.monitoringCandidateProjects(), svcMonitoring)
 	}
 
 	g, gctx := errgroup.WithContext(ctx)
@@ -1550,7 +1550,7 @@ func (st *extractState) unmonitoredDataflowProjects(links []*dataflowJobLink, al
 		}
 		seen[dl.projectID] = struct{}{}
 	}
-	return st.enabledProjects(slices.Sorted(maps.Keys(seen)), "monitoring.googleapis.com")
+	return st.enabledProjects(slices.Sorted(maps.Keys(seen)), svcMonitoring)
 }
 
 func (st *extractState) isServiceMaybeEnabled(proj, host string) bool {

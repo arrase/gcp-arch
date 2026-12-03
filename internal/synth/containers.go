@@ -12,8 +12,9 @@ import (
 )
 
 const (
-	orgResourcePrefix    = "organizations/"
-	folderResourcePrefix = "folders/"
+	orgResourcePrefix       = "organizations/"
+	folderResourcePrefix    = "folders/"
+	zoneTitlePublicExposure = "Public Exposure"
 )
 
 type containerBuilder struct {
@@ -435,8 +436,8 @@ func (cb *containerBuilder) placePrimaryResource(r extract.FactResource, reg *ic
 		return cid, exp
 	}
 	projCID := cb.ensureProject(r.ProjectID)
-	if exp := classifyResourceExposure(r, "PRIVATE"); exp == "PUBLIC" {
-		return cb.ensureZone(projCID, manifest.ContainerExposureZone, "PUBLIC", "", "Public Exposure", "", 61), "PUBLIC"
+	if classifyResourceExposure(r, "PRIVATE") == "PUBLIC" {
+		return cb.ensureZone(projCID, manifest.ContainerExposureZone, "PUBLIC", "", zoneTitlePublicExposure, "", 61), "PUBLIC"
 	}
 	return cb.ensureZone(projCID, manifest.ContainerExposureZone, "PRIVATE", "", "Managed Services & Messaging", "", 80), "PRIVATE"
 }
@@ -487,7 +488,7 @@ func (cb *containerBuilder) placeInSubnetZone(subCID string, r extract.FactResou
 	zoneTitle, order := "Private Workloads", 64
 	switch exp {
 	case "PUBLIC":
-		zoneTitle, order = "Public Exposure", 61
+		zoneTitle, order = zoneTitlePublicExposure, 61
 	case "INTERNAL":
 		zoneTitle, order = "Internal Exposure", 63
 	}
@@ -562,7 +563,7 @@ func (cb *containerBuilder) placeVPCScopedResource(r extract.FactResource) (stri
 func (cb *containerBuilder) placeInVPCExposureZone(parentCID string, r extract.FactResource) (string, string, bool) {
 	exp := classifyResourceExposure(r, "PRIVATE")
 	if exp == "PUBLIC" {
-		return cb.ensureZone(parentCID, manifest.ContainerExposureZone, "PUBLIC", "", "Public Exposure", "", 61), "PUBLIC", true
+		return cb.ensureZone(parentCID, manifest.ContainerExposureZone, "PUBLIC", "", zoneTitlePublicExposure, "", 61), "PUBLIC", true
 	}
 	return cb.ensureZone(parentCID, manifest.ContainerExposureZone, "PRIVATE", "", "Private VPC Services", "", 72), "PRIVATE", true
 }
@@ -756,46 +757,55 @@ func (cb *containerBuilder) parentMap() map[string]string {
 	return parentOf
 }
 
+func markContainerAncestors(cid string, parentOf map[string]string, keep map[string]bool) {
+	manifest.WalkContainerAncestors(cid, parentOf, func(id string) bool {
+		if keep[id] {
+			return false
+		}
+		keep[id] = true
+		return true
+	})
+}
+
+func nearestKeptAncestor(cid string, parentOf map[string]string, keep map[string]bool) string {
+	surviving := ""
+	manifest.WalkContainerAncestors(cid, parentOf, func(id string) bool {
+		if keep[id] {
+			surviving = id
+			return false
+		}
+		return true
+	})
+	return surviving
+}
+
+func reparentPrunedTransversals(items []manifest.TransversalItem, parentOf map[string]string, keep map[string]bool) {
+	for i := range items {
+		cid := items[i].OwnerContainerID
+		if cid == "" || keep[cid] {
+			continue
+		}
+		items[i].OwnerContainerID = nearestKeptAncestor(cid, parentOf, keep)
+	}
+}
+
 func (cb *containerBuilder) finalizeContainers(nodes []skeletonNode, transversalItems []manifest.TransversalItem) []manifest.Container {
 	parentOf := cb.parentMap()
 	keep := make(map[string]bool)
-	markWithAncestors := func(cid string) {
-		manifest.WalkContainerAncestors(cid, parentOf, func(id string) bool {
-			if keep[id] {
-				return false
-			}
-			keep[id] = true
-			return true
-		})
-	}
 	for _, n := range nodes {
-		markWithAncestors(n.ContainerID)
+		markContainerAncestors(n.ContainerID, parentOf, keep)
 	}
 	// Never drop a structural resource-backed container (Network, Subnetwork, Cluster)
 	// or a container anchoring folded edges.
 	for _, ct := range cb.containers {
 		if len(ct.BackedBy) > 0 || len(ct.FoldedEdgeIDs) > 0 {
-			markWithAncestors(ct.ID)
+			markContainerAncestors(ct.ID, parentOf, keep)
 		}
 	}
 
 	// Re-parent or clear TransversalItem.OwnerContainerID when its project container was pruned
 	// so ValidateStructure never fails with ErrUnknownTransversalContainer.
-	for i := range transversalItems {
-		cid := transversalItems[i].OwnerContainerID
-		if cid == "" || keep[cid] {
-			continue
-		}
-		surviving := ""
-		manifest.WalkContainerAncestors(cid, parentOf, func(id string) bool {
-			if keep[id] {
-				surviving = id
-				return false
-			}
-			return true
-		})
-		transversalItems[i].OwnerContainerID = surviving
-	}
+	reparentPrunedTransversals(transversalItems, parentOf, keep)
 
 	var out []manifest.Container
 	for _, ct := range cb.containers {

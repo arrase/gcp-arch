@@ -153,7 +153,14 @@ func (g *gkeState) indexK8sWorkload(uri, assetType, clusterURI, ns, projID strin
 	podSpec := getStructField(podTemplate, "spec")
 
 	var csql, cmNames []string
-	extractContainerAndInitRefs(podSpec, projID, projIdx, false, &envRefs, &secRefs, &csql, &cmNames)
+	extractContainerAndInitRefs(podSpec, podRefTargets{
+		projID:     projID,
+		projIdx:    projIdx,
+		envRefs:    &envRefs,
+		secretRefs: &secRefs,
+		cloudSQL:   &csql,
+		configMaps: &cmNames,
+	})
 	for _, u := range csql {
 		appendUnique(&envRefs, u)
 	}
@@ -393,27 +400,23 @@ func mergeK8sWorkload(dst, src *k8sWorkloadMeta) {
 	}
 }
 
+func mergeMissingMapEntries(dst *map[string]string, src map[string]string) {
+	if len(src) == 0 {
+		return
+	}
+	if *dst == nil {
+		*dst = make(map[string]string, len(src))
+	}
+	for k, v := range src {
+		if _, exists := (*dst)[k]; !exists {
+			(*dst)[k] = v
+		}
+	}
+}
+
 func mergeK8sService(dst, src *k8sServiceMeta) {
-	if len(src.selector) > 0 {
-		if dst.selector == nil {
-			dst.selector = make(map[string]string, len(src.selector))
-		}
-		for k, v := range src.selector {
-			if _, exists := dst.selector[k]; !exists {
-				dst.selector[k] = v
-			}
-		}
-	}
-	if len(src.negPorts) > 0 {
-		if dst.negPorts == nil {
-			dst.negPorts = make(map[string]string, len(src.negPorts))
-		}
-		for k, v := range src.negPorts {
-			if _, exists := dst.negPorts[k]; !exists {
-				dst.negPorts[k] = v
-			}
-		}
-	}
+	mergeMissingMapEntries(&dst.selector, src.selector)
+	mergeMissingMapEntries(&dst.negPorts, src.negPorts)
 	for _, ip := range src.lbIPs {
 		appendUnique(&dst.lbIPs, ip)
 	}
@@ -763,6 +766,30 @@ func (st *extractState) linkForwardingRuleL4IP(a *ingestedAsset, lbIPs *gkeLBIPI
 	}
 }
 
+func appendIngressHostsAndPaths(im *k8sIngressMeta, hosts, paths *[]string) {
+	for _, h := range im.hosts {
+		appendUnique(hosts, h)
+	}
+	for _, p := range im.paths {
+		appendUnique(paths, p)
+	}
+}
+
+func (st *extractState) linkForwardingRuleIngressRef(frURI string, ref gkeIngressRef, linkedSvcs map[string]bool) {
+	if len(ref.backends) == 0 {
+		if len(linkedSvcs) == 0 && st.assetsByURI[ref.uri] != nil {
+			st.addEdge(frURI, ref.uri, EdgeK8sIngressBackend, "ingress")
+		}
+		return
+	}
+	for _, be := range ref.backends {
+		if !linkedSvcs[be.svcURI] {
+			linkedSvcs[be.svcURI] = true
+			st.addEdge(frURI, be.svcURI, EdgeK8sIngressBackend, be.detail)
+		}
+	}
+}
+
 func (st *extractState) linkAndCollectForwardingRuleIngresses(
 	a *ingestedAsset,
 	ingressesByFRName map[string][]gkeIngressRef,
@@ -770,30 +797,13 @@ func (st *extractState) linkAndCollectForwardingRuleIngresses(
 	linkedSvcs map[string]bool,
 	hosts, paths *[]string,
 ) {
-	collect := func(im *k8sIngressMeta) {
-		for _, h := range im.hosts {
-			appendUnique(hosts, h)
-		}
-		for _, p := range im.paths {
-			appendUnique(paths, p)
-		}
-	}
 	for _, ref := range ingressesByFRName[a.projectID+"|"+ShortResourceName(a.uri)] {
-		collect(ref.meta)
-		if len(ref.backends) > 0 {
-			for _, be := range ref.backends {
-				if !linkedSvcs[be.svcURI] {
-					linkedSvcs[be.svcURI] = true
-					st.addEdge(a.uri, be.svcURI, EdgeK8sIngressBackend, be.detail)
-				}
-			}
-		} else if len(linkedSvcs) == 0 && st.assetsByURI[ref.uri] != nil {
-			st.addEdge(a.uri, ref.uri, EdgeK8sIngressBackend, "ingress")
-		}
+		appendIngressHostsAndPaths(ref.meta, hosts, paths)
+		st.linkForwardingRuleIngressRef(a.uri, ref, linkedSvcs)
 	}
 	for _, svcURI := range slices.Sorted(maps.Keys(linkedSvcs)) {
 		for _, im := range ingressesBySvc[svcURI] {
-			collect(im)
+			appendIngressHostsAndPaths(im, hosts, paths)
 		}
 	}
 }

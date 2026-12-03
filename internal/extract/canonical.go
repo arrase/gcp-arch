@@ -220,20 +220,32 @@ func normalizeServicePathWithRegion(svc, region, path string) string {
 	case svcCompute:
 		return normalizeComputeLocationsPath(segs, path)
 	case svcContainer:
-		if (segs[2] == "zones" || segs[2] == "regions") && segs[4] == "clusters" {
-			segs[2] = "locations"
-			return strings.Join(segs, "/")
-		}
-	case svcWorkflows:
-		if len(segs) >= 7 && segs[2] == "locations" && segs[4] == "workflows" && segs[6] == "executions" {
-			return strings.Join(segs[:6], "/")
-		}
-	case svcDataform:
-		if len(segs) >= 7 && segs[2] == "locations" && segs[4] == "repositories" && isDataformRepoCollection(segs[6]) {
-			return strings.Join(segs[:6], "/")
-		}
+		return normalizeContainerClusterPath(segs, path)
+	case svcWorkflows, svcDataform:
+		return normalizeTrimmedCollectionPath(svc, segs, path)
 	}
 	return path
+}
+
+func normalizeContainerClusterPath(segs []string, fallback string) string {
+	if (segs[2] == "zones" || segs[2] == "regions") && segs[4] == "clusters" {
+		segs[2] = "locations"
+		return strings.Join(segs, "/")
+	}
+	return fallback
+}
+
+func normalizeTrimmedCollectionPath(svc string, segs []string, fallback string) string {
+	if len(segs) < 7 || segs[2] != "locations" {
+		return fallback
+	}
+	if svc == svcWorkflows && segs[4] == "workflows" && segs[6] == "executions" {
+		return strings.Join(segs[:6], "/")
+	}
+	if svc == svcDataform && segs[4] == "repositories" && isDataformRepoCollection(segs[6]) {
+		return strings.Join(segs[:6], "/")
+	}
+	return fallback
 }
 
 func normalizeCloudRunPath(segs []string, region string) (string, bool) {

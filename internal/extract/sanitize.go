@@ -365,32 +365,12 @@ func resolveVPCConnectorURI(raw, projID, location string, projIdx map[string]str
 }
 
 func normalizeServiceAccountEmail(raw, defaultProject string, projIdx map[string]string) string {
-	s := strings.TrimSpace(raw)
+	s := cleanServiceAccountRef(raw, projIdx)
 	if s == "" {
 		return ""
 	}
-	if strings.Contains(s, "/serviceAccounts/") {
-		s = mapProjectSegments(s, projIdx)
-	}
-	s = stripHTTPURLScheme(s)
-	s = strings.TrimPrefix(s, "//")
-	if rest, ok := strings.CutPrefix(s, "iam.googleapis.com/"); ok {
-		s = stripLeadingAPIVersion(rest, svcIAM)
-	}
-	s = strings.Trim(s, "/")
-
 	defProj := mapProject(strings.TrimSpace(defaultProject), projIdx)
-	proj := defProj
-	explicitProj := ""
-	if rest, ok := strings.CutPrefix(s, prefixProjects); ok {
-		if p, after, found := strings.Cut(rest, "/serviceAccounts/"); found {
-			if p != "" && p != "-" {
-				explicitProj = mapProject(p, projIdx)
-				proj = explicitProj
-			}
-			s = after
-		}
-	}
+	explicitProj, s := splitProjectServiceAccount(s, projIdx)
 	if s == "" {
 		return ""
 	}
@@ -400,13 +380,52 @@ func normalizeServiceAccountEmail(raw, defaultProject string, projIdx map[string
 	if strings.EqualFold(s, "default") {
 		return "default"
 	}
-	if !strings.Contains(s, "/") && !IsAllDigits(s) {
-		if proj != "" && !IsAllDigits(proj) {
-			return s + "@" + proj + ".iam.gserviceaccount.com"
-		}
-		if explicitProj != "" && IsAllDigits(explicitProj) && explicitProj != defProj {
-			return prefixProjects + explicitProj + "/serviceAccounts/" + s
-		}
+	proj := defProj
+	if explicitProj != "" {
+		proj = explicitProj
+	}
+	return formatBareServiceAccount(s, proj, explicitProj, defProj)
+}
+
+func cleanServiceAccountRef(raw string, projIdx map[string]string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.Contains(s, segServiceAccounts) {
+		s = mapProjectSegments(s, projIdx)
+	}
+	s = strings.TrimPrefix(stripHTTPURLScheme(s), "//")
+	if rest, ok := strings.CutPrefix(s, "iam.googleapis.com/"); ok {
+		s = stripLeadingAPIVersion(rest, svcIAM)
+	}
+	return strings.Trim(s, "/")
+}
+
+func splitProjectServiceAccount(s string, projIdx map[string]string) (explicitProj, account string) {
+	rest, ok := strings.CutPrefix(s, prefixProjects)
+	if !ok {
+		return "", s
+	}
+	p, after, found := strings.Cut(rest, segServiceAccounts)
+	if !found {
+		return "", s
+	}
+	if p != "" && p != "-" {
+		explicitProj = mapProject(p, projIdx)
+	}
+	return explicitProj, after
+}
+
+func formatBareServiceAccount(s, proj, explicitProj, defProj string) string {
+	if strings.Contains(s, "/") || IsAllDigits(s) {
+		return s
+	}
+	if proj != "" && !IsAllDigits(proj) {
+		return s + "@" + proj + ".iam.gserviceaccount.com"
+	}
+	if explicitProj != "" && IsAllDigits(explicitProj) && explicitProj != defProj {
+		return prefixProjects + explicitProj + segServiceAccounts + s
 	}
 	return s
 }

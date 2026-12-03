@@ -34,6 +34,15 @@ func NewEvidenceIndex(components []Component, containers []Container, edges []ex
 		transversalURIs: make(map[string]bool),
 		backed:          make(map[string]map[string]bool, len(components)),
 	}
+	x.indexEdges(edges)
+	x.indexComponents(components)
+	for _, ct := range containers {
+		recordBackedURIs(x.containerURIs, ct.BackedBy)
+	}
+	return x
+}
+
+func (x *EvidenceIndex) indexEdges(edges []extract.FactEdge) {
 	for _, fe := range edges {
 		if fe.ID == "" {
 			fe.ID = extract.EdgeID(fe.Kind, fe.FromURI, fe.ToURI, fe.Detail)
@@ -53,6 +62,9 @@ func NewEvidenceIndex(components []Component, containers []Container, edges []ex
 			x.adjByFrom[fe.FromURI] = append(x.adjByFrom[fe.FromURI], fe)
 		}
 	}
+}
+
+func (x *EvidenceIndex) indexComponents(components []Component) {
 	for _, c := range components {
 		set := make(map[string]bool, len(c.BackedBy))
 		for _, br := range c.BackedBy {
@@ -64,14 +76,14 @@ func NewEvidenceIndex(components []Component, containers []Container, edges []ex
 		}
 		x.backed[c.ID] = set
 	}
-	for _, ct := range containers {
-		for _, br := range ct.BackedBy {
-			if br.URI != "" {
-				x.containerURIs[br.URI] = true
-			}
+}
+
+func recordBackedURIs(dst map[string]bool, backed []BackedResource) {
+	for _, br := range backed {
+		if br.URI != "" {
+			dst[br.URI] = true
 		}
 	}
-	return x
 }
 
 // NewEvidenceIndexForManifest indexes components, containers, transversal items, and facts edges
@@ -206,39 +218,64 @@ func (x *EvidenceIndex) ShortestWalkForFlow(from, to string, flowKind FlowKind) 
 	return x.shortestAnyWalk(from, to)
 }
 
+type nonPermBFS struct {
+	idx     *EvidenceIndex
+	from    string
+	to      string
+	queue   []walkState
+	visited map[walkState]bool
+	parent  map[walkState]stateWalkStep
+}
+
+func (b *nonPermBFS) expand(cur walkState) []string {
+	for _, fe := range b.idx.adjByFrom[cur.uri] {
+		if !b.idx.usable(fe, b.from, b.to) {
+			continue
+		}
+		nextHasNonPerm := cur.hasNonPerm || !extract.IsPermissionOnlyEdgeKind(fe.Kind)
+		if b.idx.backed[b.to][fe.ToURI] {
+			if nextHasNonPerm {
+				return reconstructStateWalk(b.parent, cur, fe.ID)
+			}
+			continue
+		}
+		if b.idx.backed[b.from][fe.ToURI] {
+			continue
+		}
+		b.enqueue(cur, walkState{uri: fe.ToURI, hasNonPerm: nextHasNonPerm}, fe.ID)
+	}
+	return nil
+}
+
+func (b *nonPermBFS) enqueue(cur, next walkState, edgeID string) {
+	if b.visited[next] {
+		return
+	}
+	b.visited[next] = true
+	b.parent[next] = stateWalkStep{prev: cur, edgeID: edgeID}
+	b.queue = append(b.queue, next)
+}
+
 func (x *EvidenceIndex) shortestNonPermissionWalk(from, to string) []string {
 	starts := slices.Sorted(maps.Keys(x.backed[from]))
-	queue := make([]walkState, 0, len(starts))
-	visited := make(map[walkState]bool, len(starts))
-	parent := make(map[walkState]stateWalkStep)
+	bfs := &nonPermBFS{
+		idx:     x,
+		from:    from,
+		to:      to,
+		queue:   make([]walkState, 0, len(starts)),
+		visited: make(map[walkState]bool, len(starts)),
+		parent:  make(map[walkState]stateWalkStep),
+	}
 	for _, u := range starts {
 		st := walkState{uri: u}
-		visited[st] = true
-		queue = append(queue, st)
+		bfs.visited[st] = true
+		bfs.queue = append(bfs.queue, st)
 	}
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		for _, fe := range x.adjByFrom[cur.uri] {
-			if !x.usable(fe, from, to) {
-				continue
-			}
-			nextHasNonPerm := cur.hasNonPerm || !extract.IsPermissionOnlyEdgeKind(fe.Kind)
-			if x.backed[to][fe.ToURI] {
-				if nextHasNonPerm {
-					return reconstructStateWalk(parent, cur, fe.ID)
-				}
-				continue
-			}
-			if x.backed[from][fe.ToURI] {
-				continue
-			}
-			next := walkState{uri: fe.ToURI, hasNonPerm: nextHasNonPerm}
-			if !visited[next] {
-				visited[next] = true
-				parent[next] = stateWalkStep{prev: cur, edgeID: fe.ID}
-				queue = append(queue, next)
-			}
+	for len(bfs.queue) > 0 {
+		cur := bfs.queue[0]
+		bfs.queue = bfs.queue[1:]
+		if walk := bfs.expand(cur); len(walk) > 0 {
+			return walk
 		}
 	}
 	return nil

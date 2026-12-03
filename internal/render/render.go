@@ -458,62 +458,83 @@ func writeBufferedPNGs(viewsDir string, pngs map[string][]byte) ([]writtenPNG, [
 	return written, paths, nil
 }
 
-func buildVerifiedViewReports(out *BrowserOutput, written []writtenPNG) []ViewReport {
+type writtenPNGIndex struct {
+	written []writtenPNG
+	byName  map[string]int
+	byPtr   map[*ViewReport]int
+	matched []bool
+}
+
+func newWrittenPNGIndex(written []writtenPNG) *writtenPNGIndex {
 	slices.SortFunc(written, func(a, b writtenPNG) int {
 		return strings.Compare(a.filename, b.filename)
 	})
-	byName := make(map[string]int, len(written))
-	byPtr := make(map[*ViewReport]int, len(written))
+	idx := &writtenPNGIndex{
+		written: written,
+		byName:  make(map[string]int, len(written)),
+		byPtr:   make(map[*ViewReport]int, len(written)),
+		matched: make([]bool, len(written)),
+	}
 	for i, w := range written {
-		byName[w.filename] = i
+		idx.byName[w.filename] = i
 		if w.vr != nil {
-			byPtr[w.vr] = i
+			idx.byPtr[w.vr] = i
 		}
 	}
-	matched := make([]bool, len(written))
+	return idx
+}
 
+func (idx *writtenPNGIndex) verifyReport(origPtr *ViewReport, pos int) ViewReport {
+	wIdx := matchWrittenPNG(origPtr, origPtr.PNGPath, pos, idx.byPtr, idx.byName, idx.matched)
+	nvr := normalizeViewReport(*origPtr)
+	if wIdx >= 0 {
+		idx.matched[wIdx] = true
+		w := idx.written[wIdx]
+		if nvr.PNGPath == "" {
+			nvr.PNGPath = filepath.ToSlash(filepath.Join("views", w.filename))
+		}
+		verifyWrittenPNG(&nvr, w)
+	} else {
+		ValidateViewPNGReport(&nvr, nil)
+	}
+	applyViewDimensionChecks(&nvr)
+	return nvr
+}
+
+func buildUnmatchedWrittenReport(w writtenPNG) ViewReport {
+	var nvr ViewReport
+	if w.vr != nil {
+		nvr = normalizeViewReport(*w.vr)
+		if nvr.PNGPath == "" {
+			nvr.PNGPath = filepath.ToSlash(filepath.Join("views", w.filename))
+		}
+	} else {
+		stem := strings.TrimSuffix(w.filename, filepath.Ext(w.filename))
+		nvr = normalizeViewReport(ViewReport{
+			ID:      stem,
+			Title:   stem,
+			PNGPath: filepath.ToSlash(filepath.Join("views", w.filename)),
+			Status:  "PASS",
+		})
+	}
+	verifyWrittenPNG(&nvr, w)
+	applyViewDimensionChecks(&nvr)
+	return nvr
+}
+
+func buildVerifiedViewReports(out *BrowserOutput, written []writtenPNG) []ViewReport {
+	idx := newWrittenPNGIndex(written)
 	views := make([]ViewReport, 0, max(len(out.Result.ViewReports), len(written)))
 	for i := range out.Result.ViewReports {
-		origPtr := &out.Result.ViewReports[i]
-		wIdx := matchWrittenPNG(origPtr, out.Result.ViewReports[i].PNGPath, i, byPtr, byName, matched)
-		nvr := normalizeViewReport(out.Result.ViewReports[i])
-		if wIdx >= 0 {
-			matched[wIdx] = true
-			w := written[wIdx]
-			if nvr.PNGPath == "" {
-				nvr.PNGPath = filepath.ToSlash(filepath.Join("views", w.filename))
-			}
-			verifyWrittenPNG(&nvr, w)
-		} else {
-			ValidateViewPNGReport(&nvr, nil)
-		}
-		applyViewDimensionChecks(&nvr)
+		nvr := idx.verifyReport(&out.Result.ViewReports[i], i)
 		out.Result.ViewReports[i] = nvr
 		views = append(views, nvr)
 	}
-
-	for i, w := range written {
-		if matched[i] {
+	for i, w := range idx.written {
+		if idx.matched[i] {
 			continue
 		}
-		var nvr ViewReport
-		if w.vr != nil {
-			nvr = normalizeViewReport(*w.vr)
-			if nvr.PNGPath == "" {
-				nvr.PNGPath = filepath.ToSlash(filepath.Join("views", w.filename))
-			}
-		} else {
-			stem := strings.TrimSuffix(w.filename, filepath.Ext(w.filename))
-			nvr = normalizeViewReport(ViewReport{
-				ID:      stem,
-				Title:   stem,
-				PNGPath: filepath.ToSlash(filepath.Join("views", w.filename)),
-				Status:  "PASS",
-			})
-		}
-		verifyWrittenPNG(&nvr, w)
-		applyViewDimensionChecks(&nvr)
-		views = append(views, nvr)
+		views = append(views, buildUnmatchedWrittenReport(w))
 	}
 	return views
 }
