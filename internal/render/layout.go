@@ -373,42 +373,36 @@ func measureWrappedChips(items []string, availW, fs, chipPadX, gapX, gapY float6
 	curX := 0.0
 	curRowH := 0.0
 
-	flushRow := func() {
-		if curRowH <= 0 {
-			return
-		}
-		if totalH > 0 {
-			totalH += gapY
-		}
-		totalH += curRowH
-		curX = 0
-		curRowH = 0
-	}
-
 	for _, txt := range items {
 		singleW := estimateTextWidth(txt, fs, false, mono) + chipPadX
 		if singleW > availW {
-			flushRow()
+			totalH = appendStackedHeight(totalH, gapY, curRowH)
+			curX, curRowH = 0, 0
 			lines := wrapTextLines(txt, max(40.0, availW-chipPadX), fs, false, mono)
-			if totalH > 0 {
-				totalH += gapY
-			}
-			totalH += float64(lines)*fs*1.38 + 6
+			totalH = appendStackedHeight(totalH, gapY, float64(lines)*fs*1.38+6)
 			continue
 		}
 		if curX > 0 && curX+gapX+singleW > availW {
-			flushRow()
+			totalH = appendStackedHeight(totalH, gapY, curRowH)
+			curX, curRowH = 0, 0
 		}
 		if curX > 0 {
 			curX += gapX
 		}
 		curX += singleW
-		if singleLineH > curRowH {
-			curRowH = singleLineH
-		}
+		curRowH = max(curRowH, singleLineH)
 	}
-	flushRow()
-	return totalH
+	return appendStackedHeight(totalH, gapY, curRowH)
+}
+
+func appendStackedHeight(totalH, gapY, rowH float64) float64 {
+	if rowH <= 0 {
+		return totalH
+	}
+	if totalH > 0 {
+		totalH += gapY
+	}
+	return totalH + rowH
 }
 
 func measureOrphanGrid(cards []PreparedCard, cols int, isDense bool) *measuredOrphanGrid {
@@ -585,7 +579,7 @@ func measureContainerBody(mc *measuredContainer) (w, h float64) {
 	switch mc.Node.LayoutMode {
 	case LayoutStackVertical:
 		kidsW, kidsH = measureVerticalStack(mc.Children, boxStackGap)
-	case LayoutSplitTwoColumn:
+	case LayoutSplitTwoColumn, LayoutSplitSideStack:
 		pW, pH := measureHorizontalRow(mc.PrimaryChildren, boxBodyGap)
 		sW, sH := measureVerticalStack(mc.SecondaryChildren, boxStackGap)
 		kidsW, kidsH = combineHorizontal(pW, pH, sW, sH, boxBodyGap)
@@ -599,10 +593,6 @@ func measureContainerBody(mc *measuredContainer) (w, h float64) {
 		} else {
 			kidsH = pH + sH
 		}
-	case LayoutSplitSideStack:
-		pW, pH := measureHorizontalRow(mc.PrimaryChildren, boxBodyGap)
-		sW, sH := measureVerticalStack(mc.SecondaryChildren, boxStackGap)
-		kidsW, kidsH = combineHorizontal(pW, pH, sW, sH, boxBodyGap)
 	default:
 		kidsW, kidsH = measureHorizontalRow(mc.Children, boxBodyGap)
 	}
@@ -621,43 +611,44 @@ func measureDirectLanesBlock(lanes []measuredLane, wrapCols int) (w, h float64) 
 		return 0, 0
 	}
 	if wrapCols <= 0 || len(lanes) <= wrapCols {
-		for i, ml := range lanes {
-			if i > 0 {
-				w += boxBodyGap
-			}
-			w += ml.W
-			if ml.H > h {
-				h = ml.H
-			}
-		}
-		return w, h
+		return measureDirectLanesRow(lanes)
 	}
-	colW := make([]float64, wrapCols)
-	rows := (len(lanes) + wrapCols - 1) / wrapCols
-	rowH := make([]float64, rows)
+	colW, rowH := measureLaneGridDims(lanes, wrapCols)
+	return sumWithGap(colW, boxWrapColGap), sumWithGap(rowH, boxWrapRowGap)
+}
+
+func measureDirectLanesRow(lanes []measuredLane) (w, h float64) {
 	for i, ml := range lanes {
-		c := i % wrapCols
-		r := i / wrapCols
-		if ml.W > colW[c] {
-			colW[c] = ml.W
-		}
-		if ml.H > rowH[r] {
-			rowH[r] = ml.H
-		}
-	}
-	for i, cw := range colW {
 		if i > 0 {
-			w += boxWrapColGap
+			w += boxBodyGap
 		}
-		w += cw
-	}
-	for i, rh := range rowH {
-		if i > 0 {
-			h += boxWrapRowGap
-		}
-		h += rh
+		w += ml.W
+		h = max(h, ml.H)
 	}
 	return w, h
+}
+
+func measureLaneGridDims(lanes []measuredLane, cols int) (colW, rowH []float64) {
+	colW = make([]float64, cols)
+	rowH = make([]float64, (len(lanes)+cols-1)/cols)
+	for i, ml := range lanes {
+		c := i % cols
+		r := i / cols
+		colW[c] = max(colW[c], ml.W)
+		rowH[r] = max(rowH[r], ml.H)
+	}
+	return colW, rowH
+}
+
+func sumWithGap(values []float64, gap float64) float64 {
+	total := 0.0
+	for i, v := range values {
+		if i > 0 {
+			total += gap
+		}
+		total += v
+	}
+	return total
 }
 
 func measureHorizontalRow(kids []*measuredContainer, gap float64) (w, h float64) {
@@ -690,33 +681,27 @@ func measureWrappedRow(kids []*measuredContainer, maxRowW, colGap, rowGap float6
 	curX, curRowH := 0.0, 0.0
 	for _, k := range kids {
 		if curX > 0 && curX+colGap+k.W > maxRowW {
-			if curX > w {
-				w = curX
-			}
-			if h > 0 {
-				h += rowGap
-			}
-			h += curRowH
+			w, h = commitWrappedRow(w, h, curX, curRowH, rowGap)
 			curX, curRowH = 0, 0
 		}
 		if curX > 0 {
 			curX += colGap
 		}
 		curX += k.W
-		if k.H > curRowH {
-			curRowH = k.H
-		}
+		curRowH = max(curRowH, k.H)
 	}
 	if curRowH > 0 {
-		if curX > w {
-			w = curX
-		}
-		if h > 0 {
-			h += rowGap
-		}
-		h += curRowH
+		w, h = commitWrappedRow(w, h, curX, curRowH, rowGap)
 	}
 	return w, h
+}
+
+func commitWrappedRow(w, h, rowW, rowH, rowGap float64) (float64, float64) {
+	w = max(w, rowW)
+	if h > 0 {
+		h += rowGap
+	}
+	return w, h + rowH
 }
 
 func combineHorizontal(w1, h1, w2, h2, gap float64) (float64, float64) {
@@ -767,29 +752,30 @@ func measureContainerHeaderHeight(node PreparedContainerNode, containerW float64
 	rows := 1
 	curX := 0.0
 	for _, iw := range items {
-		if iw > availW {
-			if curX > 0 {
-				rows++
-				curX = 0
-			}
-			extra := int(math.Ceil(iw / availW))
-			rows += max(0, extra-1)
-			curX = availW
-			continue
-		}
-		if curX > 0 && curX+8+iw > availW {
-			rows++
-			curX = iw
-		} else {
-			if curX > 0 {
-				curX += 8
-			}
-			curX += iw
-		}
+		var added int
+		added, curX = advanceHeaderRow(curX, iw, availW, 8)
+		rows += added
 	}
 
 	headerBlock := boxPadTop + float64(rows)*rowH + float64(rows-1)*4 + 9
 	return math.Ceil(headerBlock + boxHeaderGap)
+}
+
+func advanceHeaderRow(curX, iw, availW, gap float64) (addedRows int, nextX float64) {
+	if iw > availW {
+		if curX > 0 {
+			addedRows++
+		}
+		extra := int(math.Ceil(iw / availW))
+		return addedRows + max(0, extra-1), availW
+	}
+	if curX > 0 && curX+gap+iw > availW {
+		return 1, iw
+	}
+	if curX > 0 {
+		curX += gap
+	}
+	return 0, curX + iw
 }
 
 func (vl *viewLayout) placeLane(ml measuredLane, parentID string, relX, relY, absX, absY float64) {
@@ -885,7 +871,15 @@ func (vl *viewLayout) placeContainerBody(mc *measuredContainer, relX, relY, pare
 			secY += pH + boxStackGap
 		}
 		maxRowW := max(pW*1.12, 900.0)
-		vl.placeWrappedRow(mc.SecondaryChildren, pid, curX, secY, parentAbsX, parentAbsY, maxRowW, boxProjectsRowGap, boxStackGap)
+		vl.placeWrappedRow(mc.SecondaryChildren, pid, wrappedRowSpec{
+			relX:       curX,
+			relY:       secY,
+			parentAbsX: parentAbsX,
+			parentAbsY: parentAbsY,
+			maxRowW:    maxRowW,
+			colGap:     boxProjectsRowGap,
+			rowGap:     boxStackGap,
+		})
 	default:
 		vl.placeHorizontalRow(mc.Children, pid, curX, curY, parentAbsX, parentAbsY, boxBodyGap)
 	}
@@ -903,19 +897,8 @@ func (vl *viewLayout) placeDirectLanes(lanes []measuredLane, wrapCols int, paren
 		}
 		return
 	}
-	colW := make([]float64, wrapCols)
-	rows := (len(lanes) + wrapCols - 1) / wrapCols
-	rowH := make([]float64, rows)
-	for i, ml := range lanes {
-		c := i % wrapCols
-		r := i / wrapCols
-		if ml.W > colW[c] {
-			colW[c] = ml.W
-		}
-		if ml.H > rowH[r] {
-			rowH[r] = ml.H
-		}
-	}
+	colW, rowH := measureLaneGridDims(lanes, wrapCols)
+	rows := len(rowH)
 	colX := make([]float64, wrapCols)
 	for c := 1; c < wrapCols; c++ {
 		colX[c] = colX[c-1] + colW[c-1] + boxWrapColGap
@@ -947,16 +930,23 @@ func (vl *viewLayout) placeVerticalStack(kids []*measuredContainer, parentID str
 	}
 }
 
-func (vl *viewLayout) placeWrappedRow(kids []*measuredContainer, parentID string, relX, relY, parentAbsX, parentAbsY, maxRowW, colGap, rowGap float64) {
-	curX, curY, rowH := 0.0, relY, 0.0
+type wrappedRowSpec struct {
+	relX, relY             float64
+	parentAbsX, parentAbsY float64
+	maxRowW                float64
+	colGap, rowGap         float64
+}
+
+func (vl *viewLayout) placeWrappedRow(kids []*measuredContainer, parentID string, spec wrappedRowSpec) {
+	curX, curY, rowH := 0.0, spec.relY, 0.0
 	for _, k := range kids {
-		if curX > 0 && curX+colGap+k.W > maxRowW {
-			curY += rowH + rowGap
+		if curX > 0 && curX+spec.colGap+k.W > spec.maxRowW {
+			curY += rowH + spec.rowGap
 			curX, rowH = 0, 0
 		}
-		x := relX + curX
-		vl.placeContainer(k, parentID, x, curY, parentAbsX+x, parentAbsY+curY)
-		curX += k.W + colGap
+		x := spec.relX + curX
+		vl.placeContainer(k, parentID, x, curY, spec.parentAbsX+x, spec.parentAbsY+curY)
+		curX += k.W + spec.colGap
 		if k.H > rowH {
 			rowH = k.H
 		}
@@ -1037,33 +1027,34 @@ func wrapTextLines(s string, availW, fontSize float64, bold, mono bool) int {
 
 	for _, tok := range tokens {
 		tokW := estimateTextWidth(tok, fontSize, bold, mono)
-		if tokW > availW {
-			if curW > 0 {
-				lines++
-				curW = 0
-			}
-			parts := int(math.Ceil(tokW / availW))
-			lines += max(0, parts-1)
-			rem := math.Mod(tokW, availW)
-			if rem == 0 {
-				curW = availW
-			} else {
-				curW = rem
-			}
-			continue
-		}
-		need := tokW
-		if curW > 0 && !strings.HasSuffix(tok, "_") {
-			need += spaceW
-		}
-		if curW > 0 && curW+need > availW {
-			lines++
-			curW = tokW
-		} else {
-			curW += need
-		}
+		var added int
+		added, curW = advanceWrappedLine(curW, tokW, availW, spaceW, strings.HasSuffix(tok, "_"))
+		lines += added
 	}
 	return lines
+}
+
+func advanceWrappedLine(curW, tokW, availW, spaceW float64, noLeadingSpace bool) (addedLines int, nextW float64) {
+	if tokW > availW {
+		if curW > 0 {
+			addedLines++
+		}
+		parts := int(math.Ceil(tokW / availW))
+		addedLines += max(0, parts-1)
+		rem := math.Mod(tokW, availW)
+		if rem == 0 {
+			return addedLines, availW
+		}
+		return addedLines, rem
+	}
+	need := tokW
+	if curW > 0 && !noLeadingSpace {
+		need += spaceW
+	}
+	if curW > 0 && curW+need > availW {
+		return 1, tokW
+	}
+	return 0, curW + need
 }
 
 // splitWrapTokens splits s on whitespace and after '-' or '_' boundaries so long GCP identifiers

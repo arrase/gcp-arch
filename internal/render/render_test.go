@@ -680,38 +680,48 @@ func verifyDiagramCells(t *testing.T, diag mxDiagram) {
 			t.Fatalf("diagram %q contains duplicate cell ID %q", diag.ID, c.ID)
 		}
 		byID[c.ID] = c
-
-		if strings.Contains(c.Value, "\n") {
-			t.Fatalf("diagram %q cell %q value contains raw newline (breaks draw.io layout)", diag.ID, c.ID)
-		}
-		if strings.Contains(c.Style, "html=1") && c.Edge != "1" && !strings.Contains(c.Style, "nl2Br=0") {
-			t.Fatalf("diagram %q HTML cell %q missing nl2Br=0 in style", diag.ID, c.ID)
-		}
-		for _, match := range dataURIRe.FindAllStringSubmatch(c.Value, -1) {
-			decoded, err := base64.StdEncoding.DecodeString(match[1])
-			if err != nil {
-				t.Fatalf("diagram %q cell %q invalid base64 icon: %v", diag.ID, c.ID, err)
-			}
-			if !strings.Contains(string(decoded), "<svg") {
-				t.Fatalf("diagram %q cell %q decoded data URI is not SVG", diag.ID, c.ID)
-			}
-		}
+		verifyCellContent(t, diag.ID, c)
 	}
 
+	verifyCellReferences(t, diag.ID, cells, byID)
+}
+
+func verifyCellContent(t *testing.T, diagID string, c mxCell) {
+	t.Helper()
+	if strings.Contains(c.Value, "\n") {
+		t.Fatalf("diagram %q cell %q value contains raw newline (breaks draw.io layout)", diagID, c.ID)
+	}
+	if strings.Contains(c.Style, "html=1") && c.Edge != "1" && !strings.Contains(c.Style, "nl2Br=0") {
+		t.Fatalf("diagram %q HTML cell %q missing nl2Br=0 in style", diagID, c.ID)
+	}
+	for _, match := range dataURIRe.FindAllStringSubmatch(c.Value, -1) {
+		decoded, err := base64.StdEncoding.DecodeString(match[1])
+		if err != nil {
+			t.Fatalf("diagram %q cell %q invalid base64 icon: %v", diagID, c.ID, err)
+		}
+		if !strings.Contains(string(decoded), "<svg") {
+			t.Fatalf("diagram %q cell %q decoded data URI is not SVG", diagID, c.ID)
+		}
+	}
+}
+
+func verifyCellReferences(t *testing.T, diagID string, cells []mxCell, byID map[string]mxCell) {
+	t.Helper()
 	for _, c := range cells {
 		if c.ID == "0" {
 			continue
 		}
 		if _, ok := byID[c.Parent]; !ok {
-			t.Fatalf("diagram %q cell %q references missing parent %q", diag.ID, c.ID, c.Parent)
+			t.Fatalf("diagram %q cell %q references missing parent %q", diagID, c.ID, c.Parent)
 		}
-		if c.Edge == "1" {
-			if _, ok := byID[c.Source]; !ok {
-				t.Fatalf("diagram %q edge %q references missing source %q", diag.ID, c.ID, c.Source)
-			}
-			if _, ok := byID[c.Target]; !ok {
-				t.Fatalf("diagram %q edge %q references missing target %q", diag.ID, c.ID, c.Target)
-			}
+		if c.Edge != "1" {
+			continue
+		}
+		if _, ok := byID[c.Source]; !ok {
+			t.Fatalf("diagram %q edge %q references missing source %q", diagID, c.ID, c.Source)
+		}
+		if _, ok := byID[c.Target]; !ok {
+			t.Fatalf("diagram %q edge %q references missing target %q", diagID, c.ID, c.Target)
 		}
 	}
 }
@@ -720,104 +730,120 @@ func verifyViewLayoutAndRouting(t *testing.T, v PreparedView) {
 	t.Helper()
 	vl := layoutView(v)
 
-	// 1. Every container and card lies inside its parent (below container header) and inside the stage.
+	verifyLayoutContainment(t, v.ID, vl)
+	verifyLayoutNoOverlaps(t, v.ID, vl)
+	verifyRoutedEdges(t, v.ID, vl)
+
+	if ar := vl.CanvasW / max(vl.CanvasH, 1.0); len(vl.Cards) >= 4 && ar > 2.85 {
+		t.Errorf("view %q overly panoramic aspect ratio %.2fx (%.0fx%.0f)", v.ID, ar, vl.CanvasW, vl.CanvasH)
+	}
+}
+
+func verifyLayoutContainment(t *testing.T, viewID string, vl viewLayout) {
+	t.Helper()
 	for _, ct := range vl.Containers {
 		if !vl.StageRect.contains(ct.Abs) {
-			t.Fatalf("view %q container %q %+v exceeds stage %+v", v.ID, ct.Node.ID, ct.Abs, vl.StageRect)
+			t.Fatalf("view %q container %q %+v exceeds stage %+v", viewID, ct.Node.ID, ct.Abs, vl.StageRect)
 		}
-		if ct.ParentID != "" {
-			parentAbs := vl.ContAbs[ct.ParentID]
-			if !parentAbs.contains(ct.Abs) {
-				t.Fatalf("view %q container %q %+v exceeds parent %q %+v", v.ID, ct.Node.ID, ct.Abs, ct.ParentID, parentAbs)
-			}
+		if ct.ParentID != "" && !vl.ContAbs[ct.ParentID].contains(ct.Abs) {
+			t.Fatalf("view %q container %q %+v exceeds parent %q %+v", viewID, ct.Node.ID, ct.Abs, ct.ParentID, vl.ContAbs[ct.ParentID])
 		}
 	}
 	for _, c := range vl.Cards {
 		if !vl.StageRect.contains(c.Abs) {
-			t.Fatalf("view %q card %q %+v exceeds stage %+v", v.ID, c.Card.ComponentID, c.Abs, vl.StageRect)
+			t.Fatalf("view %q card %q %+v exceeds stage %+v", viewID, c.Card.ComponentID, c.Abs, vl.StageRect)
 		}
-		if c.ParentID != "" {
-			parentAbs := vl.ContAbs[c.ParentID]
-			if !parentAbs.contains(c.Abs) {
-				t.Fatalf("view %q card %q %+v exceeds parent %q %+v", v.ID, c.Card.ComponentID, c.Abs, c.ParentID, parentAbs)
-			}
+		if c.ParentID != "" && !vl.ContAbs[c.ParentID].contains(c.Abs) {
+			t.Fatalf("view %q card %q %+v exceeds parent %q %+v", viewID, c.Card.ComponentID, c.Abs, c.ParentID, vl.ContAbs[c.ParentID])
 		}
 	}
+}
 
-	// 2. Zero pairwise overlap between any two cards.
+func verifyLayoutNoOverlaps(t *testing.T, viewID string, vl viewLayout) {
+	t.Helper()
 	for i := range vl.Cards {
 		for j := i + 1; j < len(vl.Cards); j++ {
 			if vl.Cards[i].Abs.intersects(vl.Cards[j].Abs) {
 				t.Fatalf("view %q cards %q and %q overlap: %+v vs %+v",
-					v.ID, vl.Cards[i].Card.ComponentID, vl.Cards[j].Card.ComponentID, vl.Cards[i].Abs, vl.Cards[j].Abs)
+					viewID, vl.Cards[i].Card.ComponentID, vl.Cards[j].Card.ComponentID, vl.Cards[i].Abs, vl.Cards[j].Abs)
 			}
 		}
 	}
-
-	// 3. Zero pairwise overlap between sibling containers sharing the same parent.
 	for i := range vl.Containers {
 		for j := i + 1; j < len(vl.Containers); j++ {
 			if vl.Containers[i].ParentID == vl.Containers[j].ParentID && vl.Containers[i].Abs.intersects(vl.Containers[j].Abs) {
 				t.Fatalf("view %q sibling containers %q and %q overlap: %+v vs %+v",
-					v.ID, vl.Containers[i].Node.ID, vl.Containers[j].Node.ID, vl.Containers[i].Abs, vl.Containers[j].Abs)
+					viewID, vl.Containers[i].Node.ID, vl.Containers[j].Node.ID, vl.Containers[i].Abs, vl.Containers[j].Abs)
 			}
 		}
 	}
+}
 
-	// 4. Route edges and verify orthogonal segments, zero crossings through unrelated cards,
-	// and non-overlapping label pills.
+func verifyRoutedEdges(t *testing.T, viewID string, vl viewLayout) {
+	t.Helper()
 	edges := routeViewEdges(vl)
 	placedPills := make([]rect, 0, len(edges))
 	for _, re := range edges {
-		if re.ExitX < 0 || re.ExitX > 1 || re.ExitY < 0 || re.ExitY > 1 || re.EntryX < 0 || re.EntryX > 1 || re.EntryY < 0 || re.EntryY > 1 {
-			t.Fatalf("view %q edge %s->%s has out-of-range ports", v.ID, re.Edge.From, re.Edge.To)
-		}
-		poly := make([]point, 0, len(re.AbsPoints)+2)
-		poly = append(poly, re.SrcPort)
-		poly = append(poly, re.AbsPoints...)
-		poly = append(poly, re.DstPort)
-		for k := 0; k+1 < len(poly); k++ {
-			a, b := poly[k], poly[k+1]
-			if math.Abs(a.X-b.X) > 0.5 && math.Abs(a.Y-b.Y) > 0.5 {
-				t.Fatalf("view %q edge %s->%s non-orthogonal segment %+v -> %+v", v.ID, re.Edge.From, re.Edge.To, a, b)
-			}
-			for _, card := range vl.Cards {
-				cid := card.Card.ComponentID
-				if cid == re.Edge.From || cid == re.Edge.To {
-					continue
-				}
-				if segmentIntersectsRectInterior(a, b, card.Abs) {
-					t.Fatalf("view %q edge %s->%s segment %+v->%+v crosses unrelated card %q %+v",
-						v.ID, re.Edge.From, re.Edge.To, a, b, cid, card.Abs)
-				}
-			}
-		}
+		verifyEdgePolyline(t, viewID, re, vl.Cards)
 		if re.HasLabel {
-			for _, card := range vl.Cards {
-				if re.LabelRect.intersects(card.Abs) {
-					t.Errorf("view %q edge %s->%s label %q %+v overlaps card %q %+v",
-						v.ID, re.Edge.From, re.Edge.To, re.Edge.Verb, re.LabelRect, card.Card.ComponentID, card.Abs)
-				}
-			}
-			for _, ct := range vl.Containers {
-				hdr := rect{X: ct.Abs.X, Y: ct.Abs.Y, W: ct.Abs.W, H: ct.HeaderH}
-				if re.LabelRect.intersects(hdr) {
-					t.Errorf("view %q edge %s->%s label %q %+v overlaps container header %q %+v",
-						v.ID, re.Edge.From, re.Edge.To, re.Edge.Verb, re.LabelRect, ct.Node.ID, hdr)
-				}
-			}
-			for _, prev := range placedPills {
-				if re.LabelRect.intersects(prev) {
-					t.Errorf("view %q edge %s->%s label %q %+v overlaps another pill %+v",
-						v.ID, re.Edge.From, re.Edge.To, re.Edge.Verb, re.LabelRect, prev)
-				}
-			}
+			verifyEdgeLabelPlacement(t, viewID, re, vl, placedPills)
 			placedPills = append(placedPills, re.LabelRect)
 		}
 	}
+}
 
-	if ar := vl.CanvasW / max(vl.CanvasH, 1.0); len(vl.Cards) >= 4 && ar > 2.85 {
-		t.Errorf("view %q overly panoramic aspect ratio %.2fx (%.0fx%.0f)", v.ID, ar, vl.CanvasW, vl.CanvasH)
+func verifyEdgePolyline(t *testing.T, viewID string, re routedEdge, cards []laidOutCard) {
+	t.Helper()
+	if re.ExitX < 0 || re.ExitX > 1 || re.ExitY < 0 || re.ExitY > 1 || re.EntryX < 0 || re.EntryX > 1 || re.EntryY < 0 || re.EntryY > 1 {
+		t.Fatalf("view %q edge %s->%s has out-of-range ports", viewID, re.Edge.From, re.Edge.To)
+	}
+	poly := make([]point, 0, len(re.AbsPoints)+2)
+	poly = append(poly, re.SrcPort)
+	poly = append(poly, re.AbsPoints...)
+	poly = append(poly, re.DstPort)
+	for k := 0; k+1 < len(poly); k++ {
+		a, b := poly[k], poly[k+1]
+		if math.Abs(a.X-b.X) > 0.5 && math.Abs(a.Y-b.Y) > 0.5 {
+			t.Fatalf("view %q edge %s->%s non-orthogonal segment %+v -> %+v", viewID, re.Edge.From, re.Edge.To, a, b)
+		}
+		verifySegmentClearsCards(t, viewID, re.Edge, a, b, cards)
+	}
+}
+
+func verifySegmentClearsCards(t *testing.T, viewID string, edge RoutingEdge, a, b point, cards []laidOutCard) {
+	t.Helper()
+	for _, card := range cards {
+		cid := card.Card.ComponentID
+		if cid == edge.From || cid == edge.To {
+			continue
+		}
+		if segmentIntersectsRectInterior(a, b, card.Abs) {
+			t.Fatalf("view %q edge %s->%s segment %+v->%+v crosses unrelated card %q %+v",
+				viewID, edge.From, edge.To, a, b, cid, card.Abs)
+		}
+	}
+}
+
+func verifyEdgeLabelPlacement(t *testing.T, viewID string, re routedEdge, vl viewLayout, placedPills []rect) {
+	t.Helper()
+	for _, card := range vl.Cards {
+		if re.LabelRect.intersects(card.Abs) {
+			t.Errorf("view %q edge %s->%s label %q %+v overlaps card %q %+v",
+				viewID, re.Edge.From, re.Edge.To, re.Edge.Verb, re.LabelRect, card.Card.ComponentID, card.Abs)
+		}
+	}
+	for _, ct := range vl.Containers {
+		hdr := rect{X: ct.Abs.X, Y: ct.Abs.Y, W: ct.Abs.W, H: ct.HeaderH}
+		if re.LabelRect.intersects(hdr) {
+			t.Errorf("view %q edge %s->%s label %q %+v overlaps container header %q %+v",
+				viewID, re.Edge.From, re.Edge.To, re.Edge.Verb, re.LabelRect, ct.Node.ID, hdr)
+		}
+	}
+	for _, prev := range placedPills {
+		if re.LabelRect.intersects(prev) {
+			t.Errorf("view %q edge %s->%s label %q %+v overlaps another pill %+v",
+				viewID, re.Edge.From, re.Edge.To, re.Edge.Verb, re.LabelRect, prev)
+		}
 	}
 }
 

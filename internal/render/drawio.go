@@ -11,6 +11,21 @@ import (
 	"github.com/arrase/gcp-arch/internal/manifest"
 )
 
+const (
+	colorSlate50   = "#f8fafc"
+	colorSlate100  = "#f1f5f9"
+	colorSlate300  = "#cbd5e1"
+	colorSlate600  = "#475569"
+	colorSlate800  = "#1e293b"
+	colorIndigo500 = "#6366f1"
+	colorBlue600   = "#2563eb"
+	colorSky600    = "#0284c7"
+	colorCyan600   = "#0891b2"
+	colorViolet600 = "#7c3aed"
+	colorAmber600  = "#d97706"
+	colorTeal600   = "#0d9488"
+)
+
 type mxFile struct {
 	XMLName  xml.Name    `xml:"mxfile"`
 	Host     string      `xml:"host,attr"`
@@ -192,7 +207,7 @@ func buildViewDiagram(vl viewLayout, edges []routedEdge, reg *icons.Registry, us
 			PageHeight: formatFloat(vl.CanvasH),
 			Math:       "0",
 			Shadow:     "0",
-			Background: "#f8fafc",
+			Background: colorSlate50,
 			Root:       mxRoot{Cells: cells},
 		},
 	}
@@ -324,66 +339,82 @@ func buildCardHTML(c PreparedCard, isDense bool, reg *icons.Registry) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, `<div style="box-sizing:border-box;width:100%%;height:100%%;padding:9px 11px;border-left:4px solid %s;border-radius:7px;font-family:Inter,Helvetica,Arial,sans-serif;text-align:left;display:flex;flex-direction:column;gap:7px;">`, roleAccentColor(c.RoleTag))
 
-	// Header row: icon + title + subtitle
-	b.WriteString(`<div style="display:flex;align-items:flex-start;gap:9px;">`)
-	fmt.Fprintf(&b, `<img src="%s" style="width:22px;height:22px;object-fit:contain;flex-shrink:0;margin-top:1px;"/>`, reg.DataURI(c.IconKey))
-	b.WriteString(`<div style="min-width:0;flex:1;display:flex;flex-direction:column;gap:2px;">`)
-	fmt.Fprintf(&b, `<div style="font-size:%s;font-weight:700;color:#0f172a;line-height:1.25;overflow-wrap:break-word;word-break:normal;">%s</div>`, titleFS, formatBreakableHTML(c.Title))
-	if c.Subtitle != "" {
-		fmt.Fprintf(&b, `<div style="font-size:%s;font-weight:500;color:#475569;line-height:1.25;overflow-wrap:anywhere;">%s</div>`, subFS, html.EscapeString(c.Subtitle))
-	}
-	b.WriteString(`</div></div>`)
-
-	// Folded cohort members box or single raw resource name
-	if len(c.Members) > 1 {
-		b.WriteString(`<div style="display:flex;flex-direction:column;gap:4px;background:#eef2ff;border:1px solid #c7d2fe;border-radius:5px;padding:5px 6px;">`)
-		fmt.Fprintf(&b, `<div style="font-size:9px;font-weight:700;color:#3730a3;text-transform:uppercase;letter-spacing:0.04em;">%d resources</div>`, len(c.Members))
-		b.WriteString(`<div style="display:flex;flex-wrap:wrap;gap:3px;">`)
-		for _, m := range c.Members {
-			fmt.Fprintf(&b, `<span style="font-family:JetBrains Mono,monospace;font-size:%s;font-weight:500;color:#1e1b4b;background:#ffffff;border:1px solid #c7d2fe;border-radius:3px;padding:1px 4px;line-height:1.25;overflow-wrap:anywhere;max-width:100%%;">%s</span>`, chipFS, html.EscapeString(m))
-		}
-		b.WriteString(`</div></div>`)
-	} else if c.RawName != "" {
-		fmt.Fprintf(&b, `<div style="font-family:JetBrains Mono,monospace;font-size:%s;color:#334155;background:#f8fafc;border:1px solid #e2e8f0;border-radius:4px;padding:3px 6px;line-height:1.3;overflow-wrap:break-word;word-break:normal;">%s</div>`, rawFS, formatBreakableHTML(c.RawName))
-	}
-
-	// Inline metadata key/value rows
-	if len(c.InlineMeta) > 0 {
-		b.WriteString(`<div style="border-top:1px solid #f1f5f9;padding-top:4px;display:flex;flex-direction:column;gap:2px;">`)
-		for _, row := range c.InlineMeta {
-			b.WriteString(`<div style="display:flex;justify-content:space-between;align-items:baseline;gap:6px;font-size:9px;line-height:1.25;">`)
-			fmt.Fprintf(&b, `<span style="color:#64748b;font-weight:500;flex-shrink:0;">%s</span>`, html.EscapeString(row.Label))
-			fmt.Fprintf(&b, `<span style="font-family:JetBrains Mono,monospace;font-size:9px;color:#334155;text-align:right;min-width:0;overflow-wrap:anywhere;">%s</span>`, html.EscapeString(row.Value))
-			b.WriteString(`</div>`)
-		}
-		b.WriteString(`</div>`)
-	}
-
-	// Color-coded badge chips
-	if len(c.Badges) > 0 {
-		b.WriteString(`<div style="display:flex;flex-wrap:wrap;gap:4px;">`)
-		for _, badge := range c.Badges {
-			bt := badgeStyleTheme(badge.Kind)
-			fmt.Fprintf(&b, `<span style="font-family:JetBrains Mono,monospace;font-size:%s;font-weight:500;padding:2px 5px;border-radius:4px;line-height:1.25;overflow-wrap:anywhere;max-width:100%%;background:%s;color:%s;border:1px solid %s;">%s</span>`, chipFS, bt.BG, bt.Color, bt.Border, html.EscapeString(badge.Label))
-		}
-		b.WriteString(`</div>`)
-	}
-
-	// Off-page reference pills
-	if len(c.OffPageRefs) > 0 {
-		b.WriteString(`<div style="display:flex;flex-wrap:wrap;gap:4px;">`)
-		for _, ref := range c.OffPageRefs {
-			arrow := "&rarr;"
-			if ref.Direction == "IN" {
-				arrow = "&larr;"
-			}
-			fmt.Fprintf(&b, `<span style="display:inline-block;font-size:8.5px;font-weight:600;line-height:1.25;color:#1d4ed8;background:#eff6ff;border:1px solid #bfdbfe;border-radius:999px;padding:1px 6px;max-width:100%%;overflow-wrap:anywhere;">%s %s</span>`, arrow, html.EscapeString(ref.Label))
-		}
-		b.WriteString(`</div>`)
-	}
+	writeCardHeaderHTML(&b, c, reg, titleFS, subFS)
+	writeCardMembersHTML(&b, c, rawFS, chipFS)
+	writeCardInlineMetaHTML(&b, c.InlineMeta)
+	writeCardBadgesHTML(&b, c.Badges, chipFS)
+	writeCardOffPageRefsHTML(&b, c.OffPageRefs)
 
 	b.WriteString(`</div>`)
 	return b.String()
+}
+
+func writeCardHeaderHTML(b *strings.Builder, c PreparedCard, reg *icons.Registry, titleFS, subFS string) {
+	b.WriteString(`<div style="display:flex;align-items:flex-start;gap:9px;">`)
+	fmt.Fprintf(b, `<img src="%s" style="width:22px;height:22px;object-fit:contain;flex-shrink:0;margin-top:1px;"/>`, reg.DataURI(c.IconKey))
+	b.WriteString(`<div style="min-width:0;flex:1;display:flex;flex-direction:column;gap:2px;">`)
+	fmt.Fprintf(b, `<div style="font-size:%s;font-weight:700;color:#0f172a;line-height:1.25;overflow-wrap:break-word;word-break:normal;">%s</div>`, titleFS, formatBreakableHTML(c.Title))
+	if c.Subtitle != "" {
+		fmt.Fprintf(b, `<div style="font-size:%s;font-weight:500;color:#475569;line-height:1.25;overflow-wrap:anywhere;">%s</div>`, subFS, html.EscapeString(c.Subtitle))
+	}
+	b.WriteString(`</div></div>`)
+}
+
+func writeCardMembersHTML(b *strings.Builder, c PreparedCard, rawFS, chipFS string) {
+	if len(c.Members) > 1 {
+		b.WriteString(`<div style="display:flex;flex-direction:column;gap:4px;background:#eef2ff;border:1px solid #c7d2fe;border-radius:5px;padding:5px 6px;">`)
+		fmt.Fprintf(b, `<div style="font-size:9px;font-weight:700;color:#3730a3;text-transform:uppercase;letter-spacing:0.04em;">%d resources</div>`, len(c.Members))
+		b.WriteString(`<div style="display:flex;flex-wrap:wrap;gap:3px;">`)
+		for _, m := range c.Members {
+			fmt.Fprintf(b, `<span style="font-family:JetBrains Mono,monospace;font-size:%s;font-weight:500;color:#1e1b4b;background:#ffffff;border:1px solid #c7d2fe;border-radius:3px;padding:1px 4px;line-height:1.25;overflow-wrap:anywhere;max-width:100%%;">%s</span>`, chipFS, html.EscapeString(m))
+		}
+		b.WriteString(`</div></div>`)
+		return
+	}
+	if c.RawName != "" {
+		fmt.Fprintf(b, `<div style="font-family:JetBrains Mono,monospace;font-size:%s;color:#334155;background:#f8fafc;border:1px solid #e2e8f0;border-radius:4px;padding:3px 6px;line-height:1.3;overflow-wrap:break-word;word-break:normal;">%s</div>`, rawFS, formatBreakableHTML(c.RawName))
+	}
+}
+
+func writeCardInlineMetaHTML(b *strings.Builder, meta []manifest.InlineMeta) {
+	if len(meta) == 0 {
+		return
+	}
+	b.WriteString(`<div style="border-top:1px solid #f1f5f9;padding-top:4px;display:flex;flex-direction:column;gap:2px;">`)
+	for _, row := range meta {
+		b.WriteString(`<div style="display:flex;justify-content:space-between;align-items:baseline;gap:6px;font-size:9px;line-height:1.25;">`)
+		fmt.Fprintf(b, `<span style="color:#64748b;font-weight:500;flex-shrink:0;">%s</span>`, html.EscapeString(row.Label))
+		fmt.Fprintf(b, `<span style="font-family:JetBrains Mono,monospace;font-size:9px;color:#334155;text-align:right;min-width:0;overflow-wrap:anywhere;">%s</span>`, html.EscapeString(row.Value))
+		b.WriteString(`</div>`)
+	}
+	b.WriteString(`</div>`)
+}
+
+func writeCardBadgesHTML(b *strings.Builder, badges []manifest.ComponentBadge, chipFS string) {
+	if len(badges) == 0 {
+		return
+	}
+	b.WriteString(`<div style="display:flex;flex-wrap:wrap;gap:4px;">`)
+	for _, badge := range badges {
+		bt := badgeStyleTheme(badge.Kind)
+		fmt.Fprintf(b, `<span style="font-family:JetBrains Mono,monospace;font-size:%s;font-weight:500;padding:2px 5px;border-radius:4px;line-height:1.25;overflow-wrap:anywhere;max-width:100%%;background:%s;color:%s;border:1px solid %s;">%s</span>`, chipFS, bt.BG, bt.Color, bt.Border, html.EscapeString(badge.Label))
+	}
+	b.WriteString(`</div>`)
+}
+
+func writeCardOffPageRefsHTML(b *strings.Builder, refs []manifest.OffPageRef) {
+	if len(refs) == 0 {
+		return
+	}
+	b.WriteString(`<div style="display:flex;flex-wrap:wrap;gap:4px;">`)
+	for _, ref := range refs {
+		arrow := "&rarr;"
+		if ref.Direction == "IN" {
+			arrow = "&larr;"
+		}
+		fmt.Fprintf(b, `<span style="display:inline-block;font-size:8.5px;font-weight:600;line-height:1.25;color:#1d4ed8;background:#eff6ff;border:1px solid #bfdbfe;border-radius:999px;padding:1px 6px;max-width:100%%;overflow-wrap:anywhere;">%s %s</span>`, arrow, html.EscapeString(ref.Label))
+	}
+	b.WriteString(`</div>`)
 }
 
 func buildEdgeCells(idx int, re routedEdge, cardSet map[string]bool) (mxCell, *mxCell) {
@@ -487,119 +518,123 @@ func nodeCellID(id string, cardSet map[string]bool) string {
 func containerStyleTheme(kind manifest.ContainerKind, exposure string) containerTheme {
 	switch kind {
 	case manifest.ContainerOrg:
-		return containerTheme{Fill: "#f1f5f9", Stroke: "#475569", StrokeWidth: "2", PillBG: "#1e293b"}
+		return containerTheme{Fill: colorSlate100, Stroke: colorSlate600, StrokeWidth: "2", PillBG: colorSlate800}
 	case manifest.ContainerFolder:
-		return containerTheme{Fill: "#eef2ff", Stroke: "#6366f1", StrokeWidth: "1.5", Dashed: true, PillBG: "#4f46e5"}
+		return containerTheme{Fill: "#eef2ff", Stroke: colorIndigo500, StrokeWidth: "1.5", Dashed: true, PillBG: "#4f46e5"}
 	case manifest.ContainerProject:
-		return containerTheme{Fill: "#eff6ff", Stroke: "#3b82f6", StrokeWidth: "1.5", PillBG: "#2563eb"}
+		return containerTheme{Fill: "#eff6ff", Stroke: "#3b82f6", StrokeWidth: "1.5", PillBG: colorBlue600}
 	case manifest.ContainerVPC:
-		return containerTheme{Fill: "#f0f9ff", Stroke: "#0284c7", StrokeWidth: "2", PillBG: "#0369a1"}
+		return containerTheme{Fill: "#f0f9ff", Stroke: colorSky600, StrokeWidth: "2", PillBG: "#0369a1"}
 	case manifest.ContainerSharedHub:
-		return containerTheme{Fill: "#ecfeff", Stroke: "#0891b2", StrokeWidth: "2", PillBG: "#0e7490"}
+		return containerTheme{Fill: "#ecfeff", Stroke: colorCyan600, StrokeWidth: "2", PillBG: "#0e7490"}
 	case manifest.ContainerRegion:
-		return containerTheme{Fill: "#ffffff", Stroke: "#94a3b8", StrokeWidth: "1.5", PillBG: "#1e293b"}
+		return containerTheme{Fill: "#ffffff", Stroke: "#94a3b8", StrokeWidth: "1.5", PillBG: colorSlate800}
 	case manifest.ContainerGKECluster:
-		return containerTheme{Fill: "#eff6ff", Stroke: "#2563eb", StrokeWidth: "1.5", PillBG: "#1d4ed8"}
+		return containerTheme{Fill: "#eff6ff", Stroke: colorBlue600, StrokeWidth: "1.5", PillBG: "#1d4ed8"}
 	case manifest.ContainerPSAZone:
-		return containerTheme{Fill: "#f5f3ff", Stroke: "#7c3aed", StrokeWidth: "1.5", Dashed: true, PillBG: "#6d28d9"}
+		return containerTheme{Fill: "#f5f3ff", Stroke: colorViolet600, StrokeWidth: "1.5", Dashed: true, PillBG: "#6d28d9"}
 	case manifest.ContainerHybridZone:
-		return containerTheme{Fill: "#ecfeff", Stroke: "#0891b2", StrokeWidth: "1.5", Dashed: true, PillBG: "#0e7490"}
+		return containerTheme{Fill: "#ecfeff", Stroke: colorCyan600, StrokeWidth: "1.5", Dashed: true, PillBG: "#0e7490"}
 	case manifest.ContainerExternalZone:
-		return containerTheme{Fill: "#f1f5f9", Stroke: "#64748b", StrokeWidth: "1.5", Dashed: true, PillBG: "#1e293b"}
+		return containerTheme{Fill: colorSlate100, Stroke: "#64748b", StrokeWidth: "1.5", Dashed: true, PillBG: colorSlate800}
 	case manifest.ContainerSubnet, manifest.ContainerExposureZone:
 		if exposure == "public" {
-			return containerTheme{Fill: "#fffbeb", Stroke: "#d97706", StrokeWidth: "1.5", PillBG: "#b45309"}
+			return containerTheme{Fill: "#fffbeb", Stroke: colorAmber600, StrokeWidth: "1.5", PillBG: "#b45309"}
 		}
 		if exposure == "private" || exposure == "internal" {
 			return containerTheme{Fill: "#ecfdf5", Stroke: "#059669", StrokeWidth: "1.5", PillBG: "#047857"}
 		}
-		return containerTheme{Fill: "#f8fafc", Stroke: "#cbd5e1", StrokeWidth: "1.5", PillBG: "#1e293b"}
+		return containerTheme{Fill: colorSlate50, Stroke: colorSlate300, StrokeWidth: "1.5", PillBG: colorSlate800}
 	default:
-		return containerTheme{Fill: "#f8fafc", Stroke: "#cbd5e1", StrokeWidth: "1.5", PillBG: "#1e293b"}
+		return containerTheme{Fill: colorSlate50, Stroke: colorSlate300, StrokeWidth: "1.5", PillBG: colorSlate800}
 	}
 }
 
 func roleAccentColor(role string) string {
 	switch role {
 	case "ingress":
-		return "#2563eb"
+		return colorBlue600
 	case "compute":
-		return "#0284c7"
+		return colorSky600
 	case "async":
-		return "#6366f1"
+		return colorIndigo500
 	case "retry":
-		return "#d97706"
+		return colorAmber600
 	case "dlq":
 		return "#dc2626"
 	case "data":
-		return "#0d9488"
+		return colorTeal600
 	case "ai":
-		return "#7c3aed"
+		return colorViolet600
 	case "cicd":
 		return "#8b5cf6"
 	case "hybrid":
-		return "#0891b2"
+		return colorCyan600
 	case "external_caller", "external_target":
 		return "#64748b"
 	default:
-		return "#0284c7"
+		return colorSky600
 	}
 }
 
-func badgeStyleTheme(kind string) badgeTheme {
-	switch strings.ToLower(strings.TrimSpace(kind)) {
-	case "sa", "iam":
-		return badgeTheme{BG: "#fef3c7", Color: "#92400e", Border: "#fcd34d"}
-	case "kms":
-		return badgeTheme{BG: "#fae8ff", Color: "#86198f", Border: "#f0abfc"}
-	case "secret":
-		return badgeTheme{BG: "#fee2e2", Color: "#991b1b", Border: "#fca5a5"}
-	case "armor":
-		return badgeTheme{BG: "#ffedd5", Color: "#9a3412", Border: "#fdba74"}
-	case "vpc_conn":
-		return badgeTheme{BG: "#e0f2fe", Color: "#075985", Border: "#7dd3fc"}
-	case "backend":
-		return badgeTheme{BG: "#e0f2fe", Color: "#0369a1", Border: "#7dd3fc"}
-	case "svc":
-		return badgeTheme{BG: "#e0e7ff", Color: "#3730a3", Border: "#a5b4fc"}
-	case "ingress":
-		return badgeTheme{BG: "#dbeafe", Color: "#1d4ed8", Border: "#93c5fd"}
-	case "exposure":
-		return badgeTheme{BG: "#dbeafe", Color: "#1e40af", Border: "#93c5fd"}
-	case "sub":
-		return badgeTheme{BG: "#ede9fe", Color: "#5b21b6", Border: "#c4b5fd"}
-	case "vpn", "nat", "dns", "psc", "ncc", "transit":
-		return badgeTheme{BG: "#cffafe", Color: "#155e75", Border: "#67e8f9"}
-	case "psa", "peering":
-		return badgeTheme{BG: "#f3e8ff", Color: "#6b21a8", Border: "#d8b4fe"}
-	case "project":
-		return badgeTheme{BG: "#dcfce7", Color: "#166534", Border: "#86efac"}
-	default:
-		return badgeTheme{BG: "#f1f5f9", Color: "#334155", Border: "#cbd5e1"}
+var (
+	badgeThemeIAM     = badgeTheme{BG: "#fef3c7", Color: "#92400e", Border: "#fcd34d"}
+	badgeThemeNetwork = badgeTheme{BG: "#cffafe", Color: "#155e75", Border: "#67e8f9"}
+	badgeThemePrivate = badgeTheme{BG: "#f3e8ff", Color: "#6b21a8", Border: "#d8b4fe"}
+	badgeThemeDefault = badgeTheme{BG: colorSlate100, Color: "#334155", Border: colorSlate300}
+
+	badgeThemes = map[string]badgeTheme{
+		"armor":    {BG: "#ffedd5", Color: "#9a3412", Border: "#fdba74"},
+		"backend":  {BG: "#e0f2fe", Color: "#0369a1", Border: "#7dd3fc"},
+		"dns":      badgeThemeNetwork,
+		"exposure": {BG: "#dbeafe", Color: "#1e40af", Border: "#93c5fd"},
+		"iam":      badgeThemeIAM,
+		"ingress":  {BG: "#dbeafe", Color: "#1d4ed8", Border: "#93c5fd"},
+		"kms":      {BG: "#fae8ff", Color: "#86198f", Border: "#f0abfc"},
+		"nat":      badgeThemeNetwork,
+		"ncc":      badgeThemeNetwork,
+		"peering":  badgeThemePrivate,
+		"project":  {BG: "#dcfce7", Color: "#166534", Border: "#86efac"},
+		"psa":      badgeThemePrivate,
+		"psc":      badgeThemeNetwork,
+		"sa":       badgeThemeIAM,
+		"secret":   {BG: "#fee2e2", Color: "#991b1b", Border: "#fca5a5"},
+		"sub":      {BG: "#ede9fe", Color: "#5b21b6", Border: "#c4b5fd"},
+		"svc":      {BG: "#e0e7ff", Color: "#3730a3", Border: "#a5b4fc"},
+		"transit":  badgeThemeNetwork,
+		"vpc_conn": {BG: "#e0f2fe", Color: "#075985", Border: "#7dd3fc"},
+		"vpn":      badgeThemeNetwork,
 	}
+)
+
+func badgeStyleTheme(kind string) badgeTheme {
+	if theme, ok := badgeThemes[strings.ToLower(strings.TrimSpace(kind))]; ok {
+		return theme
+	}
+	return badgeThemeDefault
 }
 
 func edgeStyleTheme(e RoutingEdge) edgeTheme {
-	t := edgeTheme{Stroke: "#475569", StrokeWidth: "1.6"}
+	t := edgeTheme{Stroke: colorSlate600, StrokeWidth: "1.6"}
 	switch strings.ToLower(strings.TrimSpace(e.SemanticTag)) {
 	case manifest.SemanticTagIngress:
-		t = edgeTheme{Stroke: "#2563eb", StrokeWidth: "2"}
+		t = edgeTheme{Stroke: colorBlue600, StrokeWidth: "2"}
 	case manifest.SemanticTagTraffic:
-		t = edgeTheme{Stroke: "#475569", StrokeWidth: "1.6"}
+		t = edgeTheme{Stroke: colorSlate600, StrokeWidth: "1.6"}
 	case manifest.SemanticTagData:
-		t = edgeTheme{Stroke: "#0d9488", StrokeWidth: "1.6"}
+		t = edgeTheme{Stroke: colorTeal600, StrokeWidth: "1.6"}
 	case manifest.SemanticTagAsync:
-		t = edgeTheme{Stroke: "#6366f1", StrokeWidth: "1.6"}
+		t = edgeTheme{Stroke: colorIndigo500, StrokeWidth: "1.6"}
 	case manifest.SemanticTagRetry:
-		t = edgeTheme{Stroke: "#d97706", StrokeWidth: "2", DashPattern: "6 4"}
+		t = edgeTheme{Stroke: colorAmber600, StrokeWidth: "2", DashPattern: "6 4"}
 	case manifest.SemanticTagDLQ:
 		t = edgeTheme{Stroke: "#dc2626", StrokeWidth: "2", DashPattern: "6 4"}
 	case manifest.SemanticTagCICD:
-		t = edgeTheme{Stroke: "#7c3aed", StrokeWidth: "1.6"}
+		t = edgeTheme{Stroke: colorViolet600, StrokeWidth: "1.6"}
 	case manifest.SemanticTagPeering:
 		t = edgeTheme{Stroke: "#9333ea", StrokeWidth: "1.8", DashPattern: "6 4"}
 	case manifest.SemanticTagHybrid:
-		t = edgeTheme{Stroke: "#0891b2", StrokeWidth: "1.8", DashPattern: "5 3"}
+		t = edgeTheme{Stroke: colorCyan600, StrokeWidth: "1.8", DashPattern: "5 3"}
 	}
 	if e.Heuristic && t.DashPattern == "" {
 		t.DashPattern = "3 3"
@@ -610,19 +645,19 @@ func edgeStyleTheme(e RoutingEdge) edgeTheme {
 func legendSwatchBackground(cssClass string) string {
 	switch cssClass {
 	case manifest.SemanticTagIngress:
-		return "#2563eb"
+		return colorBlue600
 	case manifest.SemanticTagTraffic:
-		return "#475569"
+		return colorSlate600
 	case manifest.SemanticTagData:
-		return "#0d9488"
+		return colorTeal600
 	case manifest.SemanticTagAsync:
-		return "#6366f1"
+		return colorIndigo500
 	case manifest.SemanticTagRetry:
 		return "repeating-linear-gradient(90deg,#d97706 0 4px,transparent 4px 7px)"
 	case manifest.SemanticTagDLQ:
 		return "repeating-linear-gradient(90deg,#dc2626 0 4px,transparent 4px 7px)"
 	case manifest.SemanticTagCICD:
-		return "#7c3aed"
+		return colorViolet600
 	case manifest.SemanticTagPeering:
 		return "repeating-linear-gradient(90deg,#9333ea 0 5px,transparent 5px 8px)"
 	case manifest.SemanticTagHybrid:
@@ -630,6 +665,6 @@ func legendSwatchBackground(cssClass string) string {
 	case "inferred":
 		return "repeating-linear-gradient(90deg,#64748b 0 3px,transparent 3px 6px)"
 	default:
-		return "#475569"
+		return colorSlate600
 	}
 }

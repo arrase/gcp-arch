@@ -226,38 +226,46 @@ type nodeSideKey struct {
 
 func assignDistributedPorts(srcSpecs, dstSpecs []edgeEndpointSpec, nodeAbs map[string]rect) {
 	groups := make(map[nodeSideKey][]*edgeEndpointSpec)
-	for i := range srcSpecs {
-		k := nodeSideKey{nodeID: srcSpecs[i].nodeID, side: srcSpecs[i].side}
-		groups[k] = append(groups[k], &srcSpecs[i])
-	}
-	for i := range dstSpecs {
-		k := nodeSideKey{nodeID: dstSpecs[i].nodeID, side: dstSpecs[i].side}
-		groups[k] = append(groups[k], &dstSpecs[i])
-	}
+	addSpecsToGroups(groups, srcSpecs)
+	addSpecsToGroups(groups, dstSpecs)
 
 	for key, list := range groups {
-		horizontal := key.side == sideTop || key.side == sideBottom
-		slices.SortStableFunc(list, func(a, b *edgeEndpointSpec) int {
-			if horizontal {
-				return cmp.Or(cmp.Compare(a.other.X, b.other.X), cmp.Compare(a.other.Y, b.other.Y), cmp.Compare(a.edgeIdx, b.edgeIdx))
-			}
-			return cmp.Or(cmp.Compare(a.other.Y, b.other.Y), cmp.Compare(a.other.X, b.other.X), cmp.Compare(a.edgeIdx, b.edgeIdx))
-		})
-		r := nodeAbs[key.nodeID]
-		n := len(list)
-		for idx, sp := range list {
-			frac := 0.5
-			if n > 1 {
-				lo, hi := 0.18, 0.82
-				if n >= 6 {
-					lo, hi = 0.12, 0.88
-				}
-				frac = lo + (hi-lo)*float64(idx)/float64(n-1)
-			}
-			sp.portFrac = frac
-			sp.portPoint, sp.stubPoint = computePortAndStub(r, key.side, frac)
-		}
+		assignSidePorts(nodeAbs[key.nodeID], key.side, list)
 	}
+}
+
+func addSpecsToGroups(groups map[nodeSideKey][]*edgeEndpointSpec, specs []edgeEndpointSpec) {
+	for i := range specs {
+		k := nodeSideKey{nodeID: specs[i].nodeID, side: specs[i].side}
+		groups[k] = append(groups[k], &specs[i])
+	}
+}
+
+func assignSidePorts(r rect, side portSide, list []*edgeEndpointSpec) {
+	horizontal := side == sideTop || side == sideBottom
+	slices.SortStableFunc(list, func(a, b *edgeEndpointSpec) int {
+		if horizontal {
+			return cmp.Or(cmp.Compare(a.other.X, b.other.X), cmp.Compare(a.other.Y, b.other.Y), cmp.Compare(a.edgeIdx, b.edgeIdx))
+		}
+		return cmp.Or(cmp.Compare(a.other.Y, b.other.Y), cmp.Compare(a.other.X, b.other.X), cmp.Compare(a.edgeIdx, b.edgeIdx))
+	})
+	n := len(list)
+	for idx, sp := range list {
+		frac := distributedPortFrac(idx, n)
+		sp.portFrac = frac
+		sp.portPoint, sp.stubPoint = computePortAndStub(r, side, frac)
+	}
+}
+
+func distributedPortFrac(idx, n int) float64 {
+	if n <= 1 {
+		return 0.5
+	}
+	lo, hi := 0.18, 0.82
+	if n >= 6 {
+		lo, hi = 0.12, 0.88
+	}
+	return lo + (hi-lo)*float64(idx)/float64(n-1)
 }
 
 func sideFracToPort(side portSide, frac float64) (float64, float64) {
@@ -385,6 +393,11 @@ func finalizeGridAxis(vals []float64) []float64 {
 }
 
 func markObstacleOnGrid(ob rect, xs, ys []float64, hBlocked, vBlocked [][]bool) {
+	markHorizontalObstacle(ob, xs, ys, hBlocked)
+	markVerticalObstacle(ob, xs, ys, vBlocked)
+}
+
+func markHorizontalObstacle(ob rect, xs, ys []float64, hBlocked [][]bool) {
 	for iy, y := range ys {
 		if y <= ob.Y || y >= ob.bottom() {
 			continue
@@ -395,6 +408,9 @@ func markObstacleOnGrid(ob rect, xs, ys []float64, hBlocked, vBlocked [][]bool) 
 			}
 		}
 	}
+}
+
+func markVerticalObstacle(ob rect, xs, ys []float64, vBlocked [][]bool) {
 	for ix, x := range xs {
 		if x <= ob.X || x >= ob.right() {
 			continue
@@ -493,12 +509,30 @@ func collectAncestors(a, b string, parent map[string]string) map[string]bool {
 	return allowed
 }
 
+type astarSearch struct {
+	grid    *routingGrid
+	nx, ny  int
+	goalX   float64
+	goalY   float64
+	allowed map[string]bool
+	dist    []float64
+	prev    []int
+	open    *astarHeap
+}
+
+type astarStep struct {
+	nix, niy, ndir int
+	stepLen        float64
+	used           int
+}
+
+func (s *astarSearch) stateIdx(ix, iy, dir int) int {
+	return ((iy*s.nx + ix) * 3) + dir
+}
+
 func runGridAStar(g *routingGrid, sx, sy, dx, dy, initDir int, allowed map[string]bool) []point {
 	nx, ny := len(g.xs), len(g.ys)
 	stateCount := nx * ny * 3
-	stateIdx := func(ix, iy, dir int) int {
-		return ((iy*nx + ix) * 3) + dir
-	}
 
 	dist := make([]float64, stateCount)
 	prev := make([]int, stateCount)
@@ -507,10 +541,7 @@ func runGridAStar(g *routingGrid, sx, sy, dx, dy, initDir int, allowed map[strin
 		prev[i] = -1
 	}
 
-	startID := stateIdx(sx, sy, initDir)
-	dist[startID] = 0
 	goalX, goalY := g.xs[dx], g.ys[dy]
-
 	open := &astarHeap{{
 		ix:  sx,
 		iy:  sy,
@@ -520,25 +551,35 @@ func runGridAStar(g *routingGrid, sx, sy, dx, dy, initDir int, allowed map[strin
 	}}
 	heap.Init(open)
 
+	s := &astarSearch{
+		grid:    g,
+		nx:      nx,
+		ny:      ny,
+		goalX:   goalX,
+		goalY:   goalY,
+		allowed: allowed,
+		dist:    dist,
+		prev:    prev,
+		open:    open,
+	}
+
+	startID := s.stateIdx(sx, sy, initDir)
+	dist[startID] = 0
+
 	bestGoalID := -1
-	bestGoalCost := math.Inf(1)
 
 	for open.Len() > 0 {
 		cur := heap.Pop(open).(astarState)
-		curID := stateIdx(cur.ix, cur.iy, cur.dir)
+		curID := s.stateIdx(cur.ix, cur.iy, cur.dir)
 		if cur.g > dist[curID]+1e-9 {
 			continue
 		}
 		if cur.ix == dx && cur.iy == dy {
 			bestGoalID = curID
-			bestGoalCost = cur.g
 			break
 		}
-		if cur.g >= bestGoalCost {
-			continue
-		}
 
-		expandNeighbors(g, cur, curID, dx, dy, allowed, dist, prev, stateIdx, open)
+		s.expandNeighbors(cur, curID)
 	}
 
 	if bestGoalID < 0 {
@@ -559,48 +600,54 @@ func runGridAStar(g *routingGrid, sx, sy, dx, dy, initDir int, allowed map[strin
 	return rev
 }
 
-func expandNeighbors(
-	g *routingGrid,
-	cur astarState,
-	curID, dx, dy int,
-	allowed map[string]bool,
-	dist []float64,
-	prev []int,
-	stateIdx func(ix, iy, dir int) int,
-	open *astarHeap,
-) {
-	nx, ny := len(g.xs), len(g.ys)
-	goalX, goalY := g.xs[dx], g.ys[dy]
-
-	tryStep := func(nix, niy, ndir int, stepLen float64, used int) {
-		mx := (g.xs[cur.ix] + g.xs[nix]) / 2
-		my := (g.ys[cur.iy] + g.ys[niy]) / 2
-		cost := cur.g + stepLen + float64(used)*reusePenalty + containerCrossCost(g.conts, allowed, mx, my)
-		if cur.dir != 0 && cur.dir != ndir {
-			cost += bendPenalty
-		}
-		nid := stateIdx(nix, niy, ndir)
-		if cost+1e-9 >= dist[nid] {
-			return
-		}
-		dist[nid] = cost
-		prev[nid] = curID
-		h := math.Abs(g.xs[nix]-goalX) + math.Abs(g.ys[niy]-goalY)
-		heap.Push(open, astarState{ix: nix, iy: niy, dir: ndir, g: cost, f: cost + h})
-	}
-
-	if cur.ix+1 < nx && !g.hBlocked[cur.iy][cur.ix] {
-		tryStep(cur.ix+1, cur.iy, 1, g.xs[cur.ix+1]-g.xs[cur.ix], g.hUsed[cur.iy][cur.ix])
+func (s *astarSearch) expandNeighbors(cur astarState, curID int) {
+	g := s.grid
+	if cur.ix+1 < s.nx && !g.hBlocked[cur.iy][cur.ix] {
+		s.tryStep(cur, curID, astarStep{
+			nix: cur.ix + 1, niy: cur.iy, ndir: 1,
+			stepLen: g.xs[cur.ix+1] - g.xs[cur.ix],
+			used:    g.hUsed[cur.iy][cur.ix],
+		})
 	}
 	if cur.ix-1 >= 0 && !g.hBlocked[cur.iy][cur.ix-1] {
-		tryStep(cur.ix-1, cur.iy, 1, g.xs[cur.ix]-g.xs[cur.ix-1], g.hUsed[cur.iy][cur.ix-1])
+		s.tryStep(cur, curID, astarStep{
+			nix: cur.ix - 1, niy: cur.iy, ndir: 1,
+			stepLen: g.xs[cur.ix] - g.xs[cur.ix-1],
+			used:    g.hUsed[cur.iy][cur.ix-1],
+		})
 	}
-	if cur.iy+1 < ny && !g.vBlocked[cur.iy][cur.ix] {
-		tryStep(cur.ix, cur.iy+1, 2, g.ys[cur.iy+1]-g.ys[cur.iy], g.vUsed[cur.iy][cur.ix])
+	if cur.iy+1 < s.ny && !g.vBlocked[cur.iy][cur.ix] {
+		s.tryStep(cur, curID, astarStep{
+			nix: cur.ix, niy: cur.iy + 1, ndir: 2,
+			stepLen: g.ys[cur.iy+1] - g.ys[cur.iy],
+			used:    g.vUsed[cur.iy][cur.ix],
+		})
 	}
 	if cur.iy-1 >= 0 && !g.vBlocked[cur.iy-1][cur.ix] {
-		tryStep(cur.ix, cur.iy-1, 2, g.ys[cur.iy]-g.ys[cur.iy-1], g.vUsed[cur.iy-1][cur.ix])
+		s.tryStep(cur, curID, astarStep{
+			nix: cur.ix, niy: cur.iy - 1, ndir: 2,
+			stepLen: g.ys[cur.iy] - g.ys[cur.iy-1],
+			used:    g.vUsed[cur.iy-1][cur.ix],
+		})
 	}
+}
+
+func (s *astarSearch) tryStep(cur astarState, curID int, step astarStep) {
+	g := s.grid
+	mx := (g.xs[cur.ix] + g.xs[step.nix]) / 2
+	my := (g.ys[cur.iy] + g.ys[step.niy]) / 2
+	cost := cur.g + step.stepLen + float64(step.used)*reusePenalty + containerCrossCost(g.conts, s.allowed, mx, my)
+	if cur.dir != 0 && cur.dir != step.ndir {
+		cost += bendPenalty
+	}
+	nid := s.stateIdx(step.nix, step.niy, step.ndir)
+	if cost+1e-9 >= s.dist[nid] {
+		return
+	}
+	s.dist[nid] = cost
+	s.prev[nid] = curID
+	h := math.Abs(g.xs[step.nix]-s.goalX) + math.Abs(g.ys[step.niy]-s.goalY)
+	heap.Push(s.open, astarState{ix: step.nix, iy: step.niy, dir: step.ndir, g: cost, f: cost + h})
 }
 
 func containerCrossCost(conts []laidOutContainer, allowed map[string]bool, mx, my float64) float64 {
@@ -665,10 +712,69 @@ func simplifyOrthogonal(pts []point) []point {
 	return out
 }
 
+var (
+	labelBaseFracs = []float64{0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8, 0.12, 0.88}
+	labelHorizOffs = []point{
+		{0, 0}, {0, -14}, {0, 14}, {0, -26}, {0, 26}, {0, -40}, {0, 40},
+		{0, -54}, {0, 54}, {0, -68}, {0, 68}, {32, -14}, {-32, -14}, {32, 14}, {-32, 14},
+	}
+	labelVertOffs = []point{
+		{0, 0}, {0, -14}, {0, 14}, {18, 0}, {-18, 0}, {0, -26}, {0, 26},
+		{0, -40}, {0, 40}, {0, -54}, {0, 54}, {32, 0}, {-32, 0},
+	}
+)
+
+type labelPlacement struct {
+	score float64
+	pos   float64
+	offX  float64
+	offY  float64
+	box   rect
+}
+
+type labelSearchCtx struct {
+	pillW    float64
+	pillH    float64
+	totalLen float64
+	vl       viewLayout
+	placed   []rect
+}
+
 func placeEdgeLabel(verb string, poly []point, vl viewLayout, placed []rect) (pos, offX, offY float64, box rect) {
 	pillW := estimateTextWidth(verb, 9.5, true, false) + 18
 	pillH := 20.0
 
+	segLens, totalLen := polylineSegmentLengths(poly)
+	if totalLen < 1 {
+		mid := poly[0]
+		return 0, 0, 0, rect{X: mid.X - pillW/2, Y: mid.Y - pillH/2, W: pillW, H: pillH}
+	}
+
+	ctx := labelSearchCtx{
+		pillW:    pillW,
+		pillH:    pillH,
+		totalLen: totalLen,
+		vl:       vl,
+		placed:   placed,
+	}
+	best := labelPlacement{score: math.Inf(1)}
+
+	cum := 0.0
+	for i, sl := range segLens {
+		if sl >= 14 {
+			ctx.searchSegment(poly[i], poly[i+1], sl, cum, &best)
+		}
+		cum += sl
+	}
+
+	if math.IsInf(best.score, 1) {
+		mid := poly[len(poly)/2]
+		return 0, 0, 0, rect{X: mid.X - pillW/2, Y: mid.Y - pillH/2, W: pillW, H: pillH}
+	}
+	return best.pos, best.offX, best.offY, best.box
+}
+
+func polylineSegmentLengths(poly []point) ([]float64, float64) {
 	totalLen := 0.0
 	segLens := make([]float64, max(0, len(poly)-1))
 	for i := 0; i+1 < len(poly); i++ {
@@ -676,62 +782,32 @@ func placeEdgeLabel(verb string, poly []point, vl viewLayout, placed []rect) (po
 		segLens[i] = l
 		totalLen += l
 	}
-	if totalLen < 1 {
-		mid := poly[0]
-		return 0, 0, 0, rect{X: mid.X - pillW/2, Y: mid.Y - pillH/2, W: pillW, H: pillH}
-	}
+	return segLens, totalLen
+}
 
-	bestScore := math.Inf(1)
-	bestPos := 0.0
-	bestOffX := 0.0
-	bestOffY := 0.0
-	bestRect := rect{}
-
-	baseFracs := []float64{0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8, 0.12, 0.88}
-	horizOffsets := []point{
-		{0, 0}, {0, -14}, {0, 14}, {0, -26}, {0, 26}, {0, -40}, {0, 40},
-		{0, -54}, {0, 54}, {0, -68}, {0, 68}, {32, -14}, {-32, -14}, {32, 14}, {-32, 14},
+func (ctx *labelSearchCtx) searchSegment(a, b point, segLen, cum float64, best *labelPlacement) {
+	isHoriz := math.Abs(a.Y-b.Y) < 0.5
+	fracs := segmentSampleFractions(segLen, labelBaseFracs)
+	offsets := labelVertOffs
+	if isHoriz {
+		offsets = labelHorizOffs
 	}
-	vertOffsets := []point{
-		{0, 0}, {0, -14}, {0, 14}, {18, 0}, {-18, 0}, {0, -26}, {0, 26},
-		{0, -40}, {0, 40}, {0, -54}, {0, 54}, {32, 0}, {-32, 0},
-	}
-
-	cum := 0.0
-	for i, sl := range segLens {
-		if sl >= 14 {
-			a, b := poly[i], poly[i+1]
-			isHoriz := math.Abs(a.Y-b.Y) < 0.5
-			fracs := segmentSampleFractions(sl, baseFracs)
-			offsets := vertOffsets
-			if isHoriz {
-				offsets = horizOffsets
-			}
-			for _, f := range fracs {
-				ax := a.X + (b.X-a.X)*f
-				ay := a.Y + (b.Y-a.Y)*f
-				globalFrac := (cum + sl*f) / totalLen
-				for _, off := range offsets {
-					cand := rect{X: ax + off.X - pillW/2, Y: ay + off.Y - pillH/2, W: pillW, H: pillH}
-					score := scoreLabelCandidate(cand, isHoriz, sl, globalFrac, off, vl, placed)
-					if score < bestScore {
-						bestScore = score
-						bestPos = clampFloat(2*globalFrac-1, -0.96, 0.96)
-						bestOffX = off.X
-						bestOffY = off.Y
-						bestRect = cand
-					}
-				}
+	for _, f := range fracs {
+		ax := a.X + (b.X-a.X)*f
+		ay := a.Y + (b.Y-a.Y)*f
+		globalFrac := (cum + segLen*f) / ctx.totalLen
+		for _, off := range offsets {
+			cand := rect{X: ax + off.X - ctx.pillW/2, Y: ay + off.Y - ctx.pillH/2, W: ctx.pillW, H: ctx.pillH}
+			score := scoreLabelCandidate(cand, isHoriz, segLen, globalFrac, off, ctx.vl, ctx.placed)
+			if score < best.score {
+				best.score = score
+				best.pos = clampFloat(2*globalFrac-1, -0.96, 0.96)
+				best.offX = off.X
+				best.offY = off.Y
+				best.box = cand
 			}
 		}
-		cum += sl
 	}
-
-	if math.IsInf(bestScore, 1) {
-		mid := poly[len(poly)/2]
-		return 0, 0, 0, rect{X: mid.X - pillW/2, Y: mid.Y - pillH/2, W: pillW, H: pillH}
-	}
-	return bestPos, bestOffX, bestOffY, bestRect
 }
 
 func segmentSampleFractions(segLen float64, base []float64) []float64 {
