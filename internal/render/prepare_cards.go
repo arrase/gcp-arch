@@ -108,7 +108,7 @@ func disambiguateViewCardTitles(
 	directCardsByCont map[string][]PreparedCard,
 	uncontainedCards []PreparedCard,
 	compByID map[string]manifest.Component,
-) map[string]string {
+) {
 	var all []*PreparedCard
 	for cid := range directCardsByCont {
 		cards := directCardsByCont[cid]
@@ -131,12 +131,6 @@ func disambiguateViewCardTitles(
 			disambiguateTitleGroup(group, compByID)
 		}
 	}
-
-	titles := make(map[string]string, len(all))
-	for _, card := range all {
-		titles[card.ComponentID] = card.Title
-	}
-	return titles
 }
 
 func disambiguateTitleGroup(group []*PreparedCard, compByID map[string]manifest.Component) {
@@ -225,8 +219,8 @@ func groupCardsIntoLanes(cards []PreparedCard, maxCardsPerLane int) []PreparedLa
 	return chunkSortedCardsByRank(sortCardsByRank(cards), maxCardsPerLane)
 }
 
-func resolvedPlacementColumn(p manifest.Placement, c manifest.Component, hasComp bool) int {
-	if p.Column == 0 && hasComp && c.TopoRank > 0 {
+func resolvedPlacementColumn(p manifest.Placement, c manifest.Component) int {
+	if p.Column == 0 && c.TopoRank > 0 {
 		return c.TopoRank
 	}
 	return p.Column
@@ -253,7 +247,7 @@ func (dp *docPreparer) resolveCard(viewID string, p manifest.Placement, placemen
 }
 
 func resolveComponentCardForView(c manifest.Component, p manifest.Placement, placementIdx int, singleProject bool) PreparedCard {
-	rank := resolvedPlacementColumn(p, c, true)
+	rank := resolvedPlacementColumn(p, c)
 	members := slices.Clone(c.Members)
 	rawName := ""
 	if len(members) == 1 && members[0] != "" && members[0] != c.Title {

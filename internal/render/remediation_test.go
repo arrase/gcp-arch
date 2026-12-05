@@ -208,7 +208,7 @@ func TestPrepareLeafContainerNotStackedVertically(t *testing.T) {
 	}
 }
 
-func TestPrepareStageBannersDeduplicationAndUnrecognizedSemanticTag(t *testing.T) {
+func TestPrepareUnrecognizedSemanticTagAndRoleTags(t *testing.T) {
 	reg := loadTestIcons(t)
 	m := &manifest.Manifest{
 		SchemaVersion: manifest.SchemaVersion,
@@ -238,12 +238,6 @@ func TestPrepareStageBannersDeduplicationAndUnrecognizedSemanticTag(t *testing.T
 	}
 	doc := mustPrepare(t, m, reg)
 	v := doc.Views[0]
-	if len(v.StageBanners) != 3 {
-		t.Fatalf("expected 3 deduplicated stage banners, got %+v", v.StageBanners)
-	}
-	if v.StageBanners[0].Label != "Stage 1 · Messaging" || v.StageBanners[1].Label != "Stage 2 · Pipelines & ETL" || v.StageBanners[2].Label != "Stage 3 · AI & ML" {
-		t.Fatalf("unexpected banner labels: %+v", v.StageBanners)
-	}
 	if len(v.Edges) != 1 || v.Edges[0].SemanticTag != manifest.SemanticTagTraffic {
 		t.Fatalf("expected unrecognized semantic tag normalized to %q, got %+v", manifest.SemanticTagTraffic, v.Edges)
 	}
@@ -251,11 +245,6 @@ func TestPrepareStageBannersDeduplicationAndUnrecognizedSemanticTag(t *testing.T
 		t.Fatalf("expected normalized traffic tag in view legend, got %+v", v.LegendItems)
 	}
 
-	for _, icon := range []string{"vertexai", "vertex_vector_search", "foundation_model", "vertex_search"} {
-		if !isPassiveDatastoreIcon(icon) {
-			t.Fatalf("expected %q to be classified as passive datastore icon", icon)
-		}
-	}
 	roleChecks := map[string]string{
 		"cloud_scheduler":   "async",
 		"dataform":          "data",

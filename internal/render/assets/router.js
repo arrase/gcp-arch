@@ -34,15 +34,11 @@
   };
 
   const TEXT_AUDIT_SELECTOR = [
-    '.view-kicker', '.view-title', '.view-subtitle', '.legend-item',
-    '.stage-banner',
+    '.view-title', '.legend-item',
     '.box-kind-pill', '.box-title', '.box-subtitle', '.box-badge',
     '.arch-card-title', '.arch-card-subtitle', '.arch-card-raw', '.member-chip',
     '.arch-card-meta-label', '.arch-card-meta-value',
-    '.chip', '.off-page-pill',
-    '.gov-title', '.gov-subtitle', '.gov-group-title',
-    '.gov-item-name', '.gov-item-meta', '.gov-footer',
-    '.view-footnote-item'
+    '.chip', '.off-page-pill'
   ].join(',');
 
   const measureCtx = (function () {
@@ -1250,13 +1246,6 @@
     return { w: r.width, h: r.height, ar: r.width / Math.max(1, r.height) };
   }
 
-  function shouldDockGovBottom(m, stage, gov) {
-    const govItems = gov.querySelectorAll('.gov-item').length;
-    const sr = stage.getBoundingClientRect();
-    const gr = gov.getBoundingClientRect();
-    return m.ar > 2.35 || (govItems >= 12 && gr.height > sr.height * 1.15) || gr.height > sr.height * 1.45;
-  }
-
   function classifyBoxBody(bodyEl) {
     let laneCount = 0;
     let hasSubBoxes = false;
@@ -1401,20 +1390,6 @@
     return cur;
   }
 
-  function tryWidenGovPanel(sheet, viewBody, stage, gov, m) {
-    if (!gov || viewBody.classList.contains('dock-bottom')) return m;
-    const sr = stage.getBoundingClientRect();
-    const gr = gov.getBoundingClientRect();
-    if (!(gr.height > sr.height * 1.25 && sr.width < 1500) && m.ar >= 0.42) return m;
-    viewBody.classList.add('wide-gov');
-    const next = measureSheetAR(sheet);
-    if (next.ar > 2.35) {
-      viewBody.classList.remove('wide-gov');
-      return m;
-    }
-    return next;
-  }
-
   function tryUnstackVerticalBodies(sheet, stage) {
     for (const st of stage.querySelectorAll('.arch-box-body.stack-vertical')) {
       st.classList.remove('stack-vertical');
@@ -1427,33 +1402,24 @@
     }
   }
 
-  function widenTallSheet(sheet, viewBody, stage, gov, m) {
-    let cur = tryWidenGovPanel(sheet, viewBody, stage, gov, m);
-    if (cur.ar < 0.42) {
-      cur = tryWidenWrappedLanes(sheet, stage, cur);
-    }
+  function widenTallSheet(sheet, stage, m) {
+    if (m.ar >= 0.42) return;
+    const cur = tryWidenWrappedLanes(sheet, stage, m);
     if (cur.ar < 0.42) {
       tryUnstackVerticalBodies(sheet, stage);
     }
   }
 
   function balanceViewAspectRatio(sheet) {
-    const viewBody = sheet.querySelector('.view-body');
     const stage = sheet.querySelector('.diagram-stage');
-    const gov = sheet.querySelector('.governance-panel');
-    if (!viewBody || !stage) return;
+    if (!stage) return;
 
     preWrapDenseLaneBodies(stage);
     let m = measureSheetAR(sheet);
-    if (gov && !viewBody.classList.contains('dock-bottom') && shouldDockGovBottom(m, stage, gov)) {
-      viewBody.classList.remove('wide-gov');
-      viewBody.classList.add('dock-bottom');
-      m = measureSheetAR(sheet);
-    }
     if (m.ar > 2.35) {
       m = narrowWideStage(sheet, stage, m);
     }
-    widenTallSheet(sheet, viewBody, stage, gov, m);
+    widenTallSheet(sheet, stage, m);
   }
 
   function applyCorridorSpacing(sheet, pass, expandBorders) {
@@ -1471,7 +1437,7 @@
     if (expandBorders) {
       sheet.style.setProperty('--box-pad-bottom', Math.min(48, 24 + pass * 10) + 'px');
       sheet.style.setProperty('--box-row-gap', Math.min(34, 16 + pass * 6) + 'px');
-      sheet.style.setProperty('--stack-gap', Math.min(54, 34 + pass * 8) + 'px');
+      sheet.style.setProperty('--stack-gap', Math.min(82, 34 + pass * 16) + 'px');
     }
     sheet.getBoundingClientRect();
   }
@@ -1485,18 +1451,6 @@
       cur = cur.parentElement ? cur.parentElement.closest('.arch-box') : null;
     }
     return set;
-  }
-
-  function formatFootnoteSuffix(activeEdges, edgeIndices) {
-    if (!edgeIndices || edgeIndices.length === 0) return '';
-    const seen = new Set();
-    for (const ei of edgeIndices) {
-      const num = activeEdges[ei]?.footnote_num || 0;
-      if (num > 0) seen.add(num);
-    }
-    if (seen.size === 0) return '';
-    const nums = Array.from(seen).sort((a, b) => a - b);
-    return ` [${nums.join(',')}]`;
   }
 
   function buildBusBundles(activeEdges, minBundleSize) {
@@ -1539,7 +1493,7 @@
       const dashed = Boolean(st.dash || e.heuristic || e.is_retry_or_dlq);
       return `${hubId}|${(e.verb || '').trim()}|${e.flow_kind || ''}|${st.tag}|${dashed}`;
     };
-    const exactVerbLabel = (idxs, sample) => `${(sample.verb || '').trim()} (${idxs.length}×)${formatFootnoteSuffix(activeEdges, idxs)}`;
+    const exactVerbLabel = (idxs, sample) => `${(sample.verb || '').trim()} (${idxs.length}×)`;
     collectBundles(allIdxs, minBundleSize, 'fan_in', e => exactBundleKey(e.to, e), exactVerbLabel);
     collectBundles(allIdxs, minBundleSize, 'fan_out', e => exactBundleKey(e.from, e), exactVerbLabel);
 
@@ -1816,7 +1770,7 @@
   const PILL_SHIFTS_2D_H = build2DShifts([0, -12, 12, -24, 24], [0, -10, 10, -20, 20]);
   const PILL_SHIFTS_2D_V = build2DShifts([0, -12, 12, -20, 20], [0, -12, 12, -24, 24]);
   const PILL_SHIFTS_2D_H_RELAXED = build2DShifts([0, -12, 12, -24, 24, -36, 36], [0, -10, 10, -20, 20, -28, 28]);
-  const PILL_SHIFTS_2D_V_RELAXED = build2DShifts([0, -12, 12, -20, 20, -32, 32], [0, -12, 12, -24, 24, -34, 34]);
+  const PILL_SHIFTS_2D_V_RELAXED = build2DShifts([0, -12, 12, -20, 20, -32, 32, -44, 44, -58, 58], [0, -12, 12, -24, 24, -34, 34]);
   const PILL_SHIFTS_1D_H = [[0, 0], [0, -12], [0, 12], [0, -20], [0, 20]];
   const PILL_SHIFTS_1D_V = [[0, 0], [-12, 0], [12, 0], [-20, 0], [20, 0]];
   const PILL_TS_STRICT = [0.5, 0.38, 0.62, 0.28, 0.72, 0.18, 0.82, 0.12, 0.88];
@@ -2318,7 +2272,7 @@
   function tryPlaceBundledPill(pillCtx, idxs, preferEnd) {
     const e0 = pillCtx.activeEdges[idxs[0]];
     const st = edgeStyle(e0);
-    const bundledLabel = `${e0.verb.trim()} (${idxs.length}×)${formatFootnoteSuffix(pillCtx.activeEdges, idxs)}`;
+    const bundledLabel = `${e0.verb.trim()} (${idxs.length}×)`;
     const rIdxs = idxs
       .map(ei => pillCtx.singletonRouteIdxByEdge.get(ei))
       .filter(v => v !== undefined);
@@ -2344,8 +2298,7 @@
     const e = pillCtx.activeEdges[item.edgeIdx];
     const verb = (e.verb || '').trim();
     if (!verb) return;
-    const label = `${verb}${formatFootnoteSuffix(pillCtx.activeEdges, [item.edgeIdx])}`;
-    const placed = tryPlacePill(pillCtx, label, [routeIdx], [item.edgeIdx], edgeStyle(e).color, null);
+    const placed = tryPlacePill(pillCtx, verb, [routeIdx], [item.edgeIdx], edgeStyle(e).color, null);
     if (placed) {
       pillCtx.placedPills.push(placed);
     } else {

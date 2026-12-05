@@ -118,15 +118,15 @@ func TestPrepareSevenLevelHierarchyAndSkippedAncestors(t *testing.T) {
 		t.Fatalf("BuildHTML: %v", err)
 	}
 	s := string(htmlBytes)
-	if !strings.Contains(s, "Excluded (1)") || !strings.Contains(s, "Default sink omitted") {
-		t.Fatalf("expected excluded_resources footnote on views[0]")
+	if strings.Contains(s, "Excluded (1)") || strings.Contains(s, "Default sink omitted") || strings.Contains(s, "view-footnotes") {
+		t.Fatalf("expected excluded_resources and view-footnotes omitted from rendered HTML")
 	}
 	if !strings.Contains(s, `data-exposure="private"`) || !strings.Contains(s, `data-exposure="psa"`) {
 		t.Fatalf("expected lowercase-normalized data-exposure attributes in HTML")
 	}
 }
 
-func TestPrepareFullMembersAndSemanticStageBanners(t *testing.T) {
+func TestPrepareFullMembersAndNoStageBanners(t *testing.T) {
 	reg := loadTestIcons(t)
 	var members []string
 	for i := 1; i <= 20; i++ {
@@ -178,14 +178,6 @@ func TestPrepareFullMembersAndSemanticStageBanners(t *testing.T) {
 		},
 	}
 
-	doc := mustPrepare(t, m, reg)
-	if len(doc.Views[0].StageBanners) != 0 {
-		t.Fatalf("expected zero stage banners on ArchetypeLayeredFlow, got %+v", doc.Views[0].StageBanners)
-	}
-	if got := doc.Views[1].StageBanners; len(got) != 2 || !strings.Contains(got[0].Label, "Pipelines & ETL") || !strings.Contains(got[1].Label, "AI & ML") {
-		t.Fatalf("unexpected semantic stage banners: %+v", got)
-	}
-
 	htmlBytes, err := BuildHTML(m, reg)
 	if err != nil {
 		t.Fatalf("BuildHTML: %v", err)
@@ -202,44 +194,8 @@ func TestPrepareFullMembersAndSemanticStageBanners(t *testing.T) {
 	if !strings.Contains(htmlStr, "svc-storefront") {
 		t.Fatalf("expected service_project_id chip in HTML")
 	}
-}
-
-func TestPrepareTransversalPanelFilteringAndSuppressedSummary(t *testing.T) {
-	reg := loadTestIcons(t)
-	m := &manifest.Manifest{
-		SchemaVersion: manifest.SchemaVersion,
-		Components: []manifest.Component{
-			layoutComp("svc_a"),
-			layoutComp("svc_b"),
-		},
-		TransversalItems: []manifest.TransversalItem{
-			{ID: "tr_sa_a", Category: "IAM_SA", AssetType: "iam.googleapis.com/ServiceAccount", DisplayName: "sa-a", ProjectID: "p", AttachedNodeIDs: []string{"svc_a"}},
-			{ID: "tr_kms_b", Category: "KMS", AssetType: "cloudkms.googleapis.com/CryptoKey", DisplayName: "kms-b", ProjectID: "p", AttachedNodeIDs: []string{"svc_b"}},
-		},
-		SuppressedPlumbingCounts: map[string]int{
-			"compute.googleapis.com/Route": 6,
-		},
-		Views: []manifest.View{
-			{
-				ID: manifest.SystemIndexViewID, Title: "Overview", Archetype: manifest.ArchetypeLayeredFlow, AccentMode: manifest.AccentRuntime,
-				IncludeTransversalPanel: true,
-				Placements:              []manifest.Placement{{ComponentID: "svc_a", Column: 1}, {ComponentID: "svc_b", Column: 2}},
-				Edges:                   []manifest.Edge{runtimeEdge("svc_a", "svc_b")},
-			},
-			{
-				ID: "detail_a", Title: "Detail A", Archetype: manifest.ArchetypeLayeredFlow, AccentMode: manifest.AccentRuntime,
-				IncludeTransversalPanel: true,
-				Placements:              []manifest.Placement{{ComponentID: "svc_a", Column: 1}},
-			},
-		},
-	}
-
-	doc := mustPrepare(t, m, reg)
-	if doc.Views[0].TransversalCount != 2 || doc.Views[0].SuppressedTotal != 6 {
-		t.Fatalf("view 0 transversal/suppressed mismatch: count=%d suppressed=%d", doc.Views[0].TransversalCount, doc.Views[0].SuppressedTotal)
-	}
-	if doc.Views[1].TransversalCount != 1 || doc.Views[1].TransversalGroups[0].Items[0].DisplayName != "sa-a" {
-		t.Fatalf("detail view should filter transversal items to placed nodes: %+v", doc.Views[1].TransversalGroups)
+	if strings.Contains(htmlStr, "stage-banners") || strings.Contains(htmlStr, "stage-banner") {
+		t.Fatalf("expected stage banners omitted from HTML")
 	}
 }
 
@@ -440,12 +396,11 @@ func TestHeadlessChromeTextSelectorCoverage(t *testing.T) {
 	runner := &ChromeDPRunner{ChromePath: chromePath}
 
 	for _, sel := range []string{
-		".stage-banner",
+		".view-title",
+		".legend-item",
 		".box-kind-pill",
 		".arch-card-meta-value",
 		".off-page-pill",
-		".gov-footer",
-		".view-footnote-item",
 	} {
 		t.Run(sel, func(t *testing.T) {
 			css := fmt.Sprintf(`<style>%s{display:block;max-width:24px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;}</style></head>`, sel)
@@ -1323,13 +1278,13 @@ func TestHeadlessChromeGenTestDenseManagedWrappingAndSub20BusBundling(t *testing
 	}
 }
 
-func TestHeadlessChromeBottomGovernanceGridAndARPingPongGuards(t *testing.T) {
+func TestHeadlessChromeWideLaneSteppingAndARPingPongGuards(t *testing.T) {
 	chromePath := requireChromeForTest(t)
 	reg := loadTestIcons(t)
 
-	// 6 lanes (<= 6 pre-wrap threshold) inside Managed Services on a wide diagram triggers:
-	// 1. shouldDockGovBottom (m.ar > 2.35) -> multi-column .dock-bottom > .governance-panel grid.
-	// 2. narrowWideStage stepping --lane-cols down (6 -> 5 -> 4...) instead of .stack-vertical.
+	// 6 lanes (<= 6 pre-wrap threshold) inside Managed Services on a wide diagram triggers
+	// narrowWideStage stepping --lane-cols down (6 -> 5 -> 4...) instead of .stack-vertical,
+	// with no governance panel emitted even when transversal items are present in the manifest.
 	containers := []manifest.Container{
 		{ID: "proj", Title: "wide-gov-proj", Kind: manifest.ContainerProject, OrderHint: 10},
 		{ID: "managed", Title: "Managed Services & Messaging", Kind: manifest.ContainerExposureZone, Exposure: "PRIVATE", ParentContainerID: "proj", OrderHint: 20},
@@ -1348,7 +1303,7 @@ func TestHeadlessChromeBottomGovernanceGridAndARPingPongGuards(t *testing.T) {
 		})
 	}
 	m := layoutManifest(containers, manifest.View{
-		ID: manifest.SystemIndexViewID, Title: "Wide Governance & Lane Stepping",
+		ID: manifest.SystemIndexViewID, Title: "Wide Lane Stepping",
 		Archetype: manifest.ArchetypeLayeredFlow, AccentMode: manifest.AccentRuntime,
 		IncludeTransversalPanel: true,
 		ContainerIDs:            []string{"proj", "managed"},
@@ -1369,30 +1324,25 @@ func TestHeadlessChromeBottomGovernanceGridAndARPingPongGuards(t *testing.T) {
 
 	type domCheck struct {
 		OK            bool    `json:"ok"`
-		DockedBottom  bool    `json:"dockedBottom"`
-		GovColXs      int     `json:"govColXs"`
+		HasGovPanel   bool    `json:"hasGovPanel"`
 		StackVertical bool    `json:"stackVertical"`
 		WrapLanes     bool    `json:"wrapLanes"`
 		LaneCols      int     `json:"laneCols"`
 		AR            float64 `json:"ar"`
 	}
 	got := evalRoutedPage[domCheck](t, chromePath, raw, `window.__GCP_ARCH_RENDER_PROMISE__.then(r => {
-		const vb = document.querySelector('.view-body');
 		const body = document.querySelector('.arch-box[data-container-id="managed"] > .arch-box-body');
-		const cells = Array.from(document.querySelectorAll('.governance-panel .gov-group, .governance-panel .gov-footer'));
-		const xs = new Set(cells.map(el => Math.round(el.getBoundingClientRect().left / 20)));
 		return {
 			ok: r.ok,
-			dockedBottom: vb.classList.contains('dock-bottom'),
-			govColXs: xs.size,
+			hasGovPanel: document.querySelector('.governance-panel') !== null,
 			stackVertical: body.classList.contains('stack-vertical'),
 			wrapLanes: body.classList.contains('wrap-lanes'),
 			laneCols: parseInt(body.style.getPropertyValue('--lane-cols') || '6', 10),
 			ar: r.viewReports[0].aspect_ratio
 		};
 	})`)
-	if !got.OK || !got.DockedBottom || got.GovColXs < 3 {
-		t.Fatalf("expected bottom-docked governance panel with >= 3 side-by-side grid columns, got %+v", got)
+	if !got.OK || got.HasGovPanel {
+		t.Fatalf("expected clean render with no governance panel, got %+v", got)
 	}
 	if got.StackVertical || !got.WrapLanes || got.LaneCols < 2 || got.LaneCols >= 6 {
 		t.Fatalf("expected narrowWideStage to wrap 6 lanes into 2..5 columns without stack-vertical, got %+v", got)
@@ -1434,11 +1384,11 @@ func TestHeadlessChromeIntraProjectEdgeAndPillStayInsideProject(t *testing.T) {
 	stacked := bytes.Replace(raw, []byte(`class="arch-box-body"`), []byte(`class="arch-box-body stack-vertical"`), 1)
 
 	type projRes struct {
-		OK            bool     `json:"ok"`
-		WireEscaped   bool     `json:"wireEscaped"`
-		PillEscaped   bool     `json:"pillEscaped"`
-		FootnoteFound bool     `json:"footnoteFound"`
-		PillLabels    []string `json:"pillLabels"`
+		OK             bool     `json:"ok"`
+		WireEscaped    bool     `json:"wireEscaped"`
+		PillEscaped    bool     `json:"pillEscaped"`
+		CleanPillFound bool     `json:"cleanPillFound"`
+		PillLabels     []string `json:"pillLabels"`
 	}
 	got := evalRoutedPage[projRes](t, chromePath, stacked, `window.__GCP_ARCH_RENDER_PROMISE__.then(r => {
 		const stage = document.querySelector('.diagram-stage').getBoundingClientRect();
@@ -1454,23 +1404,28 @@ func TestHeadlessChromeIntraProjectEdgeAndPillStayInsideProject(t *testing.T) {
 			}
 		}
 		let pillEscaped = false;
-		let footnoteFound = false;
+		let cleanPillFound = false;
 		const pillLabels = [];
 		for (const g of document.querySelectorAll('svg.connector-layer g.verb-pill')) {
 			const txt = (g.textContent || '').trim();
 			pillLabels.push(txt);
 			if (txt.includes('HTTPS :443')) {
-				if (txt === 'HTTPS :443 [1]') footnoteFound = true;
+				if (txt === 'HTTPS :443') cleanPillFound = true;
 				const rc = g.querySelector('rect');
 				const pl = parseFloat(rc.getAttribute('x')), pt = parseFloat(rc.getAttribute('y'));
 				const prx = pl + parseFloat(rc.getAttribute('width')), pby = pt + parseFloat(rc.getAttribute('height'));
 				if (pl < pb.l || prx > pb.r || pt < pb.t || pby > pb.b) pillEscaped = true;
 			}
 		}
-		return { ok: r.ok, wireEscaped, pillEscaped, footnoteFound, pillLabels };
+		return { ok: r.ok, wireEscaped, pillEscaped, cleanPillFound, pillLabels };
 	})`)
-	if !got.OK || got.WireEscaped || got.PillEscaped || !got.FootnoteFound {
-		t.Fatalf("expected intra-project wire and footnote pill 'HTTPS :443 [1]' strictly inside PROJECT, got %+v", got)
+	if !got.OK || got.WireEscaped || got.PillEscaped || !got.CleanPillFound {
+		t.Fatalf("expected intra-project wire and clean pill 'HTTPS :443' strictly inside PROJECT, got %+v", got)
+	}
+	for _, lbl := range got.PillLabels {
+		if strings.Contains(lbl, "[1]") {
+			t.Fatalf("unexpected footnote suffix in pill label %q (all: %v)", lbl, got.PillLabels)
+		}
 	}
 }
 
@@ -1885,7 +1840,7 @@ func TestHeadlessChromeLeftToRightFanOutJunctionAndLeftPorts(t *testing.T) {
 	}
 }
 
-func TestHeadlessChromeBundledPillFootnotesAndOrphanShelfAvoidance(t *testing.T) {
+func TestHeadlessChromeBundledPillsAndOrphanShelfAvoidance(t *testing.T) {
 	chromePath := requireChromeForTest(t)
 	reg := loadTestIcons(t)
 
@@ -1896,7 +1851,7 @@ func TestHeadlessChromeBundledPillFootnotesAndOrphanShelfAvoidance(t *testing.T)
 	}
 	v := manifest.View{
 		ID:           manifest.SystemIndexViewID,
-		Title:        "Mixed Footnote Bundles & Orphan Shelf Avoidance",
+		Title:        "Bundled Pills & Orphan Shelf Avoidance",
 		Archetype:    manifest.ArchetypeLayeredFlow,
 		AccentMode:   manifest.AccentRuntime,
 		ContainerIDs: []string{"proj", "managed", "ext"},
@@ -1910,10 +1865,10 @@ func TestHeadlessChromeBundledPillFootnotesAndOrphanShelfAvoidance(t *testing.T)
 			{ComponentID: "vpn_ext", ContainerID: "ext", Column: 3},
 		},
 		Edges: []manifest.Edge{
-			// Mixed footnote bundle: edge 0 has rationale -> [1], edge 1 has empty rationale -> 0, bundled pill must preserve [1].
+			// Inferred bundle with mixed rationales must emit clean bundled verb without footnote suffixes.
 			{From: "app_a", To: "bucket_rw", Verb: "Reads/writes", FlowKind: manifest.FlowRuntime, SemanticTag: "data", Provenance: manifest.ProvenanceInferred, InferenceRationale: "IAM roles/storage.objectAdmin"},
 			{From: "app_b", To: "bucket_rw", Verb: "Reads/writes", FlowKind: manifest.FlowRuntime, SemanticTag: "data", Provenance: manifest.ProvenanceInferred, InferenceRationale: ""},
-			// Multi-footnote bundle: edges carry [2] and [3], bundled pill must preserve [2,3].
+			// Multi-inferred bundle must emit clean bundled verb without footnote suffixes.
 			{From: "app_a", To: "bq_mart", Verb: "Queries BQ", FlowKind: manifest.FlowRuntime, SemanticTag: "data", Provenance: manifest.ProvenanceInferred, InferenceRationale: "SA bigquery.jobUser"},
 			{From: "app_b", To: "bq_mart", Verb: "Queries BQ", FlowKind: manifest.FlowRuntime, SemanticTag: "data", Provenance: manifest.ProvenanceInferred, InferenceRationale: "Env BQ_DATASET"},
 			// Cross-container wire whose endpoints are outside .orphan-shelf.
@@ -1952,11 +1907,16 @@ func TestHeadlessChromeBundledPillFootnotesAndOrphanShelfAvoidance(t *testing.T)
 	if !got.OK || !got.HasOrphanShelf {
 		t.Fatalf("expected clean render with .orphan-shelf present, got %+v", got)
 	}
-	if !slices.Contains(got.Labels, "Reads/writes (2×) [1]") {
-		t.Fatalf("expected mixed-footnote bundled pill 'Reads/writes (2×) [1]', got %v", got.Labels)
+	if !slices.Contains(got.Labels, "Reads/writes (2×)") {
+		t.Fatalf("expected bundled pill 'Reads/writes (2×)', got %v", got.Labels)
 	}
-	if !slices.Contains(got.Labels, "Queries BQ (2×) [2,3]") {
-		t.Fatalf("expected multi-footnote bundled pill 'Queries BQ (2×) [2,3]', got %v", got.Labels)
+	if !slices.Contains(got.Labels, "Queries BQ (2×)") {
+		t.Fatalf("expected bundled pill 'Queries BQ (2×)', got %v", got.Labels)
+	}
+	for _, lbl := range got.Labels {
+		if strings.Contains(lbl, "[") {
+			t.Fatalf("unexpected footnote bracket in bundled pill %q (all: %v)", lbl, got.Labels)
+		}
 	}
 	if got.OrphanShelfHit {
 		t.Fatalf("expected active wires to avoid .orphan-shelf, got %+v", got)
