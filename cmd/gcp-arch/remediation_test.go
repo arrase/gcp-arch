@@ -43,29 +43,17 @@ func TestUnsetHomeAndXDGSucceedsOnValidateAndRender(t *testing.T) {
 	}
 
 	outDir := filepath.Join(t.TempDir(), "render-out")
-	renderDeps := appDeps{
-		loadConfig: loadDefaultConfig,
-		newBrowserRunner: func(_, _ string) (render.BrowserRunner, error) {
-			return &stubBrowserRunner{
-				handler: func(_ context.Context, req render.BrowserRenderRequest) (*render.BrowserOutput, error) {
-					return &render.BrowserOutput{
-						Result: render.BrowserRenderResult{OK: true, HTML: string(req.HTML)},
-					}, nil
-				},
-			}, nil
-		},
-	}
 	stdout.Reset()
 	stderr.Reset()
-	if code := run([]string{"render", manifestPath, "--format", "html", "-o", outDir}, &stdout, &stderr, renderDeps); code != exitOK {
+	if code := run([]string{"render", manifestPath, "-o", outDir}, &stdout, &stderr, defaultDeps()); code != exitOK {
 		t.Fatalf("render with unset HOME+XDG exit=%d, want 0 (stderr=%s)", code, stderr.String())
 	}
-	if _, err := os.Stat(filepath.Join(outDir, "architecture.html")); err != nil {
-		t.Fatalf("expected architecture.html to be written: %v", err)
+	if _, err := os.Stat(filepath.Join(outDir, render.DefaultOutputFilename)); err != nil {
+		t.Fatalf("expected %s to be written: %v", render.DefaultOutputFilename, err)
 	}
 }
 
-func TestMalformedConfigDoesNotBreakValidate(t *testing.T) {
+func TestMalformedConfigDoesNotBreakValidateOrRender(t *testing.T) {
 	tmp := t.TempDir()
 	cfgDir := filepath.Join(tmp, "gcp-arch")
 	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
@@ -94,11 +82,17 @@ func TestMalformedConfigDoesNotBreakValidate(t *testing.T) {
 		t.Fatalf("unexpected validation report: err=%v rep=%+v", err, rep)
 	}
 
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"render", manifestPath, "-o", filepath.Join(tmp, "out")}, &stdout, &stderr, deps); code != exitOK {
+		t.Fatalf("render with malformed config.yaml exit=%d, want 0 (stderr=%s)", code, stderr.String())
+	}
+
 	// Config-aware commands still surface malformed config.yaml as exit 2.
 	stdout.Reset()
 	stderr.Reset()
-	if code := run([]string{"render", manifestPath, "--format", "html", "-o", filepath.Join(tmp, "out")}, &stdout, &stderr, deps); code != exitUsage {
-		t.Fatalf("render with malformed config.yaml exit=%d, want 2 (stderr=%s)", code, stderr.String())
+	if code := run([]string{"preflight", "--projects", "app-prod"}, &stdout, &stderr, deps); code != exitUsage {
+		t.Fatalf("preflight with malformed config.yaml exit=%d, want 2 (stderr=%s)", code, stderr.String())
 	}
 }
 
@@ -151,51 +145,6 @@ func TestCleanConfigProjectAliasesDeterministicErrors(t *testing.T) {
 	}
 }
 
-func TestRenderUntrimmedChromePathSucceeds(t *testing.T) {
-	tmp := t.TempDir()
-	_, manifestPath := acmeFixturePaths(t)
-
-	fakeChrome := filepath.Join(tmp, "fake-chrome")
-	if err := os.WriteFile(fakeChrome, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	var gotFindExplicit, gotReqChromePath string
-	deps := appDeps{
-		newBrowserRunner: func(explicit, fallback string) (render.BrowserRunner, error) {
-			gotFindExplicit = explicit
-			found, err := render.FindChrome(explicit, fallback)
-			if err != nil {
-				return nil, err
-			}
-			return &stubBrowserRunner{
-				handler: func(_ context.Context, req render.BrowserRenderRequest) (*render.BrowserOutput, error) {
-					gotReqChromePath = req.ChromePath
-					if found != fakeChrome {
-						return nil, errors.New("unexpected chrome binary")
-					}
-					return &render.BrowserOutput{
-						Result: render.BrowserRenderResult{OK: true, HTML: string(req.HTML)},
-					}, nil
-				},
-			}, nil
-		},
-	}
-
-	var stdout, stderr bytes.Buffer
-	padded := "  " + fakeChrome + " \t "
-	outDir := filepath.Join(tmp, "trimmed-chrome-out")
-	if code := run([]string{"render", manifestPath, "--format", "html", "--chrome-path", padded, "-o", outDir}, &stdout, &stderr, deps); code != exitOK {
-		t.Fatalf("render with padded --chrome-path exit=%d, want 0 (stderr=%s)", code, stderr.String())
-	}
-	if gotFindExplicit != fakeChrome {
-		t.Fatalf("FindRunner received untrimmed explicit path %q, want %q", gotFindExplicit, fakeChrome)
-	}
-	if gotReqChromePath != fakeChrome {
-		t.Fatalf("BrowserRenderRequest.ChromePath = %q, want trimmed %q", gotReqChromePath, fakeChrome)
-	}
-}
-
 func TestRenderFactsLegacyManifestMatchesValidateFacts(t *testing.T) {
 	tmp := t.TempDir()
 	factsPath, manifestPath := acmeFixturePaths(t)
@@ -213,51 +162,28 @@ func TestRenderFactsLegacyManifestMatchesValidateFacts(t *testing.T) {
 		t.Fatalf("validate --facts on legacy manifest exit=%d, want 0 (stderr=%s)", code, stderr.String())
 	}
 
-	validPNG := makeValidMockPNG(t)
-	mockRenderDeps := appDeps{
-		newBrowserRunner: func(_, _ string) (render.BrowserRunner, error) {
-			return &stubBrowserRunner{
-				handler: func(_ context.Context, req render.BrowserRenderRequest) (*render.BrowserOutput, error) {
-					return &render.BrowserOutput{
-						Result: render.BrowserRenderResult{OK: true, HTML: string(req.HTML)},
-						PDF:    []byte("%PDF-1.4\n"),
-						PNGs:   map[string][]byte{"00-overview.png": validPNG},
-					}, nil
-				},
-			}, nil
-		},
-	}
-
 	outLegacy := filepath.Join(tmp, "legacy-out")
 	stdout.Reset()
 	stderr.Reset()
-	if code := run([]string{"render", manifestPath, "--facts", factsPath, "--format", "pdf,png,html", "--geometry-report", "-o", outLegacy}, &stdout, &stderr, mockRenderDeps); code != exitOK {
+	if code := run([]string{"render", manifestPath, "--facts", factsPath, "-o", outLegacy}, &stdout, &stderr, appDeps{}); code != exitOK {
 		t.Fatalf("render --facts on legacy manifest exit=%d, want 0 (stderr=%s)", code, stderr.String())
 	}
-	rawGeo, err := os.ReadFile(filepath.Join(outLegacy, "geometry_report.json"))
-	if err != nil {
-		t.Fatalf("read geometry_report.json: %v", err)
-	}
-	var geo render.GeometryReport
-	if err := json.Unmarshal(rawGeo, &geo); err != nil {
-		t.Fatalf("unmarshal geometry_report.json: %v", err)
-	}
-	if geo.Conservation != nil {
-		t.Fatalf("expected nil conservation on legacy manifest render, got %+v", geo.Conservation)
+	if _, err := os.Stat(filepath.Join(outLegacy, render.DefaultOutputFilename)); err != nil {
+		t.Fatalf("expected legacy render output %s: %v", render.DefaultOutputFilename, err)
 	}
 
 	// Verify --facts file errors are still enforced on legacy manifests.
 	stdout.Reset()
 	stderr.Reset()
-	if code := run([]string{"render", manifestPath, "--facts", filepath.Join(tmp, "missing.json"), "--format", "html", "-o", filepath.Join(tmp, "miss")}, &stdout, &stderr, mockRenderDeps); code != exitRuntime {
+	if code := run([]string{"render", manifestPath, "--facts", filepath.Join(tmp, "missing.json"), "-o", filepath.Join(tmp, "miss")}, &stdout, &stderr, appDeps{}); code != exitRuntime {
 		t.Fatalf("render --facts missing file exit=%d, want 1", code)
 	}
 
 	// Verify layered_flow manifests still enforce conservation in render --facts.
-	assertRenderFactsEnforcesLayeredFlowConservation(t, tmp, mockRenderDeps)
+	assertRenderFactsEnforcesLayeredFlowConservation(t, tmp)
 }
 
-func assertRenderFactsEnforcesLayeredFlowConservation(t *testing.T, tmp string, renderDeps appDeps) {
+func assertRenderFactsEnforcesLayeredFlowConservation(t *testing.T, tmp string) {
 	t.Helper()
 	minFactsPath := filepath.Join(tmp, "min.facts.json")
 	facts := writeMinimalFactsFile(t, minFactsPath, false)
@@ -276,10 +202,14 @@ func assertRenderFactsEnforcesLayeredFlowConservation(t *testing.T, tmp string, 
 	extraFactsPath := filepath.Join(tmp, "extra.facts.json")
 	writeMinimalFactsFile(t, extraFactsPath, true)
 
+	failDir := filepath.Join(tmp, "layered-fail")
 	stdout.Reset()
 	stderr.Reset()
-	if code := run([]string{"render", layeredPath, "--facts", extraFactsPath, "--format", "html", "-o", filepath.Join(tmp, "layered-fail")}, &stdout, &stderr, renderDeps); code != exitUsage {
+	if code := run([]string{"render", layeredPath, "--facts", extraFactsPath, "-o", failDir}, &stdout, &stderr, appDeps{}); code != exitUsage {
 		t.Fatalf("render --facts conservation failure on layered_flow manifest exit=%d, want 2 (stderr=%s)", code, stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(failDir, render.DefaultOutputFilename)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("conservation failure unexpectedly wrote drawio output (stat err=%v)", err)
 	}
 }
 

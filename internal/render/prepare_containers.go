@@ -21,7 +21,7 @@ const (
 	LayoutSplitSideStack ContainerLayoutMode = "split_side_stack"
 )
 
-// PreparedContainerNode represents a nested Flexbox container box and its children/lanes.
+// PreparedContainerNode represents a nested architecture container box and its children/lanes.
 type PreparedContainerNode struct {
 	ID                string
 	Title             string
@@ -40,33 +40,6 @@ type PreparedContainerNode struct {
 	Children          []PreparedContainerNode
 	PrimaryChildren   []PreparedContainerNode
 	SecondaryChildren []PreparedContainerNode
-}
-
-// BodyClass returns the optional CSS modifier class for .arch-box-body.
-func (n PreparedContainerNode) BodyClass() string {
-	switch n.LayoutMode {
-	case LayoutStackVertical, LayoutSplitTopBottom:
-		return "stack-vertical"
-	default:
-		if n.WrapLaneCols > 0 {
-			return "wrap-lanes"
-		}
-		return ""
-	}
-}
-
-// SecondaryWrapperClass returns the wrapper class for SecondaryChildren, or "" when unsplit.
-func (n PreparedContainerNode) SecondaryWrapperClass() string {
-	switch n.LayoutMode {
-	case LayoutSplitTwoColumn:
-		return "vpc-regions-stack"
-	case LayoutSplitTopBottom:
-		return "projects-row"
-	case LayoutSplitSideStack:
-		return "projects-stack"
-	default:
-		return ""
-	}
 }
 
 // PreparedLane represents a vertical column of cards sharing a topological band inside a container.

@@ -13,7 +13,6 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/arrase/gcp-arch/internal/render"
 	"github.com/arrase/gcp-arch/internal/synth"
 )
 
@@ -54,8 +53,6 @@ type appConfig struct {
 	Model          string            `yaml:"model"`
 	ThinkingLevel  string            `yaml:"thinking_level"`
 	CloudBuildRuns *int              `yaml:"cloudbuild_runs"`
-	ChromePath     string            `yaml:"chrome_path"`
-	Format         stringSlice       `yaml:"format"`
 }
 
 func defaultConfigPath() (string, error) {
@@ -127,7 +124,6 @@ func validateConfig(cfg *appConfig) error {
 	cfg.VertexLocation = strings.TrimSpace(cfg.VertexLocation)
 	cfg.Model = strings.TrimSpace(cfg.Model)
 	cfg.ThinkingLevel = strings.TrimSpace(cfg.ThinkingLevel)
-	cfg.ChromePath = strings.TrimSpace(cfg.ChromePath)
 
 	if _, err := synth.ParseThinkingLevel(cfg.ThinkingLevel); err != nil {
 		return err
@@ -135,11 +131,7 @@ func validateConfig(cfg *appConfig) error {
 	if cfg.CloudBuildRuns != nil && *cfg.CloudBuildRuns < 1 {
 		return fmt.Errorf("cloudbuild_runs must be >= 1")
 	}
-	if cfg.Format == nil {
-		return nil
-	}
-	_, err = render.ParseFormats(strings.Join(cfg.Format, ","))
-	return err
+	return nil
 }
 
 func cleanConfigProjectAliases(raw map[string]string) (map[string]string, error) {

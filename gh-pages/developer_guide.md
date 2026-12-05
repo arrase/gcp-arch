@@ -1,6 +1,6 @@
 # Developer Guide
 
-Welcome to the `gcp-arch` developer guide. This page covers local setup, static builds, dependency architecture, race and headless Chrome test suites, `golangci-lint` v2 configuration, CI/CD & security pipelines, and step-by-step extension workflows.
+Welcome to the `gcp-arch` developer guide. This page covers local setup, static builds, dependency architecture, race and draw.io layout/XML test suites, `golangci-lint` v2 configuration, CI/CD & security pipelines, and step-by-step extension workflows.
 
 ---
 
@@ -8,10 +8,10 @@ Welcome to the `gcp-arch` developer guide. This page covers local setup, static 
 
 | Tool | Requirement | Purpose |
 | :--- | :--- | :--- |
-| **Go** | **`1.26.11`+** ([`go.mod`](https://github.com/arrase/gcp-arch/blob/main/go.mod)) | Compiling the static `CGO_ENABLED=0` binary and running unit, race, and coverage suites |
-| **Chrome or Chromium** | Local binary on `PATH` or `CHROME_PATH` | Executing real headless rendering tests in [`internal/render/render_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/render/render_test.go), [`internal/render/layout_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/render/layout_test.go), and [`cmd/gcp-arch/e2e_test.go`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/e2e_test.go) |
+| **Go** | **`1.26.11`+** ([`go.mod`](https://github.com/arrase/gcp-arch/blob/main/go.mod)) | Compiling the static `CGO_ENABLED=0` binary and running all unit, race, draw.io layout, and E2E suites |
 | **`golangci-lint`** | **v2** ([`.golangci.yml`](https://github.com/arrase/gcp-arch/blob/main/.golangci.yml) `version: "2"`) | Local static analysis and `gofmt` verification matching GitHub Actions CI |
 | **MkDocs Material** | `mkdocs-material==9.7.7` (Python 3.14 in CI) | Live local preview (`mkdocs serve`) and strict documentation builds (`mkdocs build --strict`) |
+| **draw.io Desktop / CLI** *(optional)* | Local `drawio` binary | Visual QA inspection and optional PNG preview export (`drawio -x -f png`) from generated `.drawio` files |
 
 ---
 
@@ -72,8 +72,8 @@ Every direct dependency in [`go.mod`](https://github.com/arrase/gcp-arch/blob/ma
 | `google.golang.org/protobuf` | `v1.36.12` | `structpb.Struct` / `timestamppb.Timestamp` decoding for CAI assets and `ReadTime` pinning |
 | `google.golang.org/genproto` / `googleapis/api` / `googleapis/rpc` | pinned commits | Structured `errdetails.ErrorInfo` unpacking (`QUOTA_FATAL`, `VPC_SC_BLOCKED`, `TARGET_SERVICE_DISABLED` via [`ErrorKind`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/client.go#L68-L79)) |
 | `gopkg.in/yaml.v3` | `v3.0.1` | Strict `KnownFields(true)` decoding and canonical 2-space encoding for `architecture.yaml`, `config.yaml`, and `icons.yaml` |
-| `github.com/chromedp/chromedp` | `v0.24.0` | Isolated headless Chrome/Chromium orchestration over CDP |
-| `github.com/chromedp/cdproto` | `v0.160.8` | Typed CDP calls (`emulation.SetDeviceMetricsOverride`, `page.CaptureScreenshot`, `page.PrintToPDF`) |
+
+*(Stage 3 draw.io rendering uses only the Go standard library — `encoding/xml`, `encoding/base64`, `html`, and `internal/atomicfile` — requiring zero external rendering dependencies.)*
 
 ---
 
@@ -93,54 +93,24 @@ Inspect per-package and per-function coverage:
 go tool cover -func=coverage.out | tail -n 25
 ```
 
-`gcp-arch` targets **`>= 85%`** test coverage across `internal/...` packages (`internal/render/assets/**` is excluded from Go coverage instrumentation in [`sonar-project.properties`](https://github.com/arrase/gcp-arch/blob/main/sonar-project.properties)).
+`gcp-arch` targets **`>= 85%`** test coverage across `internal/...` packages.
 
 ### Golden Test Fixtures ([`testdata/`](https://github.com/arrase/gcp-arch/tree/main/testdata))
 
 | Fixture File | Format | Contents & Usage |
 | :--- | :---: | :--- |
 | [`testdata/acme_cicd_v3.facts.json`](https://github.com/arrase/gcp-arch/blob/main/testdata/acme_cicd_v3.facts.json) | `v3` JSON | Synthetic sanitized `acme-cicd` snapshot (**44** `FactResource` entries, **93** `FactEdge` entries) driving offline synthesis, validation, E2E pipeline tests, and [`examples/platform-cicd/`](https://github.com/arrase/gcp-arch/tree/main/examples/platform-cicd). |
-| [`testdata/acme_cicd_expected.architecture.yaml`](https://github.com/arrase/gcp-arch/blob/main/testdata/acme_cicd_expected.architecture.yaml) | `v1` YAML | Frozen 4-view, 14-component reference manifest validating Day-2 `--reconcile` backward compatibility and real headless Chrome export. |
+| [`testdata/acme_cicd_expected.architecture.yaml`](https://github.com/arrase/gcp-arch/blob/main/testdata/acme_cicd_expected.architecture.yaml) | `v1` YAML | Frozen 4-view, 14-component reference manifest validating Day-2 `--reconcile` backward compatibility and multi-page `.drawio` export. |
 | [`testdata/examples/*.facts.json`](https://github.com/arrase/gcp-arch/tree/main/testdata/examples) | `v3` JSON | **5** synthetic multi-project `v3` fixtures backing [`examples/retail-cloud-native/`](https://github.com/arrase/gcp-arch/tree/main/examples/retail-cloud-native), [`examples/fintech-global-payments/`](https://github.com/arrase/gcp-arch/tree/main/examples/fintech-global-payments), [`examples/enterprise-lakehouse-mlops/`](https://github.com/arrase/gcp-arch/tree/main/examples/enterprise-lakehouse-mlops), [`examples/agentic-ai-document-platform/`](https://github.com/arrase/gcp-arch/tree/main/examples/agentic-ai-document-platform), and [`examples/enterprise-zero-trust-mesh/`](https://github.com/arrase/gcp-arch/tree/main/examples/enterprise-zero-trust-mesh), plus offline skeleton, conservation, orphan, and detail-edge checks in [`internal/synth/synth_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/synth_test.go#L48-L72) and [`internal/synth/stage2_fixes_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/stage2_fixes_test.go#L47-L68). |
 | [`testdata/catalog/*.facts.json`](https://github.com/arrase/gcp-arch/tree/main/testdata/catalog) | `v3` JSON | **10** synthetic catalog fixtures covering simple 3-tier workloads through 24-service meshes and IAM explosions, driving deterministic skeleton, conservation, orphan, detail-view, and Day-2 reconcile tests (including `TestReconcileDeltaPathPreservesCuratedEdits` at [`reconcile_test.go#L161-L250`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/reconcile_test.go#L161-L250)) in [`internal/synth/synth_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/synth_test.go#L35-L46), [`internal/synth/stage2_fixes_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/stage2_fixes_test.go#L47-L68), and [`internal/synth/reconcile_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/reconcile_test.go#L30-L250). |
 
-### Real Headless Chrome, Streaming PNG & E2E Test Suites
+### Pure-Go draw.io Layout, XML & Offline E2E Test Suites
 
-[`internal/render/render_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/render/render_test.go), [`internal/render/layout_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/render/layout_test.go), and [`cmd/gcp-arch/e2e_test.go`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/e2e_test.go) (`TestAcmeCICDOfflineEndToEndAcceptance`, exercising offline CLI `extract`, stubbed `synthesize`, `validate --facts`, headless Chrome `render` + collision gates, and Day-2 `--reconcile`) include end-to-end tests backed by a real local Chrome/Chromium instance (`requireChromeForTest` / `requireChromeForE2E`), complemented by pure-Go streaming PNG unit tests in [`internal/render/pngcheck_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/render/pngcheck_test.go) (`TestStreamingPNGAllFiltersAndColorTypes`, `TestStreamingPNGTwoPassBorderFrameAndEdgeCases`) and cross-stage regression suites in [`cmd/gcp-arch/remediation_test.go`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/remediation_test.go), [`internal/extract/remediation_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/remediation_test.go), [`internal/extract/remediation_part2_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/remediation_part2_test.go), [`internal/manifest/remediation_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/remediation_test.go), [`internal/synth/remediation_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/remediation_test.go), and [`internal/render/remediation_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/render/remediation_test.go):
+All test suites run 100% offline in pure Go (`go test -race ./...`) with zero external binaries required:
 
-- **`-short` Flag (`testing.Short()`):** Running `go test -short ./...` skips all headless Chrome E2E, render, and layout tests (`e2e_test.go#L30-L32`, `render_test.go#L488-L490`) even when Chrome/Chromium is installed or `CI=true` is set.
-- **Local Behavior:** Automatically calls `t.Skipf(...)` if no Chrome/Chromium binary is installed locally.
-- **CI Behavior (`CI=true`):** Hard-fails via `t.Fatalf(...)` if Chrome/Chromium is missing (unless `-short` is passed), preventing silent skips in CI runners.
-
-The real Chrome suites in [`internal/render/render_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/render/render_test.go) and [`internal/render/layout_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/render/layout_test.go) verify:
-
-| Test Function | Verification Scope |
-| :--- | :--- |
-| [`TestHeadlessChromeAcmeCICDGoldenSuite`](https://github.com/arrase/gcp-arch/blob/main/internal/render/render_test.go#L557) | Renders all 4 golden `acme-cicd` views: checks `data-gcp-arch-routed="1"` idempotency guard, `4` injected `connector-layer` SVGs, passing geometry & streaming PNG checks, valid `%PDF-` header, exact `/Type /Page` count (`4`), and non-empty zlib-decompressed vector text streams (`BT`/`Tj`). |
-| [`TestHeadlessChromeBipartiteCrossingsAndHaloBridges`](https://github.com/arrase/gcp-arch/blob/main/internal/render/render_test.go#L676) | Renders irreducible bipartite graphs **K<sub>2,2</sub>** (`K2,2`) and **K<sub>3,3</sub>** (`K3,3`), asserting zero collisions, `data-bridge="1"` + `data-bridge-halo="1"` jump-arc paths, and strict SVG paint order. |
-| [`TestHeadlessChromeHighFanInHybridManifestAndGeometryReport`](https://github.com/arrase/gcp-arch/blob/main/internal/render/render_test.go#L721) | Renders a high-fan-in multi-container `layered_flow` manifest with `--geometry-report` enabled, verifying zero collisions, non-empty `NodeBoxes`/`ContainerBoxes`/`BadgeBoxes`, and passing streaming pixel checks. |
-| [`TestHeadlessChromeForcedCollisionsReturnLayoutCollisionError`](https://github.com/arrase/gcp-arch/blob/main/internal/render/render_test.go#L842) | Invokes `ChromeDPRunner.Render` directly to verify both forced card overlaps and `text-overflow: ellipsis` truncation return `*LayoutCollisionError`. *(Zero-files-written enforcement on collision is verified separately by [`testRenderLayoutCollisionError`](https://github.com/arrase/gcp-arch/blob/main/internal/render/render_test.go#L333) using `mockBrowserRunner`.)* |
-| [`TestHeadlessChromeMultiViewHugeCanvasIsolationAndBoxAlignment`](https://github.com/arrase/gcp-arch/blob/main/internal/render/render_test.go#L1008) | Verifies per-view isolation (`__GCP_ARCH_ISOLATE_VIEW__` / `__GCP_ARCH_HIDE_VIEW__`) and pixel-aligned `NodeBoxes` across multi-view large canvases. |
-| [`TestHeadlessChromeLargeScaleAreaCapAndPDFPagination`](https://github.com/arrase/gcp-arch/blob/main/internal/render/render_test.go#L1074) | Verifies adaptive Retina DPI clamping under the `8,192px` max-dim / `28M` px area cap and exact 1:1 per-view vector PDF pagination. |
-| [`TestPixelVerificationRejectsBlankAndSolidPNGs`](https://github.com/arrase/gcp-arch/blob/main/internal/render/render_test.go#L1171) | Verifies `blank_white`, `overfilled_solid`, `monochrome_gray`, `partial_tile_node_box_blank`, `valid_multicolor`, and real-Chrome blank opacity-zero PNGs (`*GeometryReportError` on failures). *(1px dark border frames and edge-clipped PNGs `png_clipped_edges` are tested in [`internal/render/pngcheck_test.go#L278-L366`](https://github.com/arrase/gcp-arch/blob/main/internal/render/pngcheck_test.go#L278-L366) via `TestStreamingPNGTwoPassBorderFrameAndEdgeCases`.)* |
-| [`TestHeadlessChromeNestedFlexboxContainerStyling`](https://github.com/arrase/gcp-arch/blob/main/internal/render/layout_test.go#L233) | Renders a 7-level nested Flexbox hierarchy (`Org -> Folder -> Project -> VPC -> Region -> Subnet -> GKE` + `PSA`) and asserts computed CSS border styles, fills, and depth `7` counted across `.arch-box` ancestors in JS (since `data-depth` is not emitted in [`html.go`](https://github.com/arrase/gcp-arch/blob/main/internal/render/html.go#L199)). |
-| [`TestHeadlessChromeCollisionKeepsConnectorsInStandaloneHTML`](https://github.com/arrase/gcp-arch/blob/main/internal/render/layout_test.go#L277) | Injects a mid-corridor `.arch-card` blocker and verifies standalone HTML preserves the rendered `svg.connector-layer` strokes while still reporting `ok: false` and omitting `data-gcp-arch-routed`. |
-| [`TestHeadlessChromePrintScaleFitsWideContent`](https://github.com/arrase/gcp-arch/blob/main/internal/render/layout_test.go#L304) | Renders a wide (`>= 1500px`) view stage and asserts full-width `2.0x` PNG capture, `--print-scale` width scaling (`router.js` computes `PRINT_MAX_WIDTH / w` with `PRINT_MAX_WIDTH = 1060`; test asserts `1060 / rect.Width` plus `--print-frame-w` / `--print-frame-h` on `.print-page`), and single-page PDF output. |
-| [`TestHeadlessChromeTextSelectorCoverage`](https://github.com/arrase/gcp-arch/blob/main/internal/render/layout_test.go#L344) | Verifies `TEXT_AUDIT_SELECTOR` covers all **14** active diagram text selectors without blind spots. |
-| [`TestHeadlessChromeSourceFanOutZeroUnplacedPills`](https://github.com/arrase/gcp-arch/blob/main/internal/render/layout_test.go#L420) | Verifies source fan-out pill bundling and sibling reclamation (`placeAllViewPills`) leave zero unplaced labels. |
-| [`TestHeadlessChromeARFailureReturnsGeometryReportError`](https://github.com/arrase/gcp-arch/blob/main/internal/render/layout_test.go#L467) | Verifies out-of-range PNG aspect ratios fail with `*GeometryReportError` after writing rendered artifacts. |
-| [`TestHeadlessChromeContainerPiercingAvoidance`](https://github.com/arrase/gcp-arch/blob/main/internal/render/layout_test.go#L507) | Verifies the Hanan-grid A* router avoids piercing intermediate containers and cards across complex multi-tier layouts. |
-| [`TestHeadlessChromeEagerBusTrunkBundling`](https://github.com/arrase/gcp-arch/blob/main/internal/render/layout_test.go#L714) | Verifies shared bus trunk bundling (`buildBusBundles(activeEdges, 2)`, applied unconditionally across views in [`router.js`](https://github.com/arrase/gcp-arch/blob/main/internal/render/assets/router.js#L1974)) produces exact bundled fan-in/fan-out pills and zero unplaced labels *(alongside additional `layout_test.go` checks for vertical port/pill-wire clearance, clean underscore wrapping, stacked borders, shared side-port separation, wide-header direct vertical entry, and pill-border clearance)*. |
-| [`TestHeadlessChromeGenTestDenseManagedWrappingAndSub20BusBundling`](https://github.com/arrase/gcp-arch/blob/main/internal/render/layout_test.go#L1222) | Verifies dense leaf-container wrapping (`WrapLaneCols >= 3`, connected lanes ordered first, balanced `[0.50, 2.45]` AR) and sub-20-edge exact bus bundling (`12×` `Data owner` pill + singleton pill). |
-| [`TestHeadlessChromeWideLaneSteppingAndARPingPongGuards`](https://github.com/arrase/gcp-arch/blob/main/internal/render/layout_test.go#L1281) | Verifies wide diagrams emit no `.governance-panel` (even when `transversal_items` / `include_transversal_panel` are present) and step `--lane-cols` down via `narrowWideStage` without `.stack-vertical` AR ping-pong, keeping AR in `[0.45, 2.35]`. |
-| [`TestHeadlessChromeIntraProjectEdgeAndPillStayInsideProject`](https://github.com/arrase/gcp-arch/blob/main/internal/render/layout_test.go#L1355) | Verifies intra-project wires and clean inferred edge pills (`'HTTPS :443'`, with no `[1]` footnote suffix) stay confined inside their parent `PROJECT` container even across stacked internal zones. |
-| [`TestHeadlessChromeBottomFacePortOrderingZeroCrossings`](https://github.com/arrase/gcp-arch/blob/main/internal/render/layout_test.go#L1432) | Verifies down-left bottom-face fan-out ports sort top-to-bottom left-to-right regardless of input edge order, yielding zero crossings and zero bridges. |
-| [`TestHeadlessChromeDistinctVerbsNotMisBundled`](https://github.com/arrase/gcp-arch/blob/main/internal/render/layout_test.go#L1521) | Verifies edges sharing target and `semantic_tag` with distinct verbs are never merged into one misleading pill even when total view edges `>= 20`, while identical-verb pairs bundle at `minBundleSize = 2`. |
-| [`TestHeadlessChromeMultiColumnBottomFacePortOrderingZeroCrossings`](https://github.com/arrase/gcp-arch/blob/main/internal/render/layout_test.go#L1597) | Verifies multi-column down-left bottom-face fan-out (`|oa.cx - ob.cx| > 150`) avoids crossings and verifies right-side `EXTERNAL_ZONE` sources enter target right ports. |
-| [`TestHeadlessChromeLeftToRightFanOutJunctionAndLeftPorts`](https://github.com/arrase/gcp-arch/blob/main/internal/render/layout_test.go#L1728) | Verifies left-to-right fan-out junctions stay inside `[hub.right, minTarget.left]` with all targets entered on their left face, and left-to-right fan-in junctions stay inside `[maxSrc.right, hub.left]`. |
-| [`TestHeadlessChromeBundledPillsAndOrphanShelfAvoidance`](https://github.com/arrase/gcp-arch/blob/main/internal/render/layout_test.go#L1843) | Verifies bundled inferred pills emit clean counts without `[N]` footnote suffixes (`Reads/writes (2×)`, `Queries BQ (2×)`) and active wires avoid `.orphan-shelf`. |
-
-[`cmd/gcp-arch/e2e_test.go`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/e2e_test.go) (`TestAcmeCICDOfflineEndToEndAcceptance`) runs the 4-stage offline CLI pipeline (`extract` → `synthesize` + `validate --facts` → headless Chrome `render` + collision exit-`2` gates → Day-2 `--reconcile` 0-LLM fast path and delta notes preservation), while [`internal/synth/synth_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/synth_test.go), [`internal/synth/stage2_fixes_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/stage2_fixes_test.go), and [`internal/synth/reconcile_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/reconcile_test.go) cover deterministic synthesis, conservation, and reconciliation across `testdata/acme_cicd_v3.facts.json`, all 10 `testdata/catalog/*.facts.json` fixtures, and all 5 `testdata/examples/*.facts.json` fixtures, complemented by the cross-stage regression suites in `remediation_test.go` / `remediation_part2_test.go`.
+* **draw.io XML, Layout & Routing Invariants ([`internal/render/render_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/render/render_test.go)):** Verify `PrepareDocument` logical grouping, uncompressed `<mxfile>` / `<diagram>` / `<mxGraphModel>` schema validity, unique cell IDs and acyclic parent chains, embedded `data:image/svg+xml;base64,...` icon URIs, strict child containment inside parent container bounds, zero pairwise overlap between sibling containers or sibling cards, valid port distribution (`[0, 1]`), obstacle-avoiding orthogonal edge routing with NCA parenting, and clean rendering across all 6 `examples/*/architecture.yaml` bundles.
+* **Offline CLI End-to-End Acceptance ([`cmd/gcp-arch/e2e_test.go`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/e2e_test.go), [`cmd/gcp-arch/main_test.go`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/main_test.go), [`cmd/gcp-arch/remediation_test.go`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/remediation_test.go)):** Run the full offline CLI pipeline (`extract` → `synthesize` + `validate --facts` → `render` to both directory `<dir>/architecture.drawio` and explicit `<file>.drawio` paths + `--facts` conservation gating → Day-2 `--reconcile` 0-LLM fast path and curated edit preservation).
+* **Synthesis & Cross-Stage Regression Suites:** [`internal/synth/synth_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/synth_test.go), [`internal/synth/stage2_fixes_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/stage2_fixes_test.go), and [`internal/synth/reconcile_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/reconcile_test.go) cover deterministic synthesis, conservation, and reconciliation across `testdata/acme_cicd_v3.facts.json`, all 10 `testdata/catalog/*.facts.json` fixtures, and all 5 `testdata/examples/*.facts.json` fixtures, complemented by cross-stage regression suites in `remediation_test.go` / `remediation_part2_test.go`.
 
 ---
 
@@ -196,7 +166,7 @@ Every GitHub Actions workflow pins actions to immutable full commit SHAs and dec
 ### Dependabot & SonarQube Cloud Configuration
 
 - **Dependabot ([`.github/dependabot.yml`](https://github.com/arrase/gcp-arch/blob/main/.github/dependabot.yml)):** Schedules weekly Monday `06:00` checks with a **7-day cooldown** for both `gomod` (up to `10` open PRs, prefix `chore(deps)`) and grouped `github-actions` (up to `5` open PRs, prefix `chore(ci)`).
-- **SonarQube Cloud ([`sonar-project.properties`](https://github.com/arrase/gcp-arch/blob/main/sonar-project.properties)):** Configures organization `arrase`, project `arrase_gcp-arch`, `sonar.go.coverage.reportPaths=coverage.out`, `sonar.qualitygate.wait=true`, source exclusions (`**/*_test.go`, `.github/**`, `examples/**`, `testdata/**`, `gh-pages/**`), and coverage exclusions (`internal/render/assets/**`).
+- **SonarQube Cloud ([`sonar-project.properties`](https://github.com/arrase/gcp-arch/blob/main/sonar-project.properties)):** Configures organization `arrase`, project `arrase_gcp-arch`, `sonar.go.coverage.reportPaths=coverage.out`, `sonar.qualitygate.wait=true`, and source exclusions (`**/*_test.go`, `.github/**`, `examples/**`, `testdata/**`, `gh-pages/**`).
 
 ---
 
@@ -210,9 +180,9 @@ Every GitHub Actions workflow pins actions to immutable full commit SHAs and dec
      my_new_service:
        svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#4285F4" d="..."/></svg>'
    ```
-   Ensure the SVG complies strictly with `ValidateSVG` ([`internal/icons/validate.go`](https://github.com/arrase/gcp-arch/blob/main/internal/icons/validate.go)): single `<svg>` root, no `<!DOCTYPE>` or processing instructions, no `<script>`/`<foreignObject>`/`on*` handlers, no external URLs, and only local `#id` references (internal IDs and `<defs>` will be auto-prefixed with `icon-<key>-` and hoisted at load time).
-2. **Update the expected icon count** (`const wantCount = 85`) in `TestLoadRegistryKeysAndFullSprite` ([`internal/icons/icons_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/icons/icons_test.go)).
-3. **Verify compilation, ID uniqueness, and race safety:**
+   Ensure the SVG complies strictly with `ValidateSVG` ([`internal/icons/validate.go`](https://github.com/arrase/gcp-arch/blob/main/internal/icons/validate.go)): single `<svg>` root, no `<!DOCTYPE>` or processing instructions, no `<script>`/`<foreignObject>`/`on*` handlers, no external URLs, and only local `#id` references (the validated raw SVG is pre-encoded into a `data:image/svg+xml;base64,...` data URI at load time).
+2. **Update the expected icon count** (`const wantCount = 85`) in [`internal/icons/icons_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/icons/icons_test.go).
+3. **Verify validation, data-URI encoding, and race safety:**
    ```bash
    go test -v -race ./internal/icons/...
    ```
@@ -230,7 +200,7 @@ Every GitHub Actions workflow pins actions to immutable full commit SHAs and dec
 
 ### 3. Regenerating & Verifying Reference Examples
 
-After modifying [`diagram.css`](https://github.com/arrase/gcp-arch/blob/main/internal/render/assets/diagram.css), [`router.js`](https://github.com/arrase/gcp-arch/blob/main/internal/render/assets/router.js), [`prepare.go`](https://github.com/arrase/gcp-arch/blob/main/internal/render/prepare.go), [`prepare_cards.go`](https://github.com/arrase/gcp-arch/blob/main/internal/render/prepare_cards.go), [`prepare_containers.go`](https://github.com/arrase/gcp-arch/blob/main/internal/render/prepare_containers.go), [`html.go`](https://github.com/arrase/gcp-arch/blob/main/internal/render/html.go), [`icons.yaml`](https://github.com/arrase/gcp-arch/blob/main/internal/icons/assets/icons.yaml), or any example manifest/fixture, regenerate and verify all 6 bundles offline (every `render --format pdf,png,html` run automatically executes headless Chrome collision checks, streaming scanline PNG verification, and `--facts` conservation gating):
+After modifying [`prepare.go`](https://github.com/arrase/gcp-arch/blob/main/internal/render/prepare.go), [`prepare_cards.go`](https://github.com/arrase/gcp-arch/blob/main/internal/render/prepare_cards.go), [`prepare_containers.go`](https://github.com/arrase/gcp-arch/blob/main/internal/render/prepare_containers.go), [`layout.go`](https://github.com/arrase/gcp-arch/blob/main/internal/render/layout.go), [`router.go`](https://github.com/arrase/gcp-arch/blob/main/internal/render/router.go), [`drawio.go`](https://github.com/arrase/gcp-arch/blob/main/internal/render/drawio.go), [`icons.yaml`](https://github.com/arrase/gcp-arch/blob/main/internal/icons/assets/icons.yaml), or any example manifest/fixture, regenerate and verify all 6 bundles offline (100% pure Go with zero external runtime binaries; `--facts` enforces conservation before rendering):
 
 ```bash
 CGO_ENABLED=0 go build -o ./bin/gcp-arch ./cmd/gcp-arch
@@ -246,15 +216,15 @@ do
   slug="${pair%%:*}"
   facts="${pair#*:}"
   ./bin/gcp-arch validate "examples/$slug/architecture.yaml" --facts "$facts"
-  ./bin/gcp-arch render "examples/$slug/architecture.yaml" --facts "$facts" --format pdf,png,html -o "examples/$slug/"
+  ./bin/gcp-arch render "examples/$slug/architecture.yaml" --facts "$facts" -o "examples/$slug/"
 done
 
-# Run offline synthesis, headless Chrome render/layout, and CLI acceptance suites
+# Run offline synthesis, pure-Go draw.io render/layout, and CLI acceptance suites
 go test -v -race ./internal/synth/... ./internal/render/... ./cmd/gcp-arch
 ```
 
-!!! tip "Keeping Gallery Assets Synchronized"
-    When refreshing the `examples/*/views/*.png` outputs, copy the updated PNGs into `gh-pages/assets/img/<slug>/` so the [Examples & Visual Gallery](examples.md) reflects the latest renderer output.
+!!! tip "Keeping Gallery Previews Synchronized"
+    If you have the optional `drawio` desktop CLI installed and want to refresh the static documentation gallery previews in `gh-pages/assets/img/<slug>/`, export each `<diagram>` page from `examples/<slug>/architecture.drawio` via `drawio -x -f png -s 2 -p <page> -o <out>.png examples/<slug>/architecture.drawio`.
 
 ### 4. Previewing & Building Documentation Locally
 

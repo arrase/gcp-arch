@@ -10,13 +10,13 @@ hide:
   </div>
   <h1>GCP Arch</h1>
   <p class="hero-subtitle">
-    A standalone static Go binary (<code>CGO_ENABLED=0</code>) that extracts read-only multi-project Google Cloud metadata, synthesizes evidence-backed multi-view architectures with Gemini 4 on Vertex AI, and renders offline 1:1 per-view vector PDF reports, adaptive up to 2.0x Retina PNG images, and self-contained HTML dossiers.
+    A standalone static Go binary (<code>CGO_ENABLED=0</code>) that extracts read-only multi-project Google Cloud metadata, synthesizes evidence-backed multi-view architectures with Gemini 4 on Vertex AI, and renders offline multi-page draw.io (<code>architecture.drawio</code>) diagrams with zero external runtime dependencies.
   </p>
   <div class="hero-badges">
     <a href="https://go.dev/"><img src="https://img.shields.io/badge/Go-1.26.11-00ADD8.svg?logo=go&amp;logoColor=white" alt="Go 1.26.11"></a>
     <a href="https://github.com/arrase/gcp-arch/releases"><img src="https://img.shields.io/badge/Build-CGO__ENABLED%3D0-4f46e5.svg" alt="Static Binary"></a>
     <a href="https://cloud.google.com/vertex-ai"><img src="https://img.shields.io/badge/Synthesis-Vertex%20AI%20Gemini%204-4285F4.svg?logo=googlecloud&amp;logoColor=white" alt="Vertex AI Gemini 4"></a>
-    <a href="rendering/"><img src="https://img.shields.io/badge/Render-100%25%20Offline%20Chrome-10b981.svg" alt="Offline Rendering"></a>
+    <a href="rendering/"><img src="https://img.shields.io/badge/Render-100%25%20Offline%20draw.io-10b981.svg" alt="Offline draw.io Rendering"></a>
   </div>
   <div class="hero-badges">
     <a href="https://sonarcloud.io/summary/overall?id=arrase_gcp-arch"><img src="https://sonarcloud.io/api/project_badges/measure?project=arrase_gcp-arch&amp;metric=alert_status" alt="Quality Gate Status"></a>
@@ -35,7 +35,7 @@ hide:
 
 <div class="section-header">
   <h2>Key Features</h2>
-  <span>Evidence-backed discovery, closed-world synthesis &amp; print-ready output</span>
+  <span>Evidence-backed discovery, closed-world synthesis &amp; editable draw.io output</span>
 </div>
 
 <div class="projects-grid">
@@ -62,16 +62,16 @@ hide:
   </div>
   <div class="feature-card">
     <div>
-      <i class="fa-solid fa-file-pdf feature-icon" aria-hidden="true"></i>
-      <h3>Offline PDF, Retina PNG &amp; HTML Dossiers</h3>
-      <p>Compiles Git-tracked <code>architecture.yaml</code> completely offline with zero network calls and zero <code>facts.json</code> dependency, using embedded <code>Inter</code> and <code>JetBrains Mono</code> fonts, 85 inline SVG icons, and 1:1 per-view vector PDF pagination.</p>
+      <i class="fa-solid fa-file-code feature-icon" aria-hidden="true"></i>
+      <h3>Offline Multi-Page draw.io Output</h3>
+      <p>Compiles Git-tracked <code>architecture.yaml</code> completely offline in pure Go into a single uncompressed multi-page <code>architecture.drawio</code> file (one <code>&lt;diagram&gt;</code> tab per view) with 85 embedded inline SVG icons and zero external runtime dependencies.</p>
     </div>
   </div>
   <div class="feature-card">
     <div>
       <i class="fa-solid fa-diagram-project feature-icon" aria-hidden="true"></i>
-      <h3>Zero-Collision A* Router &amp; Streaming PNG Audit</h3>
-      <p>Nested Flexbox containers (<code>layered_flow</code>) paired with a DOM-measured Hanan-grid A* orthogonal router, jump-arc bridges, strict collision checks, and streaming scanline PNG pixel verification (<code>&lt; 1 MB</code> Go RAM).</p>
+      <h3>Deterministic Go Layout &amp; Orthogonal Router</h3>
+      <p>Bottom-up nested container box layout (<code>layered_flow</code>) paired with a pure-Go port-distributing orthogonal corridor router, NCA container parenting, and rounded edge verb pills—editable directly in draw.io Desktop, app.diagrams.net, and VS Code.</p>
     </div>
   </div>
   <div class="feature-card">
@@ -124,10 +124,8 @@ Build a zero-dependency static binary from source (requires **Go 1.26.11**) or d
 2. **Read-Only Target IAM & Separate Vertex AI Project**:
    - Target scopes need `roles/cloudasset.viewer` (plus recommended read-only roles for Monitoring, BigQuery, Dataflow, and Folder names).
    - Synthesis bills to a separate `--vertex-project` with `roles/aiplatform.user`. See [Security, IAM & Preflight](security_iam.md) for the exact permission matrix.
-3. **Local Chrome or Chromium** *(for `render` PDF/PNG export & CLI collision/pixel verification)*:
-   - Auto-discovered via `--chrome-path`, `CHROME_PATH`, `config.yaml`, `PATH`, or standard Linux/macOS install locations ([`internal/render/chrome.go`](https://github.com/arrase/gcp-arch/blob/main/internal/render/chrome.go)).
-   - Runs in an isolated ephemeral `--user-data-dir` with `--headless=new` and `--disable-background-networking`.
-   - `--format html` alone works even without Chrome/Chromium when `--chrome-path` is unset (or whitespace-only) and auto-discovery finds no binary (writing a self-contained HTML dossier with a warning that CLI collision verification was skipped); passing an explicit non-empty nonexistent `--chrome-path` still fails fast with exit code `1` ([`cmd/gcp-arch/render.go#L111-L112`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/render.go#L111-L112), [`internal/render/render.go#L94-L103`](https://github.com/arrase/gcp-arch/blob/main/internal/render/render.go#L94-L103), [`internal/render/chrome.go#L95-L100`](https://github.com/arrase/gcp-arch/blob/main/internal/render/chrome.go#L95-L100)).
+3. **Zero External Runtime Dependencies for `validate` and `render`**:
+   - Both `gcp-arch validate` and `gcp-arch render` run 100% offline in pure Go (`CGO_ENABLED=0`)—no browser, Node.js, Graphviz, or draw.io installation is required to generate `architecture.drawio`. Open the output in draw.io Desktop, [app.diagrams.net](https://app.diagrams.net/), or the VS Code Draw.io extension.
 
 ---
 
@@ -148,8 +146,8 @@ gcp-arch synthesize facts.json --vertex-project my-vertex-project -o architectur
 # 4. Validate offline structure + 100% resource coverage & directed-walk provenance
 gcp-arch validate architecture.yaml --facts facts.json
 
-# 5. Stage 3: Render offline 1:1 vector PDF, adaptive up to 2.0x PNGs, and standalone HTML
-gcp-arch render architecture.yaml --format pdf,png,html -o out/
+# 5. Stage 3: Render offline multi-page draw.io diagram (out/architecture.drawio)
+gcp-arch render architecture.yaml -o out/
 ```
 
 !!! tip "Day-2 Drift Reconciliation"
@@ -169,10 +167,10 @@ gcp-arch render architecture.yaml --format pdf,png,html -o out/
 | :--- | :--- | :--- |
 | **Signal vs. Noise** | Raw CAI/Terraform exports dump hundreds of routes, health checks, revisions, and default plumbing onto an unreadable canvas. | **Deterministic plumbing folding & transversal separation** collapses LB chains, Cloud Build runs, and K8s plumbing while tracking IAM/KMS/Secrets/Observability in `architecture.yaml` (`transversal_items`) and annotating them directly via compact card badges/chips on workload cards (keeping diagram views focused on the architecture graph). |
 | **Hallucination Risk** | Free-form LLM diagram prompts invent services, drop resources, and fabricate connections without proof. | **Deterministic skeleton + conservation gate** locks containment, cohorts, and URIs in Go, enforcing 100% resource/edge conservation and directed-walk provenance on every `VERIFIED` edge. |
-| **Page Readability** | Massive wall-of-boxes graphs fail to print on A4 landscape or paste cleanly into Google Docs. | **Multi-view semantic partitioning** renders `View 0` plus vertical end-to-end functional flow detail views with 1:1 per-view vector PDF pagination and adaptive up to `2.0x` Retina PNGs (`8,192px` / `28M` px cap). |
-| **Connector Routing** | Force-directed/layered auto-layouts overlap labels, clip through cards, and stack parallel lines. | **Hanan-grid A* orthogonal router + streaming PNG audit** deconflicts ports, draws halo jump-arcs, verifies pixel & geometry invariants (`< 1 MB` RAM), and fails fast (exit `2`) on any violation. |
+| **Page Readability** | Massive wall-of-boxes graphs become unreadable and hard to refine for design reviews. | **Multi-view semantic partitioning** renders `View 0` plus vertical end-to-end functional flow detail views as separate tabs inside one multi-page `architecture.drawio` file. |
+| **Connector Routing** | Force-directed/layered auto-layouts overlap labels, clip through cards, and stack parallel lines. | **Pure-Go deterministic box layout & orthogonal corridor router** distributes card ports evenly, routes around obstacles with NCA container parenting, and emits movable rounded verb pills. |
 | **Day-2 Maintenance** | Re-generating diagrams wipes out human titles, annotations, and architectural grouping decisions. | **Incremental `--reconcile`** takes a `0`-LLM fast path when unchanged and preserves curated component/view titles, subtitles, non-auto `focus_summary`, `notes`, and valid governance lists (`acknowledged_edges`, `rejected_edges`, `excluded_resources`) across delta runs. |
-| **CI & Offline Portability** | Diagram rendering requires live cloud access, external CDNs, or SaaS editors. | **100% offline `validate` & `render`** operate solely on Git-tracked `architecture.yaml` with embedded fonts, icons, and strict CSP. |
+| **CI & Offline Portability** | Diagram rendering requires live cloud access, headless browsers, or external CDNs. | **100% offline pure-Go `validate` & `render`** operate solely on Git-tracked `architecture.yaml` with 85 embedded SVG icons and zero external runtime binaries. |
 
 ---
 
@@ -195,7 +193,7 @@ All **6** reference bundles in [`examples/`](https://github.com/arrase/gcp-arch/
 | ![Agentic AI & Document Platform System Architecture Overview](assets/img/agentic-ai-document-platform/00-view_0_system_index.png) | ![Enterprise Zero-Trust Mesh System Architecture Overview](assets/img/enterprise-zero-trust-mesh/00-view_0_system_index.png) |
 | *Shared VPC Host + 2 service projects · Vertex Reasoning Engine, Vector Search, Discovery Engine, Dialogflow CX, Document AI OCR & Eventarc across 3 views* | *2 folders, 4 projects, 2 regions · Zero-Trust Shared VPC, Cloud Deploy, GKE, App Engine, Cloud Batch, Cloud Run, AlloyDB/SQL PSA & Gemini across 3 views* |
 
-Explore all **20** high-DPI Retina view diagrams in the [Examples & Visual Gallery](examples.md).
+Explore all **20** multi-view diagram tabs across the 6 reference bundles in the [Examples & Visual Gallery](examples.md).
 
 ---
 
@@ -209,15 +207,15 @@ flowchart LR
     Vertex["Vertex AI Gemini 4\n(--vertex-project, google.golang.org/genai)"] <-->|"Single bounded call\nor --reconcile delta"| Synth
     Synth -->|"Conservation gate\nValidateWithFactsAndConservation"| Manifest["architecture.yaml (v1)\nGit-tracked"]
     Manifest -->|"offline, zero network"| Validate["validate"]
-    Manifest -->|"offline, embedded fonts & icons"| Render["Stage 3: render\n(Headless Chrome + router.js)"]
-    Render --> Deliverables["architecture.pdf (1:1)\nviews/*.png (<= 2.0x)\narchitecture.html"]
+    Manifest -->|"offline, pure Go + 85 SVG icons"| Render["Stage 3: render\n(Go Layout + Orthogonal Router)"]
+    Render --> Deliverables["architecture.drawio\n(multi-page uncompressed mxGraph XML)"]
 ```
 
 1. **Preflight (`gcp-arch preflight` — [`cmd/gcp-arch/preflight.go`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/preflight.go)):** Probes read-only target permissions (`cloudasset`, folder display names, `monitoring`, `bigquery`, `dataflow`) and runs zero-token Vertex AI IAM & model availability checks with copy-pasteable `gcloud` remediations.
 2. **Stage 1 — Extract (`gcp-arch extract` — [`cmd/gcp-arch/extract.go`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/extract.go), [`internal/extract/`](https://github.com/arrase/gcp-arch/tree/main/internal/extract)):** Streams `ReadTime`-pinned CAI resources and scoped IAM policies, folds noisy sub-resources, resolves GKE/Cloud Build/network relationships, runs concurrent 7-day enrichers, and scrubs secrets into a deterministic `v3` `facts.json`.
 3. **Stage 2 — Synthesize (`gcp-arch synthesize` — [`cmd/gcp-arch/synthesize.go`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/synthesize.go), [`internal/synth/`](https://github.com/arrase/gcp-arch/tree/main/internal/synth)):** Builds a deterministic containment skeleton in Go, enriches it with a single bounded Vertex AI Gemini 4 call (`google.golang.org/genai` with `cloud.google.com/go/auth`), assembles `View 0` plus vertical end-to-end functional flow detail views, and validates 100% resource/edge conservation and directed-walk provenance.
 4. **Validate (`gcp-arch validate` — [`cmd/gcp-arch/validate.go`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/validate.go), [`internal/manifest/`](https://github.com/arrase/gcp-arch/tree/main/internal/manifest)):** Enforces strict `KnownFields(true)` YAML decoding and structural rules offline in Git PR CI, or full resource accounting, conservation, and directed-walk provenance with `--facts`.
-5. **Stage 3 — Render (`gcp-arch render` — [`cmd/gcp-arch/render.go`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/render.go), [`internal/render/`](https://github.com/arrase/gcp-arch/tree/main/internal/render), [`internal/icons/`](https://github.com/arrase/gcp-arch/tree/main/internal/icons)):** Compiles a strict-CSP self-contained HTML document with embedded `Inter`/`JetBrains Mono` fonts and 85 SVG icons, runs the Hanan-grid A* orthogonal router with zero-collision and streaming PNG pixel verification (`< 1 MB` Go RAM) inside isolated headless Chrome, and exports 1:1 per-view vector `.pdf`, adaptive up to `2.0x` Retina `.png`s (`8,192px` max dim / `28M` px cap), pre-routed `.html`, and opt-in `geometry_report.json` (`--geometry-report`).
+5. **Stage 3 — Render (`gcp-arch render` — [`cmd/gcp-arch/render.go`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/render.go), [`internal/render/`](https://github.com/arrase/gcp-arch/tree/main/internal/render), [`internal/icons/`](https://github.com/arrase/gcp-arch/tree/main/internal/icons)):** Computes deterministic nested container box layouts and obstacle-avoiding orthogonal routes directly in pure Go, embeds all referenced SVG icons from the 85-icon catalog as `data:image/svg+xml;base64,...` URIs, and atomically writes a single uncompressed multi-page `architecture.drawio` file (one `<diagram>` tab per view) with zero external runtime dependencies.
 
 ---
 
@@ -254,12 +252,12 @@ gcp-arch synthesize facts.json \
   -o architecture.yaml
 ```
 
-### 4. Standalone Offline HTML Dossier Export
+### 4. Render Directly to a Named `.drawio` File
 
-Generate a single-file offline `.html` deliverable (works even on machines without Chrome/Chromium when `--chrome-path` is unset):
+Write a single self-contained multi-page `.drawio` file directly to an explicit path (zero external runtime dependencies):
 
 ```bash
-gcp-arch render architecture.yaml --format html -o out/
+gcp-arch render architecture.yaml -o docs/payments-architecture.drawio
 ```
 
 ---
@@ -274,13 +272,13 @@ Root CLI entrypoint, config loader, and atomic I/O live in [`cmd/gcp-arch/main.g
 | `gcp-arch extract` | Target `cloud-platform.read-only` | `facts.json` (`v3`, `0600` atomic write) |
 | `gcp-arch synthesize <facts.json>` | `--vertex-project` (`cloud-platform`; optional on 0-LLM Day-2 fast path) | `architecture.yaml` (`v1`, `0644` atomic write) |
 | `gcp-arch validate <architecture.yaml>` | **Offline** (zero network) | Validation status or `--json` `ValidationReport` |
-| `gcp-arch render <architecture.yaml>` | **Offline** (local Chrome/Chromium for `pdf`/`png`) | `architecture.pdf` (1:1), `views/*.png` (`<= 2.0x`), `architecture.html`, opt-in `geometry_report.json` |
+| `gcp-arch render <architecture.yaml>` | **Offline** (zero network, zero external tools) | `<dir>/architecture.drawio` (or explicit `<file>.drawio`) |
 
 | Exit Code | Meaning |
 | :--- | :--- |
 | `0` | Success. |
-| `1` | Runtime or external I/O failure: ADC/auth or quota project error, Vertex AI RPC error, missing input file, or missing Chrome/Chromium binary (for `pdf`/`png` or explicit missing `--chrome-path`). |
-| `2` | Usage, config, schema, scale, validation, or layout/geometry failure: invalid flags/config, `> 500` active resources (`ScaleLimitError`), invalid YAML/unknown keys, `validate` violation (`ValidationError`), unresolved overlap during `render` (`LayoutCollisionError`), or PNG pixel/geometry/conservation failure (`GeometryReportError`). |
+| `1` | Runtime or external I/O failure: ADC/auth or quota project error, Vertex AI RPC error, missing input file, or atomic write failure. |
+| `2` | Usage, config, schema, scale, or validation failure: invalid flags/config, `> 500` active resources (`ScaleLimitError`), invalid YAML/unknown keys, or `validate`/`render --facts` violation (`ValidationError`). |
 
 <div class="section-header">
   <h2>Documentation</h2>
@@ -295,7 +293,7 @@ Root CLI entrypoint, config loader, and atomic I/O live in [`cmd/gcp-arch/main.g
         <span class="card-badge">Read →</span>
       </div>
       <h3>CLI &amp; Configuration</h3>
-      <p>Complete reference for all five subcommands, flags, <code>~/.config/gcp-arch/config.yaml</code> precedence, Chrome discovery, and exit codes.</p>
+      <p>Complete reference for all five subcommands, flags, <code>~/.config/gcp-arch/config.yaml</code> precedence, and exit codes.</p>
     </div>
   </a>
   <a href="security_iam/" class="feature-card">
@@ -331,11 +329,11 @@ Root CLI entrypoint, config loader, and atomic I/O live in [`cmd/gcp-arch/main.g
   <a href="rendering/" class="feature-card">
     <div>
       <div class="card-top">
-        <i class="fa-solid fa-file-pdf feature-icon" aria-hidden="true"></i>
+        <i class="fa-solid fa-diagram-project feature-icon" aria-hidden="true"></i>
         <span class="card-badge">Read →</span>
       </div>
       <h3>Stage 3 — Offline Rendering</h3>
-      <p>Nested Flexbox containers, Hanan-grid A* router, halo jump-arcs, <code>chromedp</code> 1:1 PDF &amp; adaptive <code>2.0x</code> PNGs, streaming pixel checks, and 85 embedded icons.</p>
+      <p>Pure-Go nested container box layout, orthogonal corridor router, uncompressed multi-page <code>.drawio</code> XML, and 85 embedded SVG icons.</p>
     </div>
   </a>
   <a href="manifest_schema/" class="feature-card">
@@ -355,7 +353,7 @@ Root CLI entrypoint, config loader, and atomic I/O live in [`cmd/gcp-arch/main.g
         <span class="card-badge">Read →</span>
       </div>
       <h3>Examples &amp; Visual Gallery</h3>
-      <p>Walkthrough of all 6 complex GCP reference bundles across 49 APIs with all 20 rendered Retina view PNGs and offline commands.</p>
+      <p>Walkthrough of all 6 complex GCP reference bundles across 49 APIs with all 20 multi-page <code>.drawio</code> diagram views and offline commands.</p>
     </div>
   </a>
   <a href="architecture/" class="feature-card">
@@ -375,7 +373,7 @@ Root CLI entrypoint, config loader, and atomic I/O live in [`cmd/gcp-arch/main.g
         <span class="card-badge">Read →</span>
       </div>
       <h3>Developer Guide</h3>
-      <p>Go 1.26.11 static builds, race &amp; headless Chrome testing, <code>golangci-lint</code> v2, CodeQL/<code>govulncheck</code>/<code>zizmor</code> CI, and release packaging.</p>
+      <p>Go 1.26.11 static builds, pure-Go race &amp; draw.io invariant testing, <code>golangci-lint</code> v2, CodeQL/<code>govulncheck</code>/<code>zizmor</code> CI, and release packaging.</p>
     </div>
   </a>
 </div>

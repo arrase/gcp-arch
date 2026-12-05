@@ -2,15 +2,11 @@ package main
 
 import (
 	"bytes"
-	"compress/zlib"
 	"context"
 	"encoding/json"
 	"fmt"
-	"image/png"
-	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -24,78 +20,6 @@ import (
 	"github.com/arrase/gcp-arch/internal/render"
 	"github.com/arrase/gcp-arch/internal/synth"
 )
-
-func requireChromeForE2E(t *testing.T) string {
-	t.Helper()
-	if testing.Short() {
-		t.Skip("skipping real Chrome E2E test in -short mode")
-	}
-	chromePath, err := render.FindChrome("")
-	if err != nil {
-		if os.Getenv("CI") == "true" {
-			t.Fatalf("Chrome/Chromium required in CI=true environment: %v", err)
-		}
-		t.Skipf("skipping real Chrome E2E check: %v", err)
-	}
-	return chromePath
-}
-
-func countPDFPages(pdf []byte) int {
-	re := regexp.MustCompile(`/Type\s*/Page\b`)
-	return len(re.FindAll(pdf, -1))
-}
-
-func pdfHasNonEmptyTextStream(pdf []byte) bool {
-	idx := 0
-	for {
-		streamBody, nextIdx, ok := nextPDFStream(pdf, idx)
-		if !ok {
-			return false
-		}
-		if pdfStreamHasText(streamBody) {
-			return true
-		}
-		idx = nextIdx
-	}
-}
-
-func nextPDFStream(pdf []byte, from int) (body []byte, nextIdx int, ok bool) {
-	streamMarker := []byte("stream")
-	endStreamMarker := []byte("endstream")
-	pos := bytes.Index(pdf[from:], streamMarker)
-	if pos < 0 {
-		return nil, 0, false
-	}
-	start := from + pos + len(streamMarker)
-	if start < len(pdf) && pdf[start] == '\r' {
-		start++
-	}
-	if start < len(pdf) && pdf[start] == '\n' {
-		start++
-	}
-	end := bytes.Index(pdf[start:], endStreamMarker)
-	if end < 0 {
-		return nil, 0, false
-	}
-	return pdf[start : start+end], start + end + len(endStreamMarker), true
-}
-
-func pdfStreamHasText(streamBody []byte) bool {
-	body := streamBody
-	requireET := true
-	if zr, err := zlib.NewReader(bytes.NewReader(streamBody)); err == nil {
-		body, _ = io.ReadAll(zr)
-		_ = zr.Close()
-		requireET = false
-	}
-	if !bytes.Contains(body, []byte("BT")) {
-		return false
-	}
-	if requireET && !bytes.Contains(body, []byte("ET")) {
-		return false
-	}
-	return bytes.Contains(body, []byte("Tj")) || bytes.Contains(body, []byte("TJ"))
-}
 
 func buildAnnotationStubClient(calls *atomic.Int32) synth.ModelClient {
 	return &stubModelClient{
@@ -130,8 +54,8 @@ func TestAcmeCICDOfflineEndToEndAcceptance(t *testing.T) {
 	t.Run("2_synthesize_and_validate_provenance", func(t *testing.T) {
 		runE2EStage2SynthesizeAndValidate(t, fixtureFacts, reg, factsPath, archPath)
 	})
-	t.Run("3_render_headless_chrome_and_collision_gates", func(t *testing.T) {
-		runE2EStage3RenderAndCollisionGates(t, tmp, archPath, outDir)
+	t.Run("3_render_drawio_offline", func(t *testing.T) {
+		runE2EStage3RenderDrawio(t, archPath, factsPath, outDir)
 	})
 	t.Run("4_day2_reconcile_fast_path_and_delta_notes_preservation", func(t *testing.T) {
 		runE2EStage4Day2Reconcile(t, fixtureFacts, tmp, factsPath, archPath)
@@ -246,21 +170,10 @@ func assertE2ENoForbiddenComponents(t *testing.T, synthesized *manifest.Manifest
 	}
 }
 
-func runE2EStage3RenderAndCollisionGates(t *testing.T, tmp, archPath, outDir string) {
+func runE2EStage3RenderDrawio(t *testing.T, archPath, factsPath, outDir string) {
 	t.Helper()
-	chromePath := requireChromeForE2E(t)
-
-	deps := appDeps{
-		newBrowserRunner: func(explicit, _ string) (render.BrowserRunner, error) {
-			p := explicit
-			if p == "" {
-				p = chromePath
-			}
-			return &render.ChromeDPRunner{ChromePath: p}, nil
-		},
-	}
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"render", archPath, "--format", "pdf,png,html", "--geometry-report", "-o", outDir}, &stdout, &stderr, deps); code != exitOK {
+	if code := run([]string{"render", archPath, "--facts", factsPath, "-o", outDir}, &stdout, &stderr, appDeps{}); code != exitOK {
 		t.Fatalf("render exit=%d, want 0 (stderr=%s)", code, stderr.String())
 	}
 
@@ -268,122 +181,22 @@ func runE2EStage3RenderAndCollisionGates(t *testing.T, tmp, archPath, outDir str
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertE2ERenderedHTMLAndPDF(t, outDir, len(m.Views))
-	assertE2ERenderedPNGs(t, outDir, len(m.Views))
 
-	realRunner := &render.ChromeDPRunner{ChromePath: chromePath}
-	assertE2ECardCollisionExit2(t, realRunner, tmp, archPath)
-	assertE2EEllipsisCollisionExit2(t, realRunner, tmp, archPath)
-}
-
-func assertE2ERenderedHTMLAndPDF(t *testing.T, outDir string, wantPages int) {
-	t.Helper()
-	htmlBytes, err := os.ReadFile(filepath.Join(outDir, "architecture.html"))
-	if err != nil {
-		t.Fatalf("read out/architecture.html: %v", err)
+	drawioPath := filepath.Join(outDir, render.DefaultOutputFilename)
+	mx, raw := parseDrawioFile(t, drawioPath)
+	if len(mx.Diagrams) != len(m.Views) {
+		t.Fatalf("drawio diagram count = %d, want %d", len(mx.Diagrams), len(m.Views))
 	}
-	htmlStr := string(htmlBytes)
-	if !strings.Contains(htmlStr, `data-gcp-arch-routed="1"`) {
-		t.Fatalf("out/architecture.html missing data-gcp-arch-routed=\"1\"")
-	}
-	if count := strings.Count(htmlStr, `class="connector-layer"`); count != wantPages {
-		t.Fatalf("expected %d routed connector-layer SVGs across %d views, got %d", wantPages, wantPages, count)
-	}
-
-	pdfBytes, err := os.ReadFile(filepath.Join(outDir, "architecture.pdf"))
-	if err != nil {
-		t.Fatalf("read out/architecture.pdf: %v", err)
-	}
-	if !bytes.HasPrefix(pdfBytes, []byte("%PDF-")) {
-		t.Fatalf("out/architecture.pdf missing %%PDF- header")
-	}
-	if gotPages := countPDFPages(pdfBytes); gotPages != wantPages {
-		t.Fatalf("PDF /Type /Page count = %d, want %d", gotPages, wantPages)
-	}
-	if !pdfHasNonEmptyTextStream(pdfBytes) {
-		t.Fatalf("out/architecture.pdf has no non-empty vector text streams")
-	}
-}
-
-func assertE2ERenderedPNGs(t *testing.T, outDir string, wantViews int) {
-	t.Helper()
-	pngFiles, err := filepath.Glob(filepath.Join(outDir, "views", "*.png"))
-	if err != nil {
-		t.Fatalf("glob view PNGs: %v", err)
-	}
-	if len(pngFiles) != wantViews {
-		t.Fatalf("expected %d view PNGs in out/views/, got %d (%v)", wantViews, len(pngFiles), pngFiles)
-	}
-	rawGeo, err := os.ReadFile(filepath.Join(outDir, "geometry_report.json"))
-	if err != nil {
-		t.Fatalf("read geometry_report.json: %v", err)
-	}
-	var geo render.GeometryReport
-	if err := json.Unmarshal(rawGeo, &geo); err != nil {
-		t.Fatalf("decode geometry_report.json: %v", err)
-	}
-	if !geo.AllPass() || len(geo.Views) != len(pngFiles) {
-		t.Fatalf("geometry_report.json failed or count mismatch: %+v", geo)
-	}
-	for i, p := range pngFiles {
-		raw, err := os.ReadFile(p)
-		if err != nil {
-			t.Fatalf("read %s: %v", p, err)
-		}
-		cfg, err := png.DecodeConfig(bytes.NewReader(raw))
-		if err != nil {
-			t.Fatalf("decode PNG %s: %v", p, err)
-		}
-		vr := geo.Views[i]
-		if cfg.Width != vr.WidthPx || cfg.Height != vr.HeightPx {
-			t.Fatalf("PNG %s %dx%d != report %dx%d", filepath.Base(p), cfg.Width, cfg.Height, vr.WidthPx, vr.HeightPx)
-		}
-		if cfg.Width < render.PNGMinWidth || cfg.Height < render.PNGMinHeight || vr.AspectRatio < render.PNGMinAspectRatio || vr.AspectRatio > render.PNGMaxAspectRatio {
-			t.Fatalf("PNG %s dimensions/AR out of bounds: %dx%d ar=%.3f", filepath.Base(p), cfg.Width, cfg.Height, vr.AspectRatio)
+	for i, v := range m.Views {
+		if mx.Diagrams[i].ID != v.ID || mx.Diagrams[i].Name != v.Title {
+			t.Errorf("diagram[%d] = (%q, %q), want (%q, %q)", i, mx.Diagrams[i].ID, mx.Diagrams[i].Name, v.ID, v.Title)
 		}
 	}
-}
-
-func assertE2ECardCollisionExit2(t *testing.T, realRunner *render.ChromeDPRunner, tmp, archPath string) {
-	t.Helper()
-	cardCollisionDeps := appDeps{
-		newBrowserRunner: func(_, _ string) (render.BrowserRunner, error) {
-			return &stubBrowserRunner{
-				handler: func(ctx context.Context, req render.BrowserRenderRequest) (*render.BrowserOutput, error) {
-					blocker := `<article class="arch-card" data-component-id="injected_blocker" style="position:absolute;left:20px;top:20px;width:240px;height:140px;z-index:9;">Blocker</article>`
-					req.HTML = bytes.Replace(req.HTML, []byte(`<svg class="connector-layer"></svg>`), []byte(`<svg class="connector-layer"></svg>`+blocker), 1)
-					return realRunner.Render(ctx, req)
-				},
-			}, nil
-		},
+	if !bytes.Contains(raw, []byte("data:image/svg+xml;base64,")) {
+		t.Fatal("rendered drawio missing embedded SVG icons")
 	}
-	var stdout, stderr bytes.Buffer
-	if code := run([]string{"render", archPath, "--format", "html", "-o", filepath.Join(tmp, "col-card")}, &stdout, &stderr, cardCollisionDeps); code != exitUsage {
-		t.Fatalf("injected card collision exit=%d, want 2 (stderr=%s)", code, stderr.String())
-	}
-	if !strings.Contains(stderr.String(), "injected_blocker") {
-		t.Errorf("card collision stderr missing colliding subject ID: %s", stderr.String())
-	}
-}
-
-func assertE2EEllipsisCollisionExit2(t *testing.T, realRunner *render.ChromeDPRunner, tmp, archPath string) {
-	t.Helper()
-	ellipsisDeps := appDeps{
-		newBrowserRunner: func(_, _ string) (render.BrowserRunner, error) {
-			return &stubBrowserRunner{
-				handler: func(ctx context.Context, req render.BrowserRenderRequest) (*render.BrowserOutput, error) {
-					req.HTML = bytes.Replace(req.HTML, []byte("</head>"), []byte(`<style>.arch-card-title{text-overflow:ellipsis;overflow:hidden;white-space:nowrap;}</style></head>`), 1)
-					return realRunner.Render(ctx, req)
-				},
-			}, nil
-		},
-	}
-	var stdout, stderr bytes.Buffer
-	if code := run([]string{"render", archPath, "--format", "html", "-o", filepath.Join(tmp, "col-ellipsis")}, &stdout, &stderr, ellipsisDeps); code != exitUsage {
-		t.Fatalf("injected text ellipsis collision exit=%d, want 2 (stderr=%s)", code, stderr.String())
-	}
-	if !strings.Contains(stderr.String(), "text_ellipsis") {
-		t.Errorf("ellipsis collision stderr missing text_ellipsis: %s", stderr.String())
+	if !bytes.Contains(raw, []byte("edge=\"1\"")) {
+		t.Fatal("rendered drawio missing connector edges")
 	}
 }
 

@@ -35,7 +35,7 @@ flowchart LR
     subgraph OFFLINE["Offline Local Plane (zero network)"]
         FACTS["facts.json (0600, gitignored, scrubbed)"]
         YAML["architecture.yaml (0644, Git-tracked)"]
-        OUT["1:1 PDF / <= 2.0x PNG / HTML (CSP + isolated Chrome)"]
+        OUT["architecture.drawio (pure Go, 85 embedded SVGs)"]
         FACTS --> YAML
         YAML --> OUT
     end
@@ -217,7 +217,7 @@ After all stages complete, `RunPreflight` deterministically sorts `report.Probes
 
 ## Data Privacy, Credential Scrubbing & Offline Hardening
 
-`gcp-arch` follows a **default-deny metadata architecture**: raw cloud payloads never leave memory, sensitive keys are unconditionally dropped, URLs are stripped of credentials, `facts.json` is stored `0600` atomically and gitignored, and offline rendering operates under a strict Content Security Policy.
+`gcp-arch` follows a **default-deny metadata architecture**: raw cloud payloads never leave memory, sensitive keys are unconditionally dropped, URLs are stripped of credentials, `facts.json` is stored `0600` atomically and gitignored, and offline draw.io rendering executes 100% in pure Go with strict SVG icon validation and XML escaping.
 
 ### 1. Per-Asset Allowlist Projection (`ProjectAttributes`)
 
@@ -270,21 +270,15 @@ If any step fails before `os.Rename`, a deferred cleanup closes and removes the 
 | :--- | :--- | :---: | :---: | :--- |
 | `facts.json` (`v3`) | `extract` (`extract.WriteFacts`) | **`0600`** *(owner read/write only)* | **`0700`** | **Gitignored** (`facts.json`, `*.facts.json`, `.gcp-arch-*.tmp` in `.gitignore`) |
 | `architecture.yaml` (`v1`) | `synthesize` (`manifest.Write`) | `0644` | `0755` | **Git-tracked** (no raw env vars, IPs optional/curated, no secrets) |
-| `architecture.pdf`, `architecture.html`, `views/*.png` | `render` (`render.Render`) | `0644` | `0755` | Output directory `out/` is gitignored by default |
-| Temp Chrome input HTML & profile | `render` (`ChromeDPRunner`) | `0600` (`input.html`) | `0700` (`profile`) | Prefers `$XDG_CACHE_HOME/gcp-arch/chrome-*` (via `os.UserCacheDir()` when absolute, e.g., for Snap Chromium), falling back to OS temp dir (`gcp-arch-chrome-*`), removed via `defer os.RemoveAll` |
+| `architecture.drawio` | `render` (`render.Render`) | `0644` | `0755` | Output directory `out/` is gitignored by default |
 
 ### 5. Offline Render Hardening Summary
 
-Stage 3 (`gcp-arch render`) is hardened against XSS, data exfiltration, and unintended browser telemetry (see [Stage 3 — Offline Rendering & Routing](rendering.md) for full rendering details):
+Stage 3 (`gcp-arch render`) runs entirely in pure Go with zero external processes or network calls, and is hardened against XML/HTML injection and malicious SVG payloads (see [Stage 3 — Offline Rendering & Routing](rendering.md) for full rendering details):
 
-* **Strict Content Security Policy ([`internal/render/html.go#L22-L24`](https://github.com/arrase/gcp-arch/blob/main/internal/render/html.go#L22-L24)):** Every generated HTML document embeds:
-  ```html
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src data:; script-src 'unsafe-inline'">
-  ```
-  All external HTTP/HTTPS requests, WebSockets, beacons, and third-party font/image loads are blocked at the browser engine level. Fonts (`Inter` 400–700, `JetBrains Mono` 400–500) are base64-embedded as `data:font/woff2` URIs.
-* **Strict Inline SVG Validation ([`internal/icons/validate.go`](https://github.com/arrase/gcp-arch/blob/main/internal/icons/validate.go)):** `ValidateSVG` parses every embedded SVG icon with `encoding/xml` and rejects XML directives, processing instructions, multiple `<svg>` roots ([`#L39-L41`](https://github.com/arrase/gcp-arch/blob/main/internal/icons/validate.go#L39-L41)), trailing content outside `<svg>` ([`#L71-L75`](https://github.com/arrase/gcp-arch/blob/main/internal/icons/validate.go#L71-L75)), forbidden elements (`<script>`, `<foreignObject>`, `<iframe>`, `<embed>`, `<object>`), `on*` event handlers, non-SVG `xmlns` and prefixed `xmlns:*` attributes ([`#L157-L165`](https://github.com/arrase/gcp-arch/blob/main/internal/icons/validate.go#L157-L165)), `javascript:`/`vbscript:`/`data:` URI schemes, `http://`/`https://` and protocol-relative `//` URLs, CSS backslash escapes, `@import`, `expression()`, and any non-local `href` or `url(...)` value (`validateLocalHref`, [`#L179-L188`](https://github.com/arrase/gcp-arch/blob/main/internal/icons/validate.go#L179-L188); only local `#id` fragment references are permitted).
-* **Script-Breakout Escaping:** Routing metadata is serialized with Go's `encoding/json`, which escapes `<`, `>`, and `&` as `\u003c`, `\u003e`, and `\u0026`, preventing `</script>` injection.
-* **Isolated Ephemeral Headless Chrome ([`internal/render/chrome.go#L222-L280`](https://github.com/arrase/gcp-arch/blob/main/internal/render/chrome.go#L222-L280)):** Launches Chrome/Chromium against a temporary `0600` `file://` HTML input inside a dedicated `0700` `--user-data-dir` (created by `createChromeTempDir`, preferring an absolute `os.UserCacheDir()` under `$XDG_CACHE_HOME/gcp-arch/chrome-*` over `/tmp` for Snap Chromium compatibility, falling back to `gcp-arch-chrome-*` in OS temp) with `chromedp.DefaultExecAllocatorOptions` (`--no-first-run`, `--no-default-browser-check`, `--disable-background-networking`, `--disable-sync`, `--disable-extensions`, `--metrics-recording-only`) plus `--headless=new`, `--disable-gpu`, `--mute-audio`, `--disk-cache-size=1`, `--media-cache-size=1`, and `--renderer-process-limit=1`. `--no-sandbox` is enabled **only** inside Linux containers (`/.dockerenv`, `/run/.containerenv`, or container cgroup) where unprivileged user namespaces are disabled (`unprivileged_userns_clone == 0`) or running as UID `0` (`needsNoSandbox()`, [`internal/render/chrome.go#L419-L450`](https://github.com/arrase/gcp-arch/blob/main/internal/render/chrome.go#L419-L450)).
+* **Zero Browser / Zero Network Surface:** Rendering requires no headless browser, no temporary profiles, and no external asset fetches. Every `architecture.drawio` file is self-contained uncompressed mxGraph XML (`<mxfile>`) that renders completely offline in draw.io Desktop, [app.diagrams.net](https://app.diagrams.net/), or VS Code.
+* **Strict Inline SVG Validation ([`internal/icons/validate.go`](https://github.com/arrase/gcp-arch/blob/main/internal/icons/validate.go)):** `ValidateSVG` parses every embedded SVG icon with `encoding/xml` and rejects XML directives, processing instructions, multiple `<svg>` roots ([`#L39-L41`](https://github.com/arrase/gcp-arch/blob/main/internal/icons/validate.go#L39-L41)), trailing content outside `<svg>` ([`#L71-L75`](https://github.com/arrase/gcp-arch/blob/main/internal/icons/validate.go#L71-L75)), forbidden elements (`<script>`, `<foreignObject>`, `<iframe>`, `<embed>`, `<object>`), `on*` event handlers, non-SVG `xmlns` and prefixed `xmlns:*` attributes ([`#L157-L165`](https://github.com/arrase/gcp-arch/blob/main/internal/icons/validate.go#L157-L165)), `javascript:`/`vbscript:`/`data:` URI schemes, `http://`/`https://` and protocol-relative `//` URLs, CSS backslash escapes, `@import`, `expression()`, and any non-local `href` or `url(...)` value (`validateLocalHref`, [`#L179-L188`](https://github.com/arrase/gcp-arch/blob/main/internal/icons/validate.go#L179-L188); only local `#id` fragment references are permitted). Validated SVGs are pre-encoded as offline `data:image/svg+xml;base64,...` data URIs (`Registry.DataURI`).
+* **Strict HTML & XML Escaping:** All user- and cloud-derived strings (view titles, container titles/subtitles/badges, component titles/subtitles/members/`inline_meta`/badges/`off_page_refs`, and edge verbs) are escaped via Go's `html.EscapeString` before embedding in draw.io HTML cell labels and serialized through Go's `encoding/xml`, preventing script/markup injection when opened in draw.io.
 
 ---
 
@@ -293,4 +287,4 @@ Stage 3 (`gcp-arch render`) is hardened against XSS, data exfiltration, and unin
 * [CLI & Configuration](cli_configuration.md) — Exact flags for `preflight`, `extract`, `synthesize`, `validate`, and `render`, plus `config.yaml` and exit codes.
 * [Stage 1 — Read-Only Extraction](extraction.md) — How sanitized facts, coverage entries, and allowlisted attributes are produced.
 * [Stage 2 — Gemini 4 Synthesis & Day-2](synthesis.md) — Deterministic containment skeleton and bounded Vertex AI Gemini 4 SDK annotation on `--vertex-project`.
-* [Stage 3 — Offline Rendering & Routing](rendering.md) — Complete offline HTML/PDF/PNG pipeline, streaming PNG verification, and Chrome DevTools Protocol runner.
+* [Stage 3 — Offline Rendering & Routing](rendering.md) — Pure-Go deterministic layout, orthogonal corridor routing, 85 embedded SVG icons, and multi-page `.drawio` XML generation.

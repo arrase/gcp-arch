@@ -695,7 +695,7 @@ Carries both `yaml:"..."` and `json:"..."` struct tags on all 6 fields. Offline 
 
 #### `ConservationReport` (JSON Diagnostic Struct, [`conservation.go#L16-L30`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L16-L30))
 
-Emitted inside `ValidationReport.conservation` by `gcp-arch validate --facts --json` and inside `geometry_report.json` by `gcp-arch render --facts --geometry-report`:
+Emitted inside `ValidationReport.conservation` by `gcp-arch validate --facts --json` (and enforced by `gcp-arch render --facts` on `layered_flow` manifests before emitting `architecture.drawio`):
 
 | JSON Key | Type | Description |
 | :--- | :--- | :--- |
@@ -749,7 +749,7 @@ Emitted inside `ValidationReport.conservation` by `gcp-arch validate --facts --j
 
 | Value | Valid `column` Bounds | Layout Semantics |
 | :--- | :---: | :--- |
-| `layered_flow` | `>= 0` *(topological ranks `0..N`)* | Unified nested Flexbox containment tree with left-to-right topological flow, inline card badges, dynamic connection legend, and DOM-measured Hanan-grid A* orthogonal routing (default emitted by Stage 2 synthesis). |
+| `layered_flow` | `>= 0` *(topological ranks `0..N`)* | Unified nested container tree with left-to-right topological flow, inline card badges, dynamic connection legend, and pure-Go orthogonal corridor routing into multi-page `.drawio` tabs (default emitted by Stage 2 synthesis). |
 | `landscape_matrix` | `0..4` *(max 5 columns)* | Legacy application/ingress matrix archetype. |
 | `stage_pipeline` | `0..4` *(max 5 columns)* | Legacy sequential left-to-right pipeline archetype. |
 | `hub_spoke` | `0..2` *(fixed 3 columns)* | Legacy 3-column networking archetype (`spoke` col `0` -> `hub` col `1` -> `peered zone` col `2`). |
@@ -857,9 +857,9 @@ Every `component.icon_key` must match one of the **85** registered slugs embedde
 
 ### Registry & Inline SVG Security Contract ([`internal/icons`](https://github.com/arrase/gcp-arch/blob/main/internal/icons/registry.go))
 
-1. **Strict Registry Loading (`icons.Load`, [`registry.go#L49-L93`](https://github.com/arrase/gcp-arch/blob/main/internal/icons/registry.go#L49-L93)):** Decodes the embedded `icons.yaml` once (`sync.Once`) using `KnownFields(true)` with required `schema_version: "v1"`, non-empty `icons` map (`map[string]{svg}`), and non-whitespace keys. Exposes `(*Registry).Has(key)`, `(*Registry).ValidKeys()`, and `(*Registry).SymbolSprite(keys)` ([`registry.go#L95-L153`](https://github.com/arrase/gcp-arch/blob/main/internal/icons/registry.go#L95-L153)).
+1. **Strict Registry Loading (`icons.Load`, [`internal/icons/registry.go`](https://github.com/arrase/gcp-arch/blob/main/internal/icons/registry.go)):** Decodes the embedded `icons.yaml` once (`sync.Once`) using `KnownFields(true)` with required `schema_version: "v1"`, non-empty `icons` map (`map[string]{svg}`), and non-whitespace keys. Exposes `DefaultIconKey` (`"family_compute"`), `(*Registry).Has(key)`, `(*Registry).ValidKeys()`, `(*Registry).SVG(key)`, and `(*Registry).DataURI(key)`.
 2. **Strict Inline SVG Validation (`icons.ValidateSVG`, [`validate.go#L84-L285`](https://github.com/arrase/gcp-arch/blob/main/internal/icons/validate.go#L84-L285)):** Every icon is parsed with `encoding/xml` and must be well-formed XML with a single `<svg>` root element, no XML directives or processing instructions, no forbidden elements (`script`, `foreignObject`, `iframe`, `embed`, `object`), no `on*` event handlers, only `xmlns="http://www.w3.org/2000/svg"` (no `xmlns:*` prefix attributes), no `javascript:`/`vbscript:`/`data:` schemes or `http://`/`https://` URLs, no CSS backslash escapes/`@import`/`expression()`, and strictly local `#id` fragments on every `href` (`validateLocalHref`) and CSS `url(...)` (`validateLocalCSSURLs`).
-3. **Sprite Compilation (`SymbolSprite`, [`registry.go#L106-L153`](https://github.com/arrase/gcp-arch/blob/main/internal/icons/registry.go#L106-L153), [`validateAndCompileSVG`](https://github.com/arrase/gcp-arch/blob/main/internal/icons/registry.go#L261-L279)):** Deduplicates and sorts requested keys into `<svg style="display:none">`, hoists `<defs>`, `<filter>`, `<mask>`, `<linearGradient>`, `<radialGradient>`, `<clipPath>`, and `<pattern>` tags into a shared root `<defs>`, namespaces internal element `id`, `href="#..."`, and `url(#...)` references with `icon-<key>-`, emits `<symbol id="gcp-icon-<key>" viewBox="...">` (defaulting `preserveAspectRatio="xMidYMid meet"` when omitted and falling back to `"0 0 24 24"` if `viewBox` and valid `width`/`height` are missing).
+3. **Offline Data-URI Precomputation (`DataURI`):** At load time, every validated inline SVG is pre-encoded into a `data:image/svg+xml;base64,...` URI (`Registry.DataURI(key)`, falling back to `DefaultIconKey` for unknown keys) so Stage 3 embeds crisp offline icons directly inside draw.io card labels without external network dependencies.
 
 ### Registered `icon_key` Slugs (85 Total)
 
@@ -1171,7 +1171,7 @@ type ValidationIssue struct {
 
 ### GitHub Actions PR Validation Gate
 
-Because `gcp-arch validate` needs zero GCP credentials and zero Chrome installation, it makes an ideal fast pull-request gate whenever engineers curate `architecture.yaml`:
+Because `gcp-arch validate` and `gcp-arch render` need zero GCP credentials and zero external runtime binaries, they make ideal fast pull-request gates whenever engineers curate `architecture.yaml`:
 
 ```yaml
 name: Validate Architecture Manifest
@@ -1230,6 +1230,6 @@ Teams are encouraged to review and polish `architecture.yaml` in Git pull reques
 ## Next Steps
 
 * **Stage 2 Pipeline Internals:** Understand the deterministic containment skeleton, single bounded Vertex AI call, conservation gate, and Day-2 `--reconcile` in [Stage 2 — Gemini 4 Synthesis & Day-2 Reconciliation](synthesis.md).
-* **Stage 3 Offline Rendering:** See how `architecture.yaml` drives nested Flexbox containers, Hanan-grid A* orthogonal routing, streaming PNG verification, and 1:1 vector PDF pagination in [Stage 3 — Offline Rendering & Routing](rendering.md).
-* **Visual Reference Bundles:** Inspect complete real-world `architecture.yaml` manifests and their Retina rendered diagrams in [Examples & Visual Gallery](examples.md).
+* **Stage 3 Offline Rendering:** See how `architecture.yaml` drives pure-Go nested container box layout, orthogonal corridor routing, 85 embedded SVG icons, and multi-page `.drawio` XML generation in [Stage 3 — Offline Rendering & Routing](rendering.md).
+* **Visual Reference Bundles:** Inspect complete real-world `architecture.yaml` manifests and their multi-page `.drawio` diagrams in [Examples & Visual Gallery](examples.md).
 * **CLI & Configuration:** Review all flags, exit codes, and `config.yaml` defaults in [CLI & Configuration](cli_configuration.md).
