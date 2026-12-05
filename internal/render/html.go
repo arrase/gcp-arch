@@ -83,7 +83,6 @@ type routingViewJSON struct {
 type htmlTemplateData struct {
 	CSPAttr     template.HTMLAttr
 	Title       string
-	ScopeKicker string
 	FontCSS     template.CSS
 	DiagramCSS  template.CSS
 	IconSprite  template.HTML
@@ -148,9 +147,7 @@ var documentTemplate = template.Must(template.New("architecture").Funcs(template
 	"wbr":           formatBreakableText,
 	"cssToken":      sanitizeCSSClassToken,
 	"cssIntVarAttr": cssIntVarAttr,
-}).Parse(`{{- define "suppressed_msg" -}}Stage 1 suppressed plumbing: {{.SuppressedTotal}} resource(s) across {{.SuppressedTypes}} asset type(s) ({{.SuppressedSummary}}).{{- end -}}
-
-{{- define "card" -}}
+}).Parse(`{{- define "card" -}}
 <article class="arch-card" data-component-id="{{.ComponentID}}" data-role="{{.RoleTag}}"{{if .ExtraWide}} data-wide="2"{{else if .Wide}} data-wide="1"{{end}}>
   <div class="arch-card-header">
     <svg class="arch-card-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#gcp-icon-{{.IconKey}}"></use></svg>
@@ -246,20 +243,11 @@ var documentTemplate = template.Must(template.New("architecture").Funcs(template
 <body>
 {{.IconSprite}}
 <main class="document-root">
-{{- $kicker := .ScopeKicker -}}
 {{- range .Views}}
 <div class="print-page">
 <section class="view-sheet" data-view-id="{{.ID}}" data-view-index="{{.Index}}"{{if .IsDense}} data-dense="1"{{end}}>
   <header class="view-header">
-    <div class="view-title-group">
-      {{- if $kicker}}<div class="view-kicker">{{$kicker}}</div>{{end}}
-      <h1 class="view-title">{{.Title}}</h1>
-      {{- if .FocusSummary}}
-      <p class="view-subtitle">{{.FocusSummary}}</p>
-      {{- else if .Subtitle}}
-      <p class="view-subtitle">{{.Subtitle}}</p>
-      {{- end}}
-    </div>
+    <h1 class="view-title">{{.Title}}</h1>
     {{- if .LegendItems}}
     <div class="view-legend">
       {{- range .LegendItems}}
@@ -268,56 +256,12 @@ var documentTemplate = template.Must(template.New("architecture").Funcs(template
     </div>
     {{- end}}
   </header>
-  {{- if .StageBanners}}
-  <div class="stage-banners">
-    {{- range .StageBanners}}<div class="stage-banner">{{.Label}}</div>{{end}}
+  <div class="diagram-stage">
+    <svg class="connector-layer"></svg>
+    {{- range .LeftUncontainedLanes}}{{template "lane" .}}{{end}}
+    {{- range .RootContainers}}{{template "box" .}}{{end}}
+    {{- range .RightUncontainedLanes}}{{template "lane" .}}{{end}}
   </div>
-  {{- end}}
-  <div class="view-body">
-    <div class="diagram-stage">
-      <svg class="connector-layer"></svg>
-      {{- range .LeftUncontainedLanes}}{{template "lane" .}}{{end}}
-      {{- range .RootContainers}}{{template "box" .}}{{end}}
-      {{- range .RightUncontainedLanes}}{{template "lane" .}}{{end}}
-    </div>
-    {{- if .IncludeTransversalPanel}}
-    <aside class="governance-panel">
-      <div class="gov-header">
-        <h2 class="gov-title">Governance &amp; Transversal Control Plane</h2>
-        <p class="gov-subtitle">{{.TransversalCount}} control, identity, security, and observability resource(s) separated from traffic edges.</p>
-      </div>
-      <div class="gov-sections">
-        {{- range .TransversalGroups}}
-        <div class="gov-group">
-          <div class="gov-group-title">{{.Title}} ({{len .Items}})</div>
-          {{- range .Items}}
-          <div class="gov-item">
-            <div class="gov-item-name">{{.DisplayName}}</div>
-            {{- if .Meta}}<div class="gov-item-meta">{{.Meta}}</div>{{end}}
-          </div>
-          {{- end}}
-        </div>
-        {{- end}}
-      </div>
-      {{- if gt .SuppressedTotal 0}}
-      <div class="gov-footer">{{template "suppressed_msg" .}}</div>
-      {{- end}}
-    </aside>
-    {{- end}}
-  </div>
-  {{- if or .Footnotes .Excluded (and (gt .SuppressedTotal 0) (not .IncludeTransversalPanel))}}
-  <footer class="view-footnotes">
-    {{- range .Footnotes}}
-    <div class="view-footnote-item"><span class="view-footnote-tag">[{{.Number}}]</span><strong>{{.EdgeLabel}}</strong>: {{.Rationale}}</div>
-    {{- end}}
-    {{- if and (gt .SuppressedTotal 0) (not .IncludeTransversalPanel)}}
-    <div class="view-footnote-item"><span class="view-footnote-tag">Suppressed plumbing ({{.SuppressedTotal}})</span>{{template "suppressed_msg" .}}</div>
-    {{- end}}
-    {{- if .Excluded}}
-    <div class="view-footnote-item"><span class="view-footnote-tag">Excluded ({{len .Excluded}})</span>{{- range $i, $ex := .Excluded}}{{if $i}}; {{end}}<strong>{{$ex.URI}}</strong>: {{$ex.Reason}}{{- end}}</div>
-    {{- end}}
-  </footer>
-  {{- end}}
 </section>
 </div>
 {{- end}}
@@ -330,7 +274,7 @@ var documentTemplate = template.Must(template.New("architecture").Funcs(template
 
 // BuildHTML compiles a validated Manifest into a self-contained offline HTML dossier with
 // nested Flexbox containers, bundled base64 .woff2 fonts, inline SVG <symbol> sprites,
-// escaped JSON routing metadata, transversal control-plane panels, and strict CSP.
+// escaped JSON routing metadata, and strict CSP.
 func BuildHTML(m *manifest.Manifest, reg *icons.Registry) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("manifest must not be nil")
@@ -360,16 +304,13 @@ func BuildHTML(m *manifest.Manifest, reg *icons.Registry) ([]byte, error) {
 	}
 
 	title := "GCP Architecture"
-	kicker := ""
 	if len(m.Metadata.Scopes) > 0 {
-		kicker = strings.Join(m.Metadata.Scopes, ", ")
-		title = "GCP Architecture — " + kicker
+		title = "GCP Architecture — " + strings.Join(m.Metadata.Scopes, ", ")
 	}
 
 	data := htmlTemplateData{
 		CSPAttr:     template.HTMLAttr(`content="` + ContentSecurityPolicy + `"`),
 		Title:       title,
-		ScopeKicker: kicker,
 		FontCSS:     template.CSS(fontCSS),
 		DiagramCSS:  template.CSS(diagramCSS),
 		IconSprite:  template.HTML(reg.SymbolSprite(doc.UsedIconKeys)),

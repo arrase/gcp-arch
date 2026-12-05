@@ -173,6 +173,16 @@ func TestBuildHTMLCSPXSSAndCoverage(t *testing.T) {
 	if strings.Contains(html, "Inventory Coverage Table") || strings.Contains(html, `class="coverage-sheet"`) {
 		t.Fatalf("unexpected Inventory Coverage Table section in rendered HTML")
 	}
+	for _, want := range []string{`class="view-title"`, `class="view-legend"`, `class="diagram-stage"`} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("missing expected %s in rendered HTML", want)
+		}
+	}
+	for _, forbidden := range []string{"view-kicker", "view-subtitle", "stage-banners", "governance-panel", "view-footnotes"} {
+		if strings.Contains(html, forbidden) {
+			t.Fatalf("unexpected %q in rendered HTML", forbidden)
+		}
+	}
 	if strings.Contains(html, `<img src=x onerror=alert(1)>`) {
 		t.Fatalf("unescaped XSS payload detected in HTML output")
 	}
@@ -1407,12 +1417,6 @@ func TestDynamicViewLegendAndHybridTag(t *testing.T) {
 	if len(v1Legend) != 2 || v1Legend[0].CSSClass != "data" || v1Legend[1].CSSClass != "inferred" {
 		t.Fatalf("expected [data, inferred] in v1 legend, got %+v", v1Legend)
 	}
-	if len(doc.Views[1].Footnotes) != 1 || doc.Views[1].Footnotes[0].EdgeLabel != "Core App → Primary DB" {
-		t.Fatalf("expected human-readable footnote label 'Core App → Primary DB', got %+v", doc.Views[1].Footnotes)
-	}
-	if len(doc.Views[1].Edges) != 1 || doc.Views[1].Edges[0].FootnoteNum != 1 {
-		t.Fatalf("expected RoutingEdge.FootnoteNum = 1, got %+v", doc.Views[1].Edges)
-	}
 
 	raw, err := BuildHTML(m, reg)
 	if err != nil {
@@ -1425,8 +1429,8 @@ func TestDynamicViewLegendAndHybridTag(t *testing.T) {
 	if strings.Contains(html, `legend-line dlq`) || strings.Contains(html, `legend-line cicd`) {
 		t.Fatalf("expected unused semantic tags omitted from dynamic legend")
 	}
-	if !strings.Contains(html, `"footnote_num":1`) {
-		t.Fatalf("expected footnote_num in routing JSON")
+	if strings.Contains(html, `"footnote_num"`) || strings.Contains(html, `view-footnotes`) {
+		t.Fatalf("expected footnote metadata omitted from rendered HTML")
 	}
 }
 
@@ -1536,96 +1540,73 @@ func TestSingleProjectBadgeSuppressionAndMultiProjectRetention(t *testing.T) {
 	}
 }
 
-func TestGovernanceDetailScopingAndEmptySuppressedFooter(t *testing.T) {
+func TestBuildHTMLOmitsNonDiagramChrome(t *testing.T) {
 	reg := loadTestIcons(t)
-	contByID := map[string]manifest.Container{
-		"org_1":  {ID: "org_1", Kind: manifest.ContainerOrg},
-		"fld_1":  {ID: "fld_1", Kind: manifest.ContainerFolder},
-		"proj_1": {ID: "proj_1", Kind: manifest.ContainerProject},
-		"vpc_1":  {ID: "vpc_1", Kind: manifest.ContainerVPC},
-	}
-	compByID := map[string]manifest.Component{
-		"svc_a":  {ID: "svc_a", ComponentKind: manifest.KindWorkload, IconKey: "cloud_run"},
-		"bq_ds":  {ID: "bq_ds", ComponentKind: manifest.KindDatastore, IconKey: "bigquery"},
-		"bq_coh": {ID: "bq_coh", ComponentKind: manifest.KindCohort, IconKey: "bigquery"},
-		"cr_coh": {ID: "cr_coh", ComponentKind: manifest.KindCohort, IconKey: "cloud_run"},
-	}
-	placed := map[string]bool{"svc_a": true, "bq_ds": true, "bq_coh": true}
-	active := map[string]bool{"org_1": true, "fld_1": true, "proj_1": true, "vpc_1": true}
-
-	if isTransversalItemRelevant(manifest.TransversalItem{ID: "t1", OwnerContainerID: "proj_1"}, placed, active, compByID, contByID, false) {
-		t.Fatalf("project-owned transversal item must not match in detail view")
-	}
-	if isTransversalItemRelevant(manifest.TransversalItem{ID: "t2", OwnerContainerID: "fld_1"}, placed, active, compByID, contByID, false) {
-		t.Fatalf("folder-owned transversal item must not match in detail view")
-	}
-	if isTransversalItemRelevant(manifest.TransversalItem{ID: "t3", OwnerContainerID: "org_1"}, placed, active, compByID, contByID, false) {
-		t.Fatalf("org-owned transversal item must not match in detail view")
-	}
-	if isTransversalItemRelevant(manifest.TransversalItem{ID: "t4"}, placed, active, compByID, contByID, false) {
-		t.Fatalf("unattached/unowned transversal item must not match in detail view")
-	}
-	if !isTransversalItemRelevant(manifest.TransversalItem{ID: "t5", OwnerContainerID: "vpc_1"}, placed, active, compByID, contByID, false) {
-		t.Fatalf("VPC-owned transversal item should match in detail view when VPC is active")
-	}
-	if !isTransversalItemRelevant(manifest.TransversalItem{ID: "t6", Category: "IAM_SA", OwnerContainerID: "proj_1", AttachedNodeIDs: []string{"svc_a", "bq_ds"}}, placed, active, compByID, contByID, false) {
-		t.Fatalf("IAM_SA attached to placed WORKLOAD should match in detail view")
-	}
-	if isTransversalItemRelevant(manifest.TransversalItem{ID: "t7", Category: "IAM_SA", OwnerContainerID: "proj_1", AttachedNodeIDs: []string{"bq_ds", "bq_coh"}}, placed, active, compByID, contByID, false) {
-		t.Fatalf("IAM_SA attached ONLY to passive DATASTORE / datastore COHORT must be excluded in detail view")
-	}
-	if !isTransversalItemRelevant(manifest.TransversalItem{ID: "t8", Category: "KMS", OwnerContainerID: "proj_1", AttachedNodeIDs: []string{"bq_ds"}}, placed, active, compByID, contByID, false) {
-		t.Fatalf("non-IAM_SA KMS item attached to placed DATASTORE should remain relevant in detail view")
-	}
-	if !isTransversalItemRelevant(manifest.TransversalItem{ID: "t9", Category: "IAM_SA", AttachedNodeIDs: []string{"cr_coh"}}, map[string]bool{"cr_coh": true}, active, compByID, contByID, false) {
-		t.Fatalf("IAM_SA attached to active workload COHORT should match in detail view")
-	}
-
-	// Overview with 0 transversal items and >0 suppressed plumbing should suppress governance panel and render compact footer.
 	m := &manifest.Manifest{
-		SchemaVersion:            manifest.SchemaVersion,
-		SuppressedPlumbingCounts: map[string]int{"compute.googleapis.com/Route": 4},
+		SchemaVersion: manifest.SchemaVersion,
+		Metadata:      manifest.Metadata{GeneratedAt: "2026-12-04T00:00:00Z", Scopes: []string{"projects/demo-app"}},
 		Components: []manifest.Component{
-			{ID: "svc_a", Title: "App A", IconKey: "cloud_run", ComponentKind: manifest.KindWorkload, ProjectID: "p", BackedBy: []manifest.BackedResource{{URI: "//run/a", AssetType: "run.googleapis.com/Service", ProjectID: "p"}}},
+			{ID: "svc_a", Title: "App A", IconKey: "cloud_run", ComponentKind: manifest.KindWorkload, ProjectID: "demo-app", BackedBy: []manifest.BackedResource{{URI: "//run/a", AssetType: "run.googleapis.com/Service", ProjectID: "demo-app"}}},
+			{ID: "db_a", Title: "Orders DB", IconKey: "cloud_sql", ComponentKind: manifest.KindDatastore, ProjectID: "demo-app", BackedBy: []manifest.BackedResource{{URI: "//sql/a", AssetType: "sqladmin.googleapis.com/Instance", ProjectID: "demo-app"}}},
+		},
+		TransversalItems: []manifest.TransversalItem{
+			{ID: "tr_sa", Category: "IAM_SA", AssetType: "iam.googleapis.com/ServiceAccount", DisplayName: "sa-runtime@demo-app.iam.gserviceaccount.com", ProjectID: "demo-app", AttachedNodeIDs: []string{"svc_a"}},
+		},
+		SuppressedPlumbingCounts: map[string]int{"compute.googleapis.com/Route": 4},
+		ExcludedResources: []manifest.ExcludedResource{
+			{URI: "//logging.googleapis.com/projects/demo-app/sinks/_Default", AssetType: "logging.googleapis.com/LogSink", ProjectID: "demo-app", Reason: "Default sink omitted"},
 		},
 		Views: []manifest.View{{
-			ID: manifest.SystemIndexViewID, Title: "Overview", Archetype: manifest.ArchetypeLayeredFlow, AccentMode: manifest.AccentRuntime,
-			Placements: []manifest.Placement{{ComponentID: "svc_a", Column: 0}},
+			ID:                      manifest.SystemIndexViewID,
+			Title:                   "Core Pipeline",
+			Subtitle:                "Subtitle omitted from sheet",
+			FocusSummary:            "Focus summary omitted from sheet",
+			Archetype:               manifest.ArchetypeStagePipeline,
+			AccentMode:              manifest.AccentRuntime,
+			IncludeTransversalPanel: true,
+			Placements: []manifest.Placement{
+				{ComponentID: "svc_a", Column: 0},
+				{ComponentID: "db_a", Column: 1},
+			},
+			Edges: []manifest.Edge{{
+				From:               "svc_a",
+				To:                 "db_a",
+				Verb:               "Queries",
+				FlowKind:           manifest.FlowRuntime,
+				SemanticTag:        "data",
+				Provenance:         manifest.ProvenanceInferred,
+				InferenceRationale: "SA read role",
+			}},
 		}},
 	}
-	doc := mustPrepare(t, m, reg)
-	if doc.Views[0].IncludeTransversalPanel {
-		t.Fatalf("expected IncludeTransversalPanel=false when TransversalCount==0")
-	}
-	if doc.Views[0].SuppressedTotal != 4 {
-		t.Fatalf("expected SuppressedTotal=4, got %d", doc.Views[0].SuppressedTotal)
-	}
+
 	raw, err := BuildHTML(m, reg)
 	if err != nil {
 		t.Fatalf("BuildHTML: %v", err)
 	}
 	html := string(raw)
-	if strings.Contains(html, `<aside class="governance-panel">`) {
-		t.Fatalf("expected no governance-panel aside when TransversalCount==0")
+	for _, want := range []string{`class="view-title"`, `class="view-legend"`, `class="diagram-stage"`} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("missing expected %s in rendered HTML", want)
+		}
 	}
-	if !strings.Contains(html, `Suppressed plumbing (4)`) {
-		t.Fatalf("expected compact suppressed plumbing footer note")
-	}
-}
-
-func TestFormatSuppressedSummaryDisambiguation(t *testing.T) {
-	var total int
-	got := formatSuppressedSummary(map[string]int{
-		"aiplatform.googleapis.com/Model": 1,
-		"bigquery.googleapis.com/Model":   9,
-		"compute.googleapis.com/Route":    5,
-	}, &total)
-	if total != 15 {
-		t.Fatalf("total = %d, want 15", total)
-	}
-	want := "aiplatform/Model: 1, bigquery/Model: 9, Route: 5"
-	if got != want {
-		t.Fatalf("formatSuppressedSummary = %q, want %q", got, want)
+	for _, forbidden := range []string{
+		"view-kicker",
+		"view-subtitle",
+		"view-title-group",
+		"stage-banners",
+		"stage-banner",
+		"view-body",
+		"governance-panel",
+		"gov-",
+		"view-footnotes",
+		"Suppressed plumbing",
+		"Excluded (",
+		`"footnote_num"`,
+	} {
+		if strings.Contains(html, forbidden) {
+			t.Fatalf("unexpected non-diagram chrome %q in rendered HTML", forbidden)
+		}
 	}
 }
 
@@ -1719,9 +1700,6 @@ func TestDuplicateTitleDisambiguationAndSixCardLane(t *testing.T) {
 		if gotTitles[id] != want {
 			t.Fatalf("card %s Title = %q, want %q", id, gotTitles[id], want)
 		}
-	}
-	if len(doc.Views[0].Footnotes) != 1 || doc.Views[0].Footnotes[0].EdgeLabel != "scrape-chain → scrape-chain (Queue)" {
-		t.Fatalf("expected disambiguated footnote label, got %+v", doc.Views[0].Footnotes)
 	}
 	// In view 1, ar_admin is the only "admin-next" card so its title stays undisambiguated.
 	if got := doc.Views[1].LeftUncontainedLanes[0].Cards[0].Title; got != "admin-next" {

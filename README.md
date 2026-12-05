@@ -43,7 +43,7 @@ Cloud architecture diagrams go stale the day they are drawn, while raw infrastru
 | | |
 | :--- | :--- |
 | **Real infrastructure, zero guesswork** | Scans live projects, folders, and organizations in read-only mode — capturing real topology, IAM, GKE, CI/CD, and runtime traffic. |
-| **Multi-view clarity** | Produces an executive **System Overview** plus focused detail views, collapsing noisy plumbing and separating IAM, KMS, and Secrets into a governance sidebar. |
+| **Multi-view clarity** | Produces an executive **System Overview** plus focused detail views centered on the architecture graph — collapsing noisy plumbing while tracking IAM, KMS, Secrets, and Observability in `architecture.yaml` (`transversal_items`) and annotating them via compact badges/chips on workload cards. |
 | **Git-tracked source of truth** | Compiles your cloud into a clean, readable `architecture.yaml` you can review in Pull Requests and enrich with your own titles and notes. |
 | **Effortless Day-2 updates** | Re-run with `--reconcile` as your environment evolves — human edits are preserved, and unchanged topologies complete locally with zero AI calls. |
 | **Export anywhere, 100% offline** | Renders vector **PDF** reports (one page per view), crisp **Retina PNGs** ready for Google Docs/Slides, and self-contained **HTML** dossiers. |

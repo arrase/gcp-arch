@@ -214,7 +214,7 @@ containers:
         asset_type: compute.googleapis.com/Network
         project_id: acme-cicd
 
-# Transversal governance/security resources rendered in the right-hand governance panel
+# Transversal governance/security resources tracked for conservation accounting (surfaced visually via card badges)
 transversal_items:
   - id: tr_acme_cicd_serviceaccount_atlantis
     category: IAM_SA
@@ -494,7 +494,7 @@ To produce stable Git diffs while preserving meaningful visual and cryptographic
 | `views[].placements[].off_page_refs` | **Sorted** | By `(target_view_id, direction, label)` ([`normalizePlacements`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L565-L585)). |
 | `views[].edges` | **Sorted** | By `(from, to, flow_kind, verb, semantic_tag, is_retry_or_dlq, provenance, via_bus_id, inference_rationale, evidence_edge_ids)` with `false < true` ([`normalizeEdges`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L587-L612), [`compareBool`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L614-L623)). |
 | **`components[].inline_meta`** | **Order Preserved** | Controls top-to-bottom metadata row order inside rendered component cards. |
-| **`views[].placements`** | **Order Preserved** | Preserves deterministic placement sequence (emitted by Stage 2 sorted by `(TopoRank, SubRank, ID)` and consumed in order by [`PrepareDocument`](https://github.com/arrase/gcp-arch/blob/main/internal/render/prepare.go#L76-L132) / [`prepareView`](https://github.com/arrase/gcp-arch/blob/main/internal/render/prepare.go#L144-L193) / [`sortCardsByRank`](https://github.com/arrase/gcp-arch/blob/main/internal/render/prepare_cards.go#L167-L179)). |
+| **`views[].placements`** | **Order Preserved** | Preserves deterministic placement sequence (emitted by Stage 2 sorted by `(TopoRank, SubRank, ID)` and consumed in order by [`PrepareDocument`](https://github.com/arrase/gcp-arch/blob/main/internal/render/prepare.go#L51-L98) / [`prepareView`](https://github.com/arrase/gcp-arch/blob/main/internal/render/prepare.go#L109-L135) / [`sortCardsByRank`](https://github.com/arrase/gcp-arch/blob/main/internal/render/prepare_cards.go#L161-L173)). |
 | **`views[].edges[].evidence_edge_ids`** | **Order Preserved** | Preserves the human-readable directed-walk hop sequence from source to target. |
 
 ---
@@ -511,15 +511,18 @@ To produce stable Git diffs while preserving meaningful visual and cryptographic
 | `metadata` | `Metadata` | Optional | Generation timestamp and scanned GCP scopes. Always serialized by `manifest.Marshal` (no `omitempty`), but optional in `ValidateStructure` (omitting `metadata` passes both `manifest.Load` and `manifest.ValidateStructure`). |
 | `components` | `[]Component` | **Yes** | Global logical architecture blocks referenced by views. |
 | `containers` | `[]Container` | Optional | Global visual grouping frames (`omitempty`). |
-| `transversal_items` | `[]TransversalItem` | Optional | IAM, KMS, Secret, Observability, NAT/Router, Firewall/Armor, and VPC Access governance items separated from primary graph wire routing (`omitempty`). |
+| `transversal_items` | `[]TransversalItem` | Optional | IAM, KMS, Secret, Observability, NAT/Router, Firewall/Armor, and VPC Access governance items separated from primary graph wire routing for schema validation and conservation accounting (`omitempty`). Stage 3 surfaces transversal controls inline via card `badges` rather than a separate governance sidebar. |
 | `structural_edges` | `[]StructuralEdge` | Optional | Explicit record of non-drawn structural, containment, and 1:1 folding edges ensuring 100% functional-edge conservation (`omitempty`). |
-| `suppressed_plumbing_counts` | `map[string]int` | Optional | Counts of Stage 1 suppressed boilerplate/plumbing asset types preserved for transparency and rendered in the footer summary (`omitempty`). Keys must be non-empty and counts must be `>= 0` (`INVALID_SUPPRESSED_PLUMBING`). |
-| `excluded_resources` | `[]ExcludedResource` | Optional | Active resources intentionally omitted from cards with audit reasons (`omitempty`). |
+| `suppressed_plumbing_counts` | `map[string]int` | Optional | Counts of Stage 1 suppressed boilerplate/plumbing asset types preserved in `architecture.yaml` for audit transparency and conservation accounting (`omitempty`; not rendered in Stage 3 diagram sheets). Keys must be non-empty and counts must be `>= 0` (`INVALID_SUPPRESSED_PLUMBING`). |
+| `excluded_resources` | `[]ExcludedResource` | Optional | Active resources intentionally omitted from cards with audit reasons for validation and URI accounting (`omitempty`; not rendered in Stage 3 diagram footers). |
 | `rejected_edges` | `[]RejectedEdge` | Optional | Curated tombstones suppressing directed `(from, to)` component edges (`omitempty`). |
 | `acknowledged_edges` | `[]ComponentPair` | Optional | Directed `(from, to)` component pairs projected from non-heuristic `FactEdge`s that were already offered to synthesis and intentionally left undrawn, preventing repeated legacy Day-2 reconciliation churn (`omitempty`, [`internal/manifest/types.go#L111`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L111)). |
 | `views` | `[]View` | **Yes** | One or more diagram views (`views[0]` must be `view_0_system_index` when `>= 2` detail views exist, and may stand alone when `0` detail views exist; max `16` detail views). |
 
 [`(*Manifest).IsLayeredFlow()`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L115-L125) returns `true` when `m != nil` and any of the following hold: `(len(m.Views) > 0 && m.Views[0].Archetype == "layered_flow")`, `len(m.TransversalItems) > 0`, `len(m.StructuralEdges) > 0`, or `len(m.SuppressedPlumbingCounts) > 0`. Both `gcp-arch validate --facts` and `synth.Reconcile`'s zero-delta fast path gate full conservation enforcement on `m.IsLayeredFlow()`.
+
+!!! note "Validated `v1` Schema Fields vs. Stage 3 Diagram Sheets"
+    `transversal_items`, `suppressed_plumbing_counts`, `excluded_resources`, `views[].include_transversal_panel`, `views[].subtitle`, `views[].focus_summary`, and `views[].edges[].inference_rationale` remain first-class validated fields in the `v1` manifest schema—used for conservation accounting, auditability, Day-2 `--reconcile`, and backward compatibility. Stage 3 (`gcp-arch render`) renders clean diagram sheets consisting of the view title, dynamic connection legend, and architecture graph with inline card badges, omitting separate governance sidebars, stage banners, view kickers/subtitles, and footnote footers.
 
 #### `Metadata` ([`types.go#L127-L131`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L127-L131))
 
@@ -596,7 +599,7 @@ Carries both `yaml:"..."` and `json:"..."` struct tags on all 11 fields. [`valid
 | `id` | `string` | **Yes** | Unique, non-empty transversal item slug (`EMPTY_TRANSVERSAL_ID`, `DUPLICATE_TRANSVERSAL_ID`; e.g., `tr_<project>_<type>_<name>`). |
 | `category` | `string` | **Yes** | Governance group (`INVALID_TRANSVERSAL_CATEGORY`); must satisfy [`IsValidTransversalCategory`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/taxonomy.go#L39-L42) (**7** values: `IAM_SA`, `KMS`, `SECRET`, `FIREWALL_ARMOR`, `NAT_ROUTER`, `VPC_ACCESS`, `OBSERVABILITY`). |
 | `asset_type` | `string` | **Yes** | Non-empty underlying GCP CAI asset type (`INVALID_TRANSVERSAL_ITEM`). Must **not** be one of the 21 stateful datastore types (`TRANSVERSAL_DATASTORE`). |
-| `display_name` | `string` | **Yes** | Non-empty human-readable resource name rendered in the transversal panel (`INVALID_TRANSVERSAL_ITEM`). |
+| `display_name` | `string` | **Yes** | Non-empty human-readable resource name recorded for governance inventory and conservation accounting (`INVALID_TRANSVERSAL_ITEM`; not rendered as a separate Stage 3 panel). |
 | `detail` | `string` | Optional | Compact summary metadata (location, purpose, CIDR, replication, or direction; `omitempty`). |
 | `project_id` | `string` | **Yes** | Non-empty owning GCP project ID (`INVALID_TRANSVERSAL_ITEM`). |
 | `owner_container_id` | `string` | Optional | Enclosing project/VPC/region container ID; if non-empty, must reference a declared `containers[].id` (`UNKNOWN_TRANSVERSAL_CONTAINER`; `omitempty`). |
@@ -648,9 +651,9 @@ Carries both `yaml:"..."` and `json:"..."` struct tags on all 6 fields. Offline 
 | :--- | :--- | :---: | :--- |
 | `id` | `string` | **Yes** | Unique, non-empty safe view slug (`view_0_system_index` pinned at `views[0]` when `>= 2` detail views exist, or as the sole view when `0` detail views exist). Must not equal `"."` or contain `".."`, `/`, `\`, whitespace, or control characters (`INVALID_VIEW_ID`). |
 | `title` | `string` | **Yes** | Non-empty diagram page title. |
-| `subtitle` | `string` | Optional | One-line diagram summary (`omitempty`). |
-| `focus_summary` | `string` | Optional | One-line architectural focus banner rendered above the view canvas (`omitempty`). |
-| `include_transversal_panel` | `bool` | Optional | When `true`, renders the right-hand transversal governance panel for items relevant to this view (`omitempty`). |
+| `subtitle` | `string` | Optional | One-line diagram summary retained in `architecture.yaml` metadata and Day-2 reconciliation (`omitempty`; omitted from Stage 3 view sheet headers, though still used on legacy `view_0_system_index` detail-view cards). |
+| `focus_summary` | `string` | Optional | One-line architectural focus summary preserved in `architecture.yaml` metadata and Day-2 reconciliation (`omitempty`; not rendered as a Stage 3 stage banner). |
+| `include_transversal_panel` | `bool` | Optional | Validated `v1` schema flag emitted by Stage 2 for manifest compatibility (`omitempty`); Stage 3 renders clean diagram sheets with inline card badges and omits separate governance sidebars regardless of this flag. |
 | `archetype` | `Archetype` | **Yes** | Visual layout archetype enum (`layered_flow`, `landscape_matrix`, `stage_pipeline`, or `hub_spoke`). |
 | `accent_mode` | `AccentMode` | **Yes** | Color palette emphasis enum (`RUNTIME`, `CICD`, or `MIXED`). |
 | `notes` | `string` | Optional | Human curation notes for the view (`omitempty`). |
@@ -687,7 +690,7 @@ Carries both `yaml:"..."` and `json:"..."` struct tags on all 6 fields. Offline 
 | `is_retry_or_dlq` | `bool` | Optional | Marks retry/replay or dead-letter queue (DLQ) back-edges so ranking and routing treat them cleanly without distorting topological stages (`omitempty`). |
 | `provenance` | `Provenance` | **Yes** | Evidence classification (`VERIFIED` or `INFERRED`). |
 | `evidence_edge_ids` | `[]string` | Conditional | Required non-empty list of non-blank `FactEdge.ID` hashes for every `VERIFIED` edge — exempt **only** on legacy non-`layered_flow` `view_0_system_index` rollup views when `>= 2` detail views exist ([`validate.go#L928-L955`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/validate.go#L928-L955)). On `layered_flow` `view_0_system_index`, `VERIFIED` edges **are** strictly validated. Order preserved. |
-| `inference_rationale` | `string` | Conditional | Required non-empty explanation when `provenance == INFERRED` (`omitempty`). |
+| `inference_rationale` | `string` | Conditional | Required non-empty audit explanation in `architecture.yaml` when `provenance == INFERRED` (`omitempty`; validated offline and preserved for human review, not rendered as a Stage 3 footer footnote). |
 | `via_bus_id` | `string` | Optional | Shared orthogonal bus spine group ID. All edges sharing one `via_bus_id` in a view must share either one common `from` (1-to-N) or one common `to` (N-to-1) (`omitempty`). |
 
 #### `ConservationReport` (JSON Diagnostic Struct, [`conservation.go#L16-L30`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/conservation.go#L16-L30))
@@ -746,7 +749,7 @@ Emitted inside `ValidationReport.conservation` by `gcp-arch validate --facts --j
 
 | Value | Valid `column` Bounds | Layout Semantics |
 | :--- | :---: | :--- |
-| `layered_flow` | `>= 0` *(topological ranks `0..N`)* | Unified nested Flexbox containment tree with left-to-right topological flow, transversal governance panel, and DOM-measured Hanan-grid A* orthogonal routing (default emitted by Stage 2 synthesis). |
+| `layered_flow` | `>= 0` *(topological ranks `0..N`)* | Unified nested Flexbox containment tree with left-to-right topological flow, inline card badges, dynamic connection legend, and DOM-measured Hanan-grid A* orthogonal routing (default emitted by Stage 2 synthesis). |
 | `landscape_matrix` | `0..4` *(max 5 columns)* | Legacy application/ingress matrix archetype. |
 | `stage_pipeline` | `0..4` *(max 5 columns)* | Legacy sequential left-to-right pipeline archetype. |
 | `hub_spoke` | `0..2` *(fixed 3 columns)* | Legacy 3-column networking archetype (`spoke` col `0` -> `hub` col `1` -> `peered zone` col `2`). |
@@ -764,7 +767,7 @@ Emitted inside `ValidationReport.conservation` by `gcp-arch validate --facts --j
 | Enum | Allowed Values | Notes |
 | :--- | :--- | :--- |
 | **`FlowKind`** (3) | `RUNTIME`, `CICD`, `ADMIN` | Drives edge styling and semantic palette in Stage 3 ([`types.go#L84-L89`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L84-L89)). |
-| **`Provenance`** (2) | `VERIFIED`, `INFERRED` | `VERIFIED` renders as a solid evidence-backed connector; `INFERRED` renders dashed with a numbered footnote quoting `inference_rationale` ([`types.go#L94-L98`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L94-L98)). |
+| **`Provenance`** (2) | `VERIFIED`, `INFERRED` | `VERIFIED` renders as a solid evidence-backed connector; `INFERRED` renders dashed (`3 3` when the semantic tag has no native dash) and activates the `Inferred` header legend swatch, while `inference_rationale` is validated and stored in `architecture.yaml` rather than rendered as a footer footnote ([`types.go#L94-L98`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/types.go#L94-L98)). |
 | **`OffPageRef.Direction`** (2) | `IN`, `OUT` | Symmetric cross-view navigation badges derived deterministically in [`populateOffPageRefs`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/annotate.go#L560-L586) linking components across vertical-flow detail views. |
 
 #### Transversal Categories, Structural Reasons & Semantic Tags ([`taxonomy.go#L8-L122`](https://github.com/arrase/gcp-arch/blob/main/internal/manifest/taxonomy.go#L8-L122))

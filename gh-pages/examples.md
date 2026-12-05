@@ -27,15 +27,15 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 
 - **Homogeneous Cloud Build Trigger Cohorts:** Automatically folds all 20 `cloudbuild.googleapis.com/BuildTrigger` resources into 5 role-based cohorts (`CI Build Triggers (10x)`, `Dev/Prod App Deploy Triggers (3x)`, `Dev/Prod Terraform Triggers (2x)`) while preserving every individual trigger member inside the card.
 - **Full VPC → Subnet → GKE & PSA Hierarchy:** Nests `Public Edge Ingress` (2 Global HTTPS LBs), `Region: europe-southwest1` → `Subnet: cicd-k8s` → `GKE Cluster: cicd` (`atlantis`, `sonarqube`), and `PSA Private Service Access` (`Cloud SQL POSTGRES_16`) inside `VPC: cicd`.
-- **Governance & Transversal Control Plane:** Separates IAM Service Accounts (`atlantis`, `cloudbuild-runner`, `sonarqube`) and Secret Manager secrets (`github-webhook-secret`, `sonarqube-db-password`) into the right-hand governance panel while annotating attachment badges directly on workload cards.
+- **Governance & Transversal Control Plane:** Tracks IAM Service Accounts (`atlantis`, `cloudbuild-runner`, `sonarqube`) and Secret Manager secrets (`github-webhook-secret`, `sonarqube-db-password`) in `architecture.yaml` (`transversal_items`) and annotates them directly via attachment badges on workload cards (keeping diagram views focused on the architecture graph with no rendered side panel).
 
 ### View Summary
 
 | # | View ID | Title | Components | Flows | Dimensions (Retina PNG) |
 | :---: | :--- | :--- | :---: | :---: | :---: |
-| `00` | `view_0_system_index` | System Architecture Overview | 17 | 22 | `6490 × 4293` |
-| `01` | `view_1` | Application CI/CD & Code Quality | 11 | 11 | `6566 × 3216` |
-| `02` | `view_2` | Terraform IaC Automation & Atlantis | 9 | 11 | `5224 × 2806` |
+| `00` | `view_0_system_index` | System Architecture Overview | 17 | 22 | `5988 × 4278` |
+| `01` | `view_1` | Application CI/CD & Code Quality | 11 | 11 | `5830 × 3084` |
+| `02` | `view_2` | Terraform IaC Automation & Atlantis | 9 | 11 | `4340 × 2518` |
 
 ### Rendered Views
 
@@ -77,9 +77,9 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 
 | # | View ID | Title | Components | Flows | Dimensions (Retina PNG) |
 | :---: | :--- | :--- | :---: | :---: | :---: |
-| `00` | `view_0_system_index` | System Architecture Overview | 18 | 20 | `7841 × 3548` |
-| `01` | `view_1` | Storefront, AI Serving & Checkout | 10 | 10 | `6888 × 3196` |
-| `02` | `view_2` | Order Streaming, DLQ & BI Analytics | 11 | 11 | `6322 × 3360` |
+| `00` | `view_0_system_index` | System Architecture Overview | 18 | 20 | `7348 × 3598` |
+| `01` | `view_1` | Storefront, AI Serving & Checkout | 10 | 10 | `6152 × 3134` |
+| `02` | `view_2` | Order Streaming, DLQ & BI Analytics | 11 | 11 | `5038 × 2976` |
 
 ### Rendered Views
 
@@ -121,10 +121,10 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 
 | # | View ID | Title | Components | Flows | Dimensions (Retina PNG) |
 | :---: | :--- | :--- | :---: | :---: | :---: |
-| `00` | `view_0_system_index` | System Architecture Overview | 31 | 36 | `7512 × 3708` |
-| `01` | `view_1` | Payment Authorization & Fraud Flow | 16 | 15 | `6708 × 4145` |
-| `02` | `view_2` | Settlement, Clearing & Reconciliation | 11 | 11 | `5826 × 4014` |
-| `03` | `view_3` | Hybrid Network, Security & Delivery | 11 | 13 | `6388 × 4346` |
+| `00` | `view_0_system_index` | System Architecture Overview | 31 | 36 | `7352 × 3759` |
+| `01` | `view_1` | Payment Authorization & Fraud Flow | 16 | 15 | `6416 × 4328` |
+| `02` | `view_2` | Settlement, Clearing & Reconciliation | 11 | 11 | `5090 × 3954` |
+| `03` | `view_3` | Hybrid Network, Security & Delivery | 11 | 13 | `5284 × 3624` |
 
 ### Rendered Views
 
@@ -170,10 +170,10 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 
 | # | View ID | Title | Components | Flows | Dimensions (Retina PNG) |
 | :---: | :--- | :--- | :---: | :---: | :---: |
-| `00` | `view_0_system_index` | System Architecture Overview | 30 | 35 | `6383 × 4367` |
-| `01` | `view_1` | Streaming CDC & ERP Ingestion | 11 | 11 | `4408 × 4632` |
-| `02` | `view_2` | Lakehouse Curation & Executive BI | 13 | 14 | `5420 × 4176` |
-| `03` | `view_3` | MLOps Feature Store & Online Inference | 10 | 10 | `5734 × 2446` |
+| `00` | `view_0_system_index` | System Architecture Overview | 30 | 35 | `6383 × 4357` |
+| `01` | `view_1` | Streaming CDC & ERP Ingestion | 11 | 11 | `3704 × 4572` |
+| `02` | `view_2` | Lakehouse Curation & Executive BI | 13 | 14 | `4844 × 4114` |
+| `03` | `view_3` | MLOps Feature Store & Online Inference | 10 | 10 | `5104 × 2386` |
 
 ### Rendered Views
 
@@ -218,9 +218,9 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 
 | # | View ID | Title | Components | Flows | Dimensions (Retina PNG) |
 | :---: | :--- | :--- | :---: | :---: | :---: |
-| `00` | `view_0_system_index` | System Architecture Overview | 25 | 29 | `7610 × 3641` |
-| `01` | `view_1` | Enterprise RAG Agent & Conversational Runtime | 14 | 15 | `5558 × 3776` |
-| `02` | `view_2` | Document Ingestion & Vector Indexing Pipeline | 13 | 14 | `6668 × 3912` |
+| `00` | `view_0_system_index` | System Architecture Overview | 25 | 29 | `7658 × 3624` |
+| `01` | `view_1` | Enterprise RAG Agent & Conversational Runtime | 14 | 15 | `5190 × 2830` |
+| `02` | `view_2` | Document Ingestion & Vector Indexing Pipeline | 13 | 14 | `5592 × 3524` |
 
 ### Rendered Views
 
@@ -256,15 +256,15 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 
 - **Dual-Region Shared VPC Segmentation:** Separates `Region: europe-west1` (Private GKE commerce microservices, CronJob PCI auditor, Cloud Functions tax enrichment, Memorystore Cluster, PSA Cloud SQL) from `Region: europe-west4` (Internal Regional ILB, Cloud Batch Monte Carlo simulation, Cloud Run risk policy engine & alert dispatcher, PSA AlloyDB) under a single zero-trust Shared VPC (`aegis-zero-trust-vpc`) with private Cloud DNS and per-region Cloud NAT.
 - **Attested Supply Chain & Multi-Runtime Footprint:** Demonstrates Cloud Build cohorts (`CI Build Triggers (4x)`) → Artifact Registry (`aegis-signed-containers`) + GCS attestations → Cloud Deploy (`aegis-progressive-deploy`) deploying to both GKE and Cloud Run, alongside App Engine (`aegis-admin-portal`), Cloud Batch, Pub/Sub domain bus + DLQ, BigQuery compliance datasets, and Gemini 4 risk reasoning.
-- **Rich Security & Compliance Control Plane:** Surfaces 23 transversal resources (8 IAM Service Accounts, 4 Cloud KMS keys, 4 Secret Manager secrets, 2 Cloud Routers/NATs, Serverless VPC Access, 7-year compliance Log Bucket, org SIEM Log Sink, and SLO/DLQ Monitoring Alert Policies).
+- **Rich Security & Compliance Control Plane:** Tracks 23 transversal resources in `architecture.yaml` (`transversal_items`: 8 IAM Service Accounts, 4 Cloud KMS keys, 4 Secret Manager secrets, 2 Cloud Routers/NATs, Serverless VPC Access, 7-year compliance Log Bucket, org SIEM Log Sink, and SLO/DLQ Monitoring Alert Policies), annotating attachment badges directly on workload cards and network containers.
 
 ### View Summary
 
 | # | View ID | Title | Components | Flows | Dimensions (Retina PNG) |
 | :---: | :--- | :--- | :---: | :---: | :---: |
-| `00` | `view_0_system_index` | System Architecture Overview | 26 | 32 | `6343 × 4339` |
-| `01` | `view_1` | Commerce Platform & Attested CI/CD | 16 | 18 | `7729 × 3615` |
-| `02` | `view_2` | AI Risk Scoring, Fraud & Compliance | 14 | 16 | `7288 × 3738` |
+| `00` | `view_0_system_index` | System Architecture Overview | 26 | 32 | `6788 × 4100` |
+| `01` | `view_1` | Commerce Platform & Attested CI/CD | 16 | 18 | `6427 × 4317` |
+| `02` | `view_2` | AI Risk Scoring, Fraud & Compliance | 14 | 16 | `7288 × 3114` |
 
 ### Rendered Views
 

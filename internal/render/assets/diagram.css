@@ -87,27 +87,10 @@ html, body {
   display: flex;
   flex-direction: row;
   justify-content: space-between;
-  align-items: flex-end;
+  align-items: center;
   gap: 24px;
   padding-bottom: 12px;
   border-bottom: 2px solid #cbd5e1;
-}
-
-.view-title-group {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-
-.view-kicker {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 10px;
-  font-weight: 500;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: #2563eb;
-  overflow-wrap: anywhere;
 }
 
 .view-title {
@@ -116,15 +99,7 @@ html, body {
   font-weight: 700;
   color: #0f172a;
   line-height: 1.25;
-  overflow-wrap: anywhere;
-}
-
-.view-subtitle {
-  margin: 0;
-  font-size: 12px;
-  font-weight: 400;
-  color: #475569;
-  line-height: 1.35;
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 
@@ -167,76 +142,6 @@ html, body {
 .legend-line.peering { background: repeating-linear-gradient(90deg, #9333ea 0 5px, transparent 5px 8px); }
 .legend-line.hybrid { background: repeating-linear-gradient(90deg, #0891b2 0 5px, transparent 5px 8px); }
 .legend-line.inferred { background: repeating-linear-gradient(90deg, #64748b 0 3px, transparent 3px 6px); }
-
-.stage-banners {
-  display: flex;
-  flex-direction: row;
-  gap: 16px;
-  align-items: center;
-}
-
-.stage-banner {
-  flex: 1;
-  min-width: 0;
-  font-size: 10px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: #334155;
-  background: #ffffff;
-  border: 1px solid #cbd5e1;
-  border-radius: 6px;
-  padding: 4px 10px;
-  text-align: center;
-  overflow-wrap: anywhere;
-}
-
-.view-body {
-  display: flex;
-  flex-direction: row;
-  align-items: flex-start;
-  gap: 28px;
-}
-
-.view-body.dock-bottom {
-  flex-direction: column;
-  align-items: stretch;
-}
-
-.view-body.dock-bottom .governance-panel {
-  width: 100%;
-}
-
-.view-body.dock-bottom .gov-sections {
-  display: flex;
-  flex-direction: row;
-  flex-wrap: wrap;
-  gap: 14px;
-  align-items: flex-start;
-}
-
-.view-body.dock-bottom .gov-group {
-  flex: 1 1 300px;
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: 8px;
-  align-content: start;
-  min-width: 0;
-}
-
-.view-body.dock-bottom .gov-group-title {
-  grid-column: 1 / -1;
-}
-
-.view-body.wide-gov .governance-panel {
-  width: 620px;
-}
-
-.view-body.wide-gov .gov-sections {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-}
 
 .diagram-stage {
   position: relative;
@@ -688,123 +593,6 @@ html, body {
   overflow-wrap: anywhere;
 }
 
-/* Governance & Transversal Side-Panel */
-.governance-panel {
-  width: 340px;
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 16px;
-  background: #ffffff;
-  border: 1.5px solid #94a3b8;
-  border-radius: 12px;
-}
-
-.gov-header {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding-bottom: 8px;
-  border-bottom: 1.5px solid #e2e8f0;
-}
-
-.gov-title {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 700;
-  color: #0f172a;
-  overflow-wrap: anywhere;
-}
-
-.gov-subtitle {
-  margin: 0;
-  font-size: 10.5px;
-  color: #475569;
-  line-height: 1.3;
-  overflow-wrap: anywhere;
-}
-
-.gov-sections {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.gov-group {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.gov-group-title {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 10px;
-  font-weight: 500;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: #334155;
-  background: #f1f5f9;
-  padding: 3px 7px;
-  border-radius: 4px;
-  overflow-wrap: anywhere;
-}
-
-.gov-item {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 6px 8px;
-  border: 1px solid #e2e8f0;
-  border-radius: 6px;
-  background: #f8fafc;
-}
-
-.gov-item-name {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 9.5px;
-  font-weight: 500;
-  color: #0f172a;
-  overflow-wrap: anywhere;
-  line-height: 1.3;
-}
-
-.gov-item-meta {
-  font-size: 9.5px;
-  color: #475569;
-  overflow-wrap: anywhere;
-  line-height: 1.3;
-}
-
-.gov-footer {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 9.5px;
-  color: #475569;
-  padding-top: 8px;
-  border-top: 1px solid #e2e8f0;
-  overflow-wrap: anywhere;
-}
-
-.view-footnotes {
-  padding-top: 8px;
-  border-top: 1px solid #cbd5e1;
-  font-size: 9.5px;
-  color: #475569;
-  line-height: 1.35;
-}
-
-.view-footnote-item {
-  margin: 2px 0;
-  overflow-wrap: anywhere;
-}
-
-.view-footnote-tag {
-  font-family: 'JetBrains Mono', monospace;
-  font-weight: 500;
-  color: #0f172a;
-  margin-right: 4px;
-}
-
 /* Dense Overview Typography Scale */
 .view-sheet[data-dense="1"] .arch-card-title {
   font-size: 14px;
@@ -820,18 +608,6 @@ html, body {
 
 .view-sheet[data-dense="1"] .box-title {
   font-size: 14px;
-}
-
-.view-sheet[data-dense="1"] .gov-title {
-  font-size: 14px;
-}
-
-.view-sheet[data-dense="1"] .gov-subtitle {
-  font-size: 11.5px;
-}
-
-.view-sheet[data-dense="1"] .gov-item-name {
-  font-size: 11px;
 }
 
 .view-sheet[data-dense="1"] .chip,
