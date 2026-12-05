@@ -9,7 +9,7 @@ import (
 	"github.com/arrase/gcp-arch/internal/manifest"
 )
 
-// PreparedDocument holds the fully resolved layout structures for HTML emission and JS routing.
+// PreparedDocument holds the fully resolved layout structures for draw.io diagram emission.
 type PreparedDocument struct {
 	Views        []PreparedView
 	UsedIconKeys []string
@@ -35,15 +35,15 @@ type PreparedLegendItem struct {
 	Label    string
 }
 
-// RoutingEdge is serialized to JSON for router.js to measure and route orthogonal SVG connectors.
+// RoutingEdge describes one semantic connector to route between rendered nodes or containers.
 type RoutingEdge struct {
-	From         string            `json:"from"`
-	To           string            `json:"to"`
-	Verb         string            `json:"verb"`
-	FlowKind     manifest.FlowKind `json:"flow_kind"`
-	SemanticTag  string            `json:"semantic_tag,omitempty"`
-	IsRetryOrDLQ bool              `json:"is_retry_or_dlq,omitempty"`
-	Heuristic    bool              `json:"heuristic,omitempty"`
+	From         string
+	To           string
+	Verb         string
+	FlowKind     manifest.FlowKind
+	SemanticTag  string
+	IsRetryOrDLQ bool
+	Heuristic    bool
 }
 
 // PrepareDocument resolves hierarchical containers, topological card lanes,

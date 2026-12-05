@@ -1,8 +1,8 @@
 # Synthetic GCP Architecture Examples
 
-This directory contains **6** self-contained synthetic `architecture.yaml` (`schema_version: v1`, `layered_flow`) reference bundles synthesized from paired Stage 1 `v3` facts fixtures (`testdata/acme_cicd_v3.facts.json` and `testdata/examples/*.facts.json`), together with their offline-rendered deliverables (`architecture.html`, 1:1 per-view vector `architecture.pdf`, and adaptive up to `2.0x` Retina `views/*.png` images).
+This directory contains **6** self-contained synthetic `architecture.yaml` (`schema_version: v1`, `layered_flow`) reference bundles synthesized from paired Stage 1 `v3` facts fixtures (`testdata/acme_cicd_v3.facts.json` and `testdata/examples/*.facts.json`), together with their offline-rendered multi-page draw.io deliverables (`architecture.drawio`, one `<diagram>` tab per view, uncompressed mxGraph XML with embedded SVG icons).
 
-Across all 6 bundles, the examples span **75 unique asset types** across **49 Google Cloud APIs** plus Kubernetes and external callers/targets, with `100%` Stage 1 resource & edge conservation (`conservation=PASS`, `view0=1.00`) and automated zero-overlap geometry and streaming PNG pixel verification (`render.InspectPNGFile`). All organization/folder/project IDs, domains (**RFC 2606**), public IPv4 addresses (**RFC 5737**), and PSA tenant identifiers are 100% synthetic.
+Across all 6 bundles, the examples span **75 unique asset types** across **49 Google Cloud APIs** plus Kubernetes and external callers/targets, with `100%` Stage 1 resource & edge conservation (`conservation=PASS`, `view0=1.00`) and automated pure-Go draw.io XML, containment, and zero-overlap layout verification. All organization/folder/project IDs, domains (**RFC 2606**), public IPv4 addresses (**RFC 5737**), and PSA tenant identifiers are 100% synthetic.
 
 | # | Bundle | Scope | Components / Primary | Views | Highlighted GCP Services |
 | :-: | :--- | :--- | :---: | :---: | :--- |
@@ -21,13 +21,13 @@ Across all 6 bundles, the examples span **75 unique asset types** across **49 Go
 
 Centralized CI/CD and developer tooling platform folding 20 Cloud Build triggers into 5 homogeneous cohorts (`CI Build Triggers (10x)`, `Dev/Prod App Deploy Triggers (3x)`, `Dev/Prod Terraform Triggers (2x)`), GKE-hosted Atlantis and SonarQube behind Global HTTPS Load Balancers, Artifact Registry, GCS Terraform state/module buckets, and PSA-peered Cloud SQL. *(Note: the legacy hand-crafted fixture [`../testdata/acme_cicd_expected.architecture.yaml`](../testdata/acme_cicd_expected.architecture.yaml) remains frozen for legacy pipeline unit tests.)*
 
-- **Deliverables:** [`architecture.yaml`](platform-cicd/architecture.yaml) · [`architecture.html`](platform-cicd/architecture.html) · [`architecture.pdf`](platform-cicd/architecture.pdf)
-- **Rendered Views (Retina PNG):**
-  - [`00-view_0_system_index.png`](platform-cicd/views/00-view_0_system_index.png) (`5988×4278` px) — System Architecture Overview (`17` components, `22` flows)
-  - [`01-view_1.png`](platform-cicd/views/01-view_1.png) (`5830×3084` px) — Application CI/CD & Code Quality (`11` components, `11` flows)
-  - [`02-view_2.png`](platform-cicd/views/02-view_2.png) (`4340×2518` px) — Terraform IaC Automation & Atlantis (`9` components, `11` flows)
+- **Deliverables:** [`architecture.yaml`](platform-cicd/architecture.yaml) · [`architecture.drawio`](platform-cicd/architecture.drawio)
+- **Diagram Tabs (`architecture.drawio`):**
+  - `view_0_system_index` — System Architecture Overview (`17` components, `22` flows)
+  - `view_1` — Application CI/CD & Code Quality (`11` components, `11` flows)
+  - `view_2` — Terraform IaC Automation & Atlantis (`9` components, `11` flows)
 
-![Platform CI/CD — System Architecture Overview](platform-cicd/views/00-view_0_system_index.png)
+![Platform CI/CD — System Architecture Overview](../gh-pages/assets/img/platform-cicd/00-view_0_system_index.png)
 
 ---
 
@@ -37,13 +37,13 @@ Centralized CI/CD and developer tooling platform folding 20 Cloud Build triggers
 
 Multi-project Shared VPC e-commerce storefront and checkout runtime on Cloud Run behind a Global HTTPS Load Balancer, backed by PSA-isolated AlloyDB and Memorystore Redis, Pub/Sub event streaming with dead-letter queue replay via Cloud Functions, Dataflow streaming ETL into GCS and BigQuery, Vertex AI ranking + Gemini personalization, and Looker BI analytics.
 
-- **Deliverables:** [`architecture.yaml`](retail-cloud-native/architecture.yaml) · [`architecture.html`](retail-cloud-native/architecture.html) · [`architecture.pdf`](retail-cloud-native/architecture.pdf)
-- **Rendered Views (Retina PNG):**
-  - [`00-view_0_system_index.png`](retail-cloud-native/views/00-view_0_system_index.png) (`7348×3598` px) — System Architecture Overview (`18` components, `20` flows)
-  - [`01-view_1.png`](retail-cloud-native/views/01-view_1.png) (`6152×3134` px) — Storefront, AI Serving & Checkout (`10` components, `10` flows)
-  - [`02-view_2.png`](retail-cloud-native/views/02-view_2.png) (`5038×2976` px) — Order Streaming, DLQ & BI Analytics (`11` components, `11` flows)
+- **Deliverables:** [`architecture.yaml`](retail-cloud-native/architecture.yaml) · [`architecture.drawio`](retail-cloud-native/architecture.drawio)
+- **Diagram Tabs (`architecture.drawio`):**
+  - `view_0_system_index` — System Architecture Overview (`18` components, `20` flows)
+  - `view_1` — Storefront, AI Serving & Checkout (`10` components, `10` flows)
+  - `view_2` — Order Streaming, DLQ & BI Analytics (`11` components, `11` flows)
 
-![Retail Cloud-Native — System Architecture Overview](retail-cloud-native/views/00-view_0_system_index.png)
+![Retail Cloud-Native — System Architecture Overview](../gh-pages/assets/img/retail-cloud-native/00-view_0_system_index.png)
 
 ---
 
@@ -53,14 +53,14 @@ Multi-project Shared VPC e-commerce storefront and checkout runtime on Cloud Run
 
 Regulated multi-folder global payments architecture uniting Dedicated Interconnect + HA VPN hybrid transit via Network Connectivity Center (NCC), Global WAF Load Balancing + OpenBanking API Gateway, Private Service Connect (PSC) consumer/producer fabrics, private GKE payment authorization and double-entry ledger microservices, Compute Engine HSM signing MIG and ops bastion, real-time Cloud Run + Bigtable fraud scoring, Pub/Sub settlement with DLQ replay and Cloud Run EOD Job, and multi-engine persistence across Cloud Spanner, PSA AlloyDB, Memorystore Cluster, and Filestore.
 
-- **Deliverables:** [`architecture.yaml`](fintech-global-payments/architecture.yaml) · [`architecture.html`](fintech-global-payments/architecture.html) · [`architecture.pdf`](fintech-global-payments/architecture.pdf)
-- **Rendered Views (Retina PNG):**
-  - [`00-view_0_system_index.png`](fintech-global-payments/views/00-view_0_system_index.png) (`7352×3759` px) — System Architecture Overview (`31` components, `36` flows)
-  - [`01-view_1.png`](fintech-global-payments/views/01-view_1.png) (`6416×4328` px) — Payment Authorization & Fraud Flow (`16` components, `15` flows)
-  - [`02-view_2.png`](fintech-global-payments/views/02-view_2.png) (`5090×3954` px) — Settlement, Clearing & Reconciliation (`11` components, `11` flows)
-  - [`03-view_3.png`](fintech-global-payments/views/03-view_3.png) (`5284×3624` px) — Hybrid Network, Security & Delivery (`11` components, `13` flows)
+- **Deliverables:** [`architecture.yaml`](fintech-global-payments/architecture.yaml) · [`architecture.drawio`](fintech-global-payments/architecture.drawio)
+- **Diagram Tabs (`architecture.drawio`):**
+  - `view_0_system_index` — System Architecture Overview (`31` components, `36` flows)
+  - `view_1` — Payment Authorization & Fraud Flow (`16` components, `15` flows)
+  - `view_2` — Settlement, Clearing & Reconciliation (`11` components, `11` flows)
+  - `view_3` — Hybrid Network, Security & Delivery (`11` components, `13` flows)
 
-![FinTech Global Payments — System Architecture Overview](fintech-global-payments/views/00-view_0_system_index.png)
+![FinTech Global Payments — System Architecture Overview](../gh-pages/assets/img/fintech-global-payments/00-view_0_system_index.png)
 
 ---
 
@@ -70,14 +70,14 @@ Regulated multi-folder global payments architecture uniting Dedicated Interconne
 
 End-to-end enterprise data lakehouse and MLOps estate combining Managed Service for Apache Kafka, Cloud Data Fusion batch ERP ETL, Datastream CDC from PSA AlloyDB & Cloud SQL, Pub/Sub CDC events, Cloud Composer (Airflow), Dataflow streaming, Serverless Dataproc Spark + Dataproc Metastore, Dataform SQLX transformations, Dataplex data governance, BigQuery federated connections & scheduled transfers, Looker enterprise BI, and Vertex AI online inference (`Endpoint`, `FeatureOnlineStore`, `PublisherModel`) behind Global HTTPS Load Balancing and Cloud Run.
 
-- **Deliverables:** [`architecture.yaml`](enterprise-lakehouse-mlops/architecture.yaml) · [`architecture.html`](enterprise-lakehouse-mlops/architecture.html) · [`architecture.pdf`](enterprise-lakehouse-mlops/architecture.pdf)
-- **Rendered Views (Retina PNG):**
-  - [`00-view_0_system_index.png`](enterprise-lakehouse-mlops/views/00-view_0_system_index.png) (`6383×4357` px) — System Architecture Overview (`30` components, `35` flows)
-  - [`01-view_1.png`](enterprise-lakehouse-mlops/views/01-view_1.png) (`3704×4572` px) — Streaming CDC & ERP Ingestion (`11` components, `11` flows)
-  - [`02-view_2.png`](enterprise-lakehouse-mlops/views/02-view_2.png) (`4844×4114` px) — Lakehouse Curation & Executive BI (`13` components, `14` flows)
-  - [`03-view_3.png`](enterprise-lakehouse-mlops/views/03-view_3.png) (`5104×2386` px) — MLOps Feature Store & Online Inference (`10` components, `10` flows)
+- **Deliverables:** [`architecture.yaml`](enterprise-lakehouse-mlops/architecture.yaml) · [`architecture.drawio`](enterprise-lakehouse-mlops/architecture.drawio)
+- **Diagram Tabs (`architecture.drawio`):**
+  - `view_0_system_index` — System Architecture Overview (`30` components, `35` flows)
+  - `view_1` — Streaming CDC & ERP Ingestion (`11` components, `11` flows)
+  - `view_2` — Lakehouse Curation & Executive BI (`13` components, `14` flows)
+  - `view_3` — MLOps Feature Store & Online Inference (`10` components, `10` flows)
 
-![Enterprise Lakehouse & MLOps — System Architecture Overview](enterprise-lakehouse-mlops/views/00-view_0_system_index.png)
+![Enterprise Lakehouse & MLOps — System Architecture Overview](../gh-pages/assets/img/enterprise-lakehouse-mlops/00-view_0_system_index.png)
 
 ---
 
@@ -87,13 +87,13 @@ End-to-end enterprise data lakehouse and MLOps estate combining Managed Service 
 
 Production Generative AI and agentic workflow platform integrating Global HTTPS Load Balancing, API Gateway, Dialogflow CX, Cloud Run orchestrator and MCP tool gateway, Vertex AI Reasoning Engine (`Agent Engine`), Gemini 4 foundation model, Discovery Engine (`Vertex AI Search` + `DataStore`), Vertex Vector Search (`IndexEndpoint`), Firestore session state, Memorystore semantic cache, and an Eventarc + Cloud Workflows + Document AI OCR + Cloud Tasks + Pub/Sub DLQ document indexing pipeline.
 
-- **Deliverables:** [`architecture.yaml`](agentic-ai-document-platform/architecture.yaml) · [`architecture.html`](agentic-ai-document-platform/architecture.html) · [`architecture.pdf`](agentic-ai-document-platform/architecture.pdf)
-- **Rendered Views (Retina PNG):**
-  - [`00-view_0_system_index.png`](agentic-ai-document-platform/views/00-view_0_system_index.png) (`7658×3624` px) — System Architecture Overview (`25` components, `29` flows)
-  - [`01-view_1.png`](agentic-ai-document-platform/views/01-view_1.png) (`5190×2830` px) — Enterprise RAG Agent & Conversational Runtime (`14` components, `15` flows)
-  - [`02-view_2.png`](agentic-ai-document-platform/views/02-view_2.png) (`5592×3524` px) — Document Ingestion & Vector Indexing Pipeline (`13` components, `14` flows)
+- **Deliverables:** [`architecture.yaml`](agentic-ai-document-platform/architecture.yaml) · [`architecture.drawio`](agentic-ai-document-platform/architecture.drawio)
+- **Diagram Tabs (`architecture.drawio`):**
+  - `view_0_system_index` — System Architecture Overview (`25` components, `29` flows)
+  - `view_1` — Enterprise RAG Agent & Conversational Runtime (`14` components, `15` flows)
+  - `view_2` — Document Ingestion & Vector Indexing Pipeline (`13` components, `14` flows)
 
-![Agentic AI & Document Platform — System Architecture Overview](agentic-ai-document-platform/views/00-view_0_system_index.png)
+![Agentic AI & Document Platform — System Architecture Overview](../gh-pages/assets/img/agentic-ai-document-platform/00-view_0_system_index.png)
 
 ---
 
@@ -103,19 +103,19 @@ Production Generative AI and agentic workflow platform integrating Global HTTPS 
 
 Multi-region zero-trust enterprise mesh spanning a dual-region Shared VPC (`europe-west1` commerce GKE + Cloud Functions + App Engine admin portal; `europe-west4` internal regional ILB + Cloud Batch Monte Carlo simulation + Cloud Run risk scoring & alert dispatch), attested Cloud Build → Artifact Registry → Cloud Deploy progressive delivery, private Cloud DNS, PSA Cloud SQL & AlloyDB, Memorystore Cluster, Pub/Sub domain bus + DLQ, BigQuery compliance marts, Gemini risk reasoning, and 23 transversal security/governance controls.
 
-- **Deliverables:** [`architecture.yaml`](enterprise-zero-trust-mesh/architecture.yaml) · [`architecture.html`](enterprise-zero-trust-mesh/architecture.html) · [`architecture.pdf`](enterprise-zero-trust-mesh/architecture.pdf)
-- **Rendered Views (Retina PNG):**
-  - [`00-view_0_system_index.png`](enterprise-zero-trust-mesh/views/00-view_0_system_index.png) (`6788×4100` px) — System Architecture Overview (`26` components, `32` flows)
-  - [`01-view_1.png`](enterprise-zero-trust-mesh/views/01-view_1.png) (`6427×4317` px) — Commerce Platform & Attested CI/CD (`16` components, `18` flows)
-  - [`02-view_2.png`](enterprise-zero-trust-mesh/views/02-view_2.png) (`7288×3114` px) — AI Risk Scoring, Fraud & Compliance (`14` components, `16` flows)
+- **Deliverables:** [`architecture.yaml`](enterprise-zero-trust-mesh/architecture.yaml) · [`architecture.drawio`](enterprise-zero-trust-mesh/architecture.drawio)
+- **Diagram Tabs (`architecture.drawio`):**
+  - `view_0_system_index` — System Architecture Overview (`26` components, `32` flows)
+  - `view_1` — Commerce Platform & Attested CI/CD (`16` components, `18` flows)
+  - `view_2` — AI Risk Scoring, Fraud & Compliance (`14` components, `16` flows)
 
-![Enterprise Zero-Trust Mesh — System Architecture Overview](enterprise-zero-trust-mesh/views/00-view_0_system_index.png)
+![Enterprise Zero-Trust Mesh — System Architecture Overview](../gh-pages/assets/img/enterprise-zero-trust-mesh/00-view_0_system_index.png)
 
 ---
 
 ## Validating & Regenerating the Examples
 
-Build the static binary and validate ([`../cmd/gcp-arch/validate.go`](../cmd/gcp-arch/validate.go)) + render ([`../cmd/gcp-arch/render.go`](../cmd/gcp-arch/render.go)) all 6 bundles offline against their paired `v3` facts fixtures (requires a local Chrome or Chromium binary for `pdf` and `png` output; append `--geometry-report` if you also want machine-readable `geometry_report.json` written to disk):
+Build the static binary and validate ([`../cmd/gcp-arch/validate.go`](../cmd/gcp-arch/validate.go)) + render ([`../cmd/gcp-arch/render.go`](../cmd/gcp-arch/render.go)) all 6 bundles offline against their paired `v3` facts fixtures (100% pure Go with zero external runtime dependencies; writes `examples/$slug/architecture.drawio` — or pass an explicit `.drawio` file path to `-o`):
 
 ```bash
 CGO_ENABLED=0 go build -o ./bin/gcp-arch ./cmd/gcp-arch
@@ -131,7 +131,7 @@ do
   slug="${pair%%:*}"
   facts="${pair#*:}"
   ./bin/gcp-arch validate "examples/$slug/architecture.yaml" --facts "$facts"
-  ./bin/gcp-arch render "examples/$slug/architecture.yaml" --facts "$facts" --format pdf,png,html -o "examples/$slug/"
+  ./bin/gcp-arch render "examples/$slug/architecture.yaml" --facts "$facts" -o "examples/$slug/"
 done
 ```
 

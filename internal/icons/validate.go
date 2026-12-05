@@ -82,14 +82,10 @@ func (v *svgValidator) handleCharData(data xml.CharData) error {
 }
 
 // ValidateSVG strictly parses an inline SVG string with encoding/xml and verifies it is safe
-// for embedded symbol sprites: single <svg> root, no XML directives/processing instructions,
+// for embedded image data URIs: single <svg> root, no XML directives/processing instructions,
 // no forbidden elements, no on* event handlers, no external/protocol-relative URLs or dangerous
 // URI schemes, no CSS @import/expression/backslash escapes, and only local #id href and url(...) references.
 func ValidateSVG(svg string) error {
-	return parseAndValidateSVG(svg, nil)
-}
-
-func parseAndValidateSVG(svg string, comp *symbolCompiler) error {
 	s := strings.TrimSpace(svg)
 	if s == "" {
 		return fmt.Errorf("inline SVG must not be empty")
@@ -106,7 +102,7 @@ func parseAndValidateSVG(svg string, comp *symbolCompiler) error {
 		if err != nil {
 			return fmt.Errorf("inline SVG is not well-formed XML: %w", err)
 		}
-		if err := processSVGToken(tok, &v, comp); err != nil {
+		if err := processSVGToken(tok, &v); err != nil {
 			return err
 		}
 	}
@@ -117,31 +113,18 @@ func parseAndValidateSVG(svg string, comp *symbolCompiler) error {
 	return nil
 }
 
-func processSVGToken(tok xml.Token, v *svgValidator, comp *symbolCompiler) error {
+func processSVGToken(tok xml.Token, v *svgValidator) error {
 	switch t := tok.(type) {
 	case xml.Directive:
 		return fmt.Errorf("inline SVG must not contain XML directives")
 	case xml.ProcInst:
 		return fmt.Errorf("inline SVG must not contain XML processing instructions")
 	case xml.StartElement:
-		if err := v.handleStart(t); err != nil {
-			return err
-		}
-		if comp != nil {
-			comp.handleStart(t)
-		}
+		return v.handleStart(t)
 	case xml.EndElement:
 		v.handleEnd(t)
-		if comp != nil {
-			comp.handleEnd(t)
-		}
 	case xml.CharData:
-		if err := v.handleCharData(t); err != nil {
-			return err
-		}
-		if comp != nil {
-			comp.handleCharData(t)
-		}
+		return v.handleCharData(t)
 	}
 	return nil
 }

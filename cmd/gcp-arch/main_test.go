@@ -4,11 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
-	"image"
-	"image/color"
-	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,46 +36,25 @@ func (s *stubModelClient) GenerateJSON(_ context.Context, systemPrompt, userProm
 	return s.handler(call, systemPrompt, userPrompt, schema)
 }
 
-func makeValidMockPNG(t *testing.T) []byte {
+type parsedMXFile struct {
+	XMLName  xml.Name `xml:"mxfile"`
+	Diagrams []struct {
+		ID   string `xml:"id,attr"`
+		Name string `xml:"name,attr"`
+	} `xml:"diagram"`
+}
+
+func parseDrawioFile(t *testing.T, path string) (parsedMXFile, []byte) {
 	t.Helper()
-	img := image.NewNRGBA(image.Rect(0, 0, 800, 600))
-	for y := range 600 {
-		for x := range 800 {
-			img.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
-		}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
 	}
-	palette := []color.NRGBA{
-		{R: 26, G: 115, B: 232, A: 255},
-		{R: 52, G: 168, B: 83, A: 255},
-		{R: 251, G: 188, B: 4, A: 255},
-		{R: 234, G: 67, B: 53, A: 255},
-		{R: 147, G: 52, B: 230, A: 255},
-		{R: 0, G: 172, B: 193, A: 255},
-		{R: 60, G: 64, B: 67, A: 255},
-		{R: 232, G: 240, B: 254, A: 255},
+	var mx parsedMXFile
+	if err := xml.Unmarshal(raw, &mx); err != nil {
+		t.Fatalf("parse draw.io XML %s: %v", path, err)
 	}
-	for i, c := range palette {
-		x0 := 40 + (i%4)*120
-		y0 := 40 + (i/4)*110
-		for y := y0; y < y0+80; y++ {
-			for x := x0; x < x0+90; x++ {
-				img.SetNRGBA(x, y, c)
-			}
-		}
-	}
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
-		t.Fatal(err)
-	}
-	return buf.Bytes()
-}
-
-type stubBrowserRunner struct {
-	handler func(ctx context.Context, req render.BrowserRenderRequest) (*render.BrowserOutput, error)
-}
-
-func (s *stubBrowserRunner) Render(ctx context.Context, req render.BrowserRenderRequest) (*render.BrowserOutput, error) {
-	return s.handler(ctx, req)
+	return mx, raw
 }
 
 func acmeFixturePaths(t *testing.T) (factsPath, manifestPath string) {
@@ -106,10 +83,6 @@ func TestClassifyExitCode(t *testing.T) {
 		{"wrapped ValidationError", fmt.Errorf("outer: %w", &manifest.ValidationError{Issues: []manifest.ValidationIssue{{Code: "X", Message: "bad"}}}), exitUsage},
 		{"ScaleLimitError", &synth.ScaleLimitError{ResourceCount: 501, MaxAllowed: 500}, exitUsage},
 		{"wrapped ScaleLimitError", runtimeErr(&synth.ScaleLimitError{ResourceCount: 501, MaxAllowed: 500}), exitUsage},
-		{"LayoutCollisionError", &render.LayoutCollisionError{Collisions: []render.Collision{{Kind: "card", ViewID: "v1"}}}, exitUsage},
-		{"wrapped LayoutCollisionError", fmt.Errorf("render: %w", &render.LayoutCollisionError{}), exitUsage},
-		{"GeometryReportError", &render.GeometryReportError{Path: "geometry_report.json", Detail: "aspect_ratio"}, exitUsage},
-		{"wrapped GeometryReportError", fmt.Errorf("render: %w", &render.GeometryReportError{Path: "geometry_report.json", Detail: "aspect_ratio"}), exitUsage},
 		{"unwrapped cobra error", errors.New("unknown flag: --nope"), exitUsage},
 	}
 	for _, tc := range cases {
@@ -128,8 +101,7 @@ func TestDefaultDepsSmoke(t *testing.T) {
 		deps.runPreflight == nil ||
 		deps.probeVertexModel == nil ||
 		deps.extractFacts == nil ||
-		deps.newModelClient == nil ||
-		deps.newBrowserRunner == nil {
+		deps.newModelClient == nil {
 		t.Fatal("defaultDeps returned nil hooks")
 	}
 }
@@ -856,11 +828,8 @@ func TestRenderSubcommand(t *testing.T) {
 	t.Run("flag and schema validation exit 2; missing manifest exits 1", func(t *testing.T) {
 		testRenderValidationErrors(t, tmp, manifestPath)
 	})
-	t.Run("chrome-free --format html fallback writes HTML and warns stderr; pdf/png without Chrome exits 1", func(t *testing.T) {
-		testRenderChromeFreeFallback(t, tmp, manifestPath)
-	})
-	t.Run("layout collision exits 2 with colliding IDs on stderr; runner runtime error exits 1; happy path exits 0", func(t *testing.T) {
-		testRenderRunnerOutcomes(t, tmp, manifestPath)
+	t.Run("writes drawio to output directory and explicit .drawio path, honors -q", func(t *testing.T) {
+		testRenderDrawioOutputs(t, tmp, manifestPath)
 	})
 }
 
@@ -881,12 +850,13 @@ func testRenderValidationErrors(t *testing.T, tmp, manifestPath string) {
 	}{
 		{"missing arg", []string{"render"}, exitUsage},
 		{"extra arg", []string{"render", manifestPath, "extra"}, exitUsage},
-		{"unsupported format svg", []string{"render", manifestPath, "--format", "svg"}, exitUsage},
-		{"empty format", []string{"render", manifestPath, "--format", ""}, exitUsage},
-		{"empty out dir", []string{"render", manifestPath, "-o", "  "}, exitUsage},
-		{"unknown YAML field", []string{"render", badYAML}, exitUsage},
-		{"structural error", []string{"render", badStruct}, exitUsage},
-		{"missing manifest", []string{"render", filepath.Join(tmp, "nope.yaml")}, exitRuntime},
+		{"removed format flag", []string{"render", manifestPath, "--format", "pdf"}, exitUsage},
+		{"removed chrome-path flag", []string{"render", manifestPath, "--chrome-path", "/usr/bin/chrome"}, exitUsage},
+		{"removed geometry-report flag", []string{"render", manifestPath, "--geometry-report"}, exitUsage},
+		{"empty out path", []string{"render", manifestPath, "-o", "  "}, exitUsage},
+		{"unknown YAML field", []string{"render", badYAML, "-o", filepath.Join(tmp, "bad-yaml-out")}, exitUsage},
+		{"structural error", []string{"render", badStruct, "-o", filepath.Join(tmp, "bad-struct-out")}, exitUsage},
+		{"missing manifest", []string{"render", filepath.Join(tmp, "nope.yaml"), "-o", filepath.Join(tmp, "missing-out")}, exitRuntime},
 	}
 	for _, tc := range cases {
 		var stdout, stderr bytes.Buffer
@@ -896,133 +866,41 @@ func testRenderValidationErrors(t *testing.T, tmp, manifestPath string) {
 	}
 }
 
-func testRenderChromeFreeFallback(t *testing.T, tmp, manifestPath string) {
-	t.Setenv("PATH", "")
-	t.Setenv("CHROME_PATH", "")
-
-	noChromeDeps := appDeps{
-		newBrowserRunner: func(explicit, _ string) (render.BrowserRunner, error) {
-			if strings.TrimSpace(explicit) != "" {
-				return nil, fmt.Errorf("explicit chrome path %q not found", explicit)
-			}
-			return nil, errors.New("chrome binary not installed")
-		},
+func testRenderDrawioOutputs(t *testing.T, tmp, manifestPath string) {
+	m, err := manifest.Load(manifestPath)
+	if err != nil {
+		t.Fatal(err)
 	}
-	outHTMLDir := filepath.Join(tmp, "html-only")
+
+	outDir := filepath.Join(tmp, "dir-out")
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"render", manifestPath, "--format", "html", "-o", outHTMLDir}, &stdout, &stderr, noChromeDeps); code != exitOK {
-		t.Fatalf("chrome-free html render exit=%d, want 0 (stderr=%s)", code, stderr.String())
+	if code := run([]string{"render", manifestPath, "-o", outDir}, &stdout, &stderr, appDeps{}); code != exitOK {
+		t.Fatalf("render to dir exit=%d, want 0 (stderr=%s)", code, stderr.String())
 	}
-	if !strings.Contains(stderr.String(), "without CLI collision verification") {
-		t.Errorf("expected stderr collision-skipped notice, got %q", stderr.String())
+	dirDrawio := filepath.Join(outDir, render.DefaultOutputFilename)
+	mx, raw := parseDrawioFile(t, dirDrawio)
+	if len(mx.Diagrams) != len(m.Views) {
+		t.Fatalf("drawio diagram count = %d, want %d", len(mx.Diagrams), len(m.Views))
 	}
-	htmlBytes, err := os.ReadFile(filepath.Join(outHTMLDir, "architecture.html"))
-	if err != nil || !bytes.Contains(htmlBytes, []byte("__GCP_ARCH_RENDER_PROMISE__")) {
-		t.Fatalf("fallback HTML invalid: err=%v", err)
+	if !bytes.Contains(raw, []byte("data:image/svg+xml;base64,")) {
+		t.Fatal("rendered drawio missing embedded SVG icon data URI")
 	}
-
-	// Explicit missing --chrome-path fails fast (exit 1) even under --format html alone.
-	missingChrome := filepath.Join(tmp, "missing-chrome")
-	for _, tc := range []struct {
-		name string
-		deps appDeps
-		dir  string
-	}{
-		{"via newBrowserRunner", noChromeDeps, filepath.Join(tmp, "explicit-html-runner")},
-		{"via render.Render", appDeps{}, filepath.Join(tmp, "explicit-html-direct")},
-	} {
-		stdout.Reset()
-		stderr.Reset()
-		if code := run([]string{"render", manifestPath, "--format", "html", "--chrome-path", missingChrome, "-o", tc.dir}, &stdout, &stderr, tc.deps); code != exitRuntime {
-			t.Fatalf("%s missing --chrome-path with --format html exit=%d, want 1 (stderr=%s)", tc.name, code, stderr.String())
-		}
-		if !strings.Contains(stderr.String(), "explicit chrome path") {
-			t.Errorf("%s stderr missing explicit chrome path error: %s", tc.name, stderr.String())
-		}
-		if _, err := os.Stat(filepath.Join(tc.dir, "architecture.html")); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("%s unexpectedly wrote fallback architecture.html (stat err=%v)", tc.name, err)
-		}
-	}
-
-	stdout.Reset()
-	stderr.Reset()
-	if code := run([]string{"render", manifestPath, "--format", "pdf,png,html", "-o", filepath.Join(tmp, "fail-pdf")}, &stdout, &stderr, noChromeDeps); code != exitRuntime {
-		t.Fatalf("missing chrome for pdf/png exit=%d, want 1 (stderr=%s)", code, stderr.String())
-	}
-}
-
-func testRenderRunnerOutcomes(t *testing.T, tmp, manifestPath string) {
-	collisionDeps := appDeps{
-		newBrowserRunner: func(_, _ string) (render.BrowserRunner, error) {
-			return &stubBrowserRunner{
-				handler: func(_ context.Context, _ render.BrowserRenderRequest) (*render.BrowserOutput, error) {
-					return &render.BrowserOutput{
-						Result: render.BrowserRenderResult{
-							OK: false,
-							Collisions: []render.Collision{{
-								ViewID: "gke_developer_platform", Kind: "card_collision",
-								Subjects: []string{"atlantis", "sonarqube"}, Detail: "segment intersects card",
-							}},
-						},
-					}, nil
-				},
-			}, nil
-		},
-	}
-	var stdout, stderr bytes.Buffer
-	if code := run([]string{"render", manifestPath, "-o", filepath.Join(tmp, "col")}, &stdout, &stderr, collisionDeps); code != exitUsage {
-		t.Fatalf("collision exit=%d, want 2 (stderr=%s)", code, stderr.String())
-	}
-	if !strings.Contains(stderr.String(), "atlantis") || !strings.Contains(stderr.String(), "card_collision") {
-		t.Errorf("stderr missing colliding IDs: %s", stderr.String())
-	}
-
-	runErrDeps := appDeps{
-		newBrowserRunner: func(_, _ string) (render.BrowserRunner, error) {
-			return &stubBrowserRunner{
-				handler: func(_ context.Context, _ render.BrowserRenderRequest) (*render.BrowserOutput, error) {
-					return nil, errors.New("cdp crashed")
-				},
-			}, nil
-		},
-	}
-	stdout.Reset()
-	stderr.Reset()
-	if code := run([]string{"render", manifestPath, "-o", filepath.Join(tmp, "crash")}, &stdout, &stderr, runErrDeps); code != exitRuntime {
-		t.Fatalf("browser crash exit=%d, want 1", code)
-	}
-
-	validPNG := makeValidMockPNG(t)
-	okDeps := appDeps{
-		newBrowserRunner: func(_, _ string) (render.BrowserRunner, error) {
-			return &stubBrowserRunner{
-				handler: func(_ context.Context, req render.BrowserRenderRequest) (*render.BrowserOutput, error) {
-					return &render.BrowserOutput{
-						Result: render.BrowserRenderResult{OK: true, HTML: string(req.HTML)},
-						PDF:    []byte("%PDF-1.4\n"),
-						PNGs:   map[string][]byte{"00-view_0_system_index.png": validPNG},
-					}, nil
-				},
-			}, nil
-		},
-	}
-	outOK := filepath.Join(tmp, "ok")
-	stdout.Reset()
-	stderr.Reset()
-	if code := run([]string{"render", manifestPath, "--format", "pdf,png,html", "-o", outOK}, &stdout, &stderr, okDeps); code != exitOK {
-		t.Fatalf("happy render exit=%d, want 0 (stderr=%s)", code, stderr.String())
-	}
-	for _, p := range []string{
-		filepath.Join(outOK, "architecture.pdf"),
-		filepath.Join(outOK, "architecture.html"),
-		filepath.Join(outOK, "views", "00-view_0_system_index.png"),
-	} {
-		if _, err := os.Stat(p); err != nil {
-			t.Fatalf("missing rendered artifact %s: %v", p, err)
-		}
-	}
-	if !strings.Contains(stdout.String(), "architecture.pdf") {
+	if !strings.Contains(stdout.String(), "Wrote "+dirDrawio) || !strings.Contains(stdout.String(), fmt.Sprintf("%d view(s)", len(m.Views))) {
 		t.Errorf("unexpected render stdout: %q", stdout.String())
+	}
+
+	explicitFile := filepath.Join(tmp, "custom", "diagram.drawio")
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"render", manifestPath, "-o", explicitFile, "-q"}, &stdout, &stderr, appDeps{}); code != exitOK {
+		t.Fatalf("render to explicit .drawio exit=%d, want 0 (stderr=%s)", code, stderr.String())
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("expected empty stdout with -q, got %q", stdout.String())
+	}
+	mxExplicit, _ := parseDrawioFile(t, explicitFile)
+	if len(mxExplicit.Diagrams) != len(m.Views) {
+		t.Fatalf("explicit drawio diagram count = %d, want %d", len(mxExplicit.Diagrams), len(m.Views))
 	}
 }
 
@@ -1070,10 +948,10 @@ func testConfigFileValidationCases(t *testing.T) {
 	}
 
 	nullFieldsPath := filepath.Join(tmp, "nulls.yaml")
-	if err := os.WriteFile(nullFieldsPath, []byte("org:\nfolder: null\nprojects:\nformat:\n"), 0o600); err != nil {
+	if err := os.WriteFile(nullFieldsPath, []byte("org:\nfolder: null\nprojects:\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if cfg, err := loadConfigFile(nullFieldsPath); err != nil || cfg.Org != nil || cfg.Format != nil {
+	if cfg, err := loadConfigFile(nullFieldsPath); err != nil || cfg.Org != nil || cfg.Folder != nil || cfg.Projects != nil {
 		t.Fatalf("null-fields config = (%+v, %v), want nil slices", cfg, err)
 	}
 
@@ -1082,15 +960,15 @@ func testConfigFileValidationCases(t *testing.T) {
 	}
 
 	invalidYAMLs := map[string]string{
-		"unknown_key":   "bogus_key: 123\n",
-		"trailing_doc":  "model: gemini-4-carbon\n---\nmodel: other\n",
-		"bad_thinking":  "thinking_level: turbo\n",
-		"bad_cb_runs":   "cloudbuild_runs: 0\n",
-		"bad_format":    "format: [pdf, svg]\n",
-		"empty_format":  "format: []\n",
-		"bad_alias_key": "project_aliases:\n  abc: proj-a\n",
-		"bad_alias_val": "project_aliases:\n  123: bad/proj\n",
-		"bad_scope":     "org: projects/wrong\n",
+		"unknown_key":    "bogus_key: 123\n",
+		"removed_chrome": "chrome_path: /usr/bin/chrome\n",
+		"removed_format": "format: [pdf, png]\n",
+		"trailing_doc":   "model: gemini-4-carbon\n---\nmodel: other\n",
+		"bad_thinking":   "thinking_level: turbo\n",
+		"bad_cb_runs":    "cloudbuild_runs: 0\n",
+		"bad_alias_key":  "project_aliases:\n  abc: proj-a\n",
+		"bad_alias_val":  "project_aliases:\n  123: bad/proj\n",
+		"bad_scope":      "org: projects/wrong\n",
 	}
 	for name, content := range invalidYAMLs {
 		p := filepath.Join(tmp, name+".yaml")
@@ -1109,11 +987,7 @@ func testConfigPrecedenceEndToEnd(t *testing.T) {
 	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	cfgChrome := filepath.Join(tmp, "cfg-chrome")
-	if err := os.WriteFile(cfgChrome, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	cfgYAML := fmt.Sprintf(`
+	cfgYAML := `
 org: "111"
 projects:
   - cfg-proj-a
@@ -1127,10 +1001,7 @@ vertex_location: europe-west4
 model: gemini-4-neon
 thinking_level: medium
 cloudbuild_runs: 7
-chrome_path: %q
-format:
-  - html
-`, cfgChrome)
+`
 	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte(cfgYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1138,7 +1009,6 @@ format:
 
 	assertPreflightConfigPrecedence(t)
 	assertExtractAndSynthesizeConfigPrecedence(t, tmp)
-	assertRenderConfigPrecedence(t, tmp, cfgChrome)
 }
 
 func assertPreflightConfigPrecedence(t *testing.T) {
@@ -1243,109 +1113,6 @@ func assertExtractAndSynthesizeConfigPrecedence(t *testing.T, tmp string) {
 	}
 	if gotSynthVertex.ThinkingLevel != "" || gotSynthVertex.Model != "gemini-4-carbon" || gotSynthVertex.Project != "cfg-vertex" {
 		t.Fatalf("synthesize CLI override vertex opts = %+v", gotSynthVertex)
-	}
-}
-
-func assertRenderConfigPrecedence(t *testing.T, tmp, cfgChrome string) {
-	t.Helper()
-	_, manifestPath := acmeFixturePaths(t)
-
-	envChrome := filepath.Join(tmp, "env-chrome")
-	cliChrome := filepath.Join(tmp, "cli-chrome")
-	pathDir := filepath.Join(tmp, "path-bin")
-	if err := os.MkdirAll(pathDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range []string{envChrome, cliChrome, filepath.Join(pathDir, "google-chrome")} {
-		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv("PATH", pathDir)
-
-	var gotChromePath string
-	var gotWantPDF, gotWantPNG bool
-	renderDeps := appDeps{
-		loadConfig: loadDefaultConfig,
-		newBrowserRunner: func(explicit, fallback string) (render.BrowserRunner, error) {
-			found, err := render.FindChrome(explicit, fallback)
-			if err != nil {
-				return nil, err
-			}
-			gotChromePath = found
-			return &stubBrowserRunner{
-				handler: func(_ context.Context, req render.BrowserRenderRequest) (*render.BrowserOutput, error) {
-					gotWantPDF = req.WantPDF
-					gotWantPNG = req.WantPNG
-					return &render.BrowserOutput{
-						Result: render.BrowserRenderResult{OK: true, HTML: string(req.HTML)},
-						PDF:    []byte("%PDF-1.4\n"),
-					}, nil
-				},
-			}, nil
-		},
-	}
-
-	var stdout, stderr bytes.Buffer
-	t.Setenv("CHROME_PATH", "")
-	if code := run([]string{"render", manifestPath, "-o", filepath.Join(tmp, "r1")}, &stdout, &stderr, renderDeps); code != exitOK {
-		t.Fatalf("render from config exit=%d, want 0 (stderr=%s)", code, stderr.String())
-	}
-	if gotChromePath != cfgChrome || gotWantPDF || gotWantPNG {
-		t.Fatalf("render config failed: chrome=%q pdf=%v png=%v", gotChromePath, gotWantPDF, gotWantPNG)
-	}
-
-	// Non-existent CHROME_PATH must fall through to config.yaml chrome_path before PATH.
-	t.Setenv("CHROME_PATH", filepath.Join(tmp, "missing-env-chrome"))
-	stdout.Reset()
-	stderr.Reset()
-	if code := run([]string{"render", manifestPath, "-o", filepath.Join(tmp, "r2")}, &stdout, &stderr, renderDeps); code != exitOK {
-		t.Fatalf("render missing env fallback exit=%d, want 0 (stderr=%s)", code, stderr.String())
-	}
-	if gotChromePath != cfgChrome {
-		t.Fatalf("render missing CHROME_PATH got %q, want config chrome_path %q", gotChromePath, cfgChrome)
-	}
-
-	// Valid CHROME_PATH overrides config.yaml chrome_path.
-	t.Setenv("CHROME_PATH", envChrome)
-	stdout.Reset()
-	stderr.Reset()
-	if code := run([]string{"render", manifestPath, "--format", "pdf", "-o", filepath.Join(tmp, "r3")}, &stdout, &stderr, renderDeps); code != exitOK {
-		t.Fatalf("render env override exit=%d, want 0 (stderr=%s)", code, stderr.String())
-	}
-	if gotChromePath != envChrome || !gotWantPDF || gotWantPNG {
-		t.Fatalf("render env/format override failed: chrome=%q pdf=%v png=%v", gotChromePath, gotWantPDF, gotWantPNG)
-	}
-
-	// Explicit --chrome-path overrides both CHROME_PATH and config.yaml.
-	stdout.Reset()
-	stderr.Reset()
-	if code := run([]string{"render", manifestPath, "--chrome-path", cliChrome, "-o", filepath.Join(tmp, "r4")}, &stdout, &stderr, renderDeps); code != exitOK {
-		t.Fatalf("render CLI chrome override exit=%d, want 0 (stderr=%s)", code, stderr.String())
-	}
-	if gotChromePath != cliChrome {
-		t.Fatalf("render CLI chrome override got %q, want %q", gotChromePath, cliChrome)
-	}
-
-	// Non-existent explicit --chrome-path fails fast instead of falling through (both pdf and html-only).
-	for _, tc := range []struct {
-		format string
-		dir    string
-	}{
-		{"pdf", filepath.Join(tmp, "r5")},
-		{"html", filepath.Join(tmp, "r6")},
-	} {
-		stdout.Reset()
-		stderr.Reset()
-		if code := run([]string{"render", manifestPath, "--chrome-path", filepath.Join(tmp, "missing-cli-chrome"), "--format", tc.format, "-o", tc.dir}, &stdout, &stderr, renderDeps); code != exitRuntime {
-			t.Fatalf("render missing --chrome-path --format %s exit=%d, want 1 (stderr=%s)", tc.format, code, stderr.String())
-		}
-		if !strings.Contains(stderr.String(), "explicit chrome path") {
-			t.Fatalf("render missing --chrome-path --format %s stderr missing explicit error: %s", tc.format, stderr.String())
-		}
-		if _, err := os.Stat(filepath.Join(tc.dir, "architecture.html")); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("render missing --chrome-path --format %s unexpectedly wrote architecture.html (stat err=%v)", tc.format, err)
-		}
 	}
 }
 

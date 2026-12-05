@@ -14,7 +14,6 @@ import (
 
 	"github.com/arrase/gcp-arch/internal/extract"
 	"github.com/arrase/gcp-arch/internal/manifest"
-	"github.com/arrase/gcp-arch/internal/render"
 	"github.com/arrase/gcp-arch/internal/synth"
 )
 
@@ -42,7 +41,7 @@ func runtimeErr(err error) error {
 	return &cliError{code: exitRuntime, err: err}
 }
 
-// appDeps injects live GCP, Vertex AI, config loading, and headless browser hooks so tests run deterministically offline.
+// appDeps injects live GCP, Vertex AI, and config loading hooks so tests run deterministically offline.
 type appDeps struct {
 	loadConfig        func() (appConfig, error)
 	newExtractClients func(ctx context.Context, opts extract.ClientOptions) (*extract.Clients, error)
@@ -50,7 +49,6 @@ type appDeps struct {
 	probeVertexModel  func(ctx context.Context, project, location, model string) error
 	extractFacts      func(ctx context.Context, clients *extract.Clients, opts extract.ExtractOptions) (*extract.FactsFile, error)
 	newModelClient    func(ctx context.Context, opts synth.VertexClientOptions) (synth.ModelClient, error)
-	newBrowserRunner  func(chromePath, configChromePath string) (render.BrowserRunner, error)
 }
 
 func defaultDeps() appDeps {
@@ -62,13 +60,6 @@ func defaultDeps() appDeps {
 		extractFacts:      extract.Extract,
 		newModelClient: func(ctx context.Context, opts synth.VertexClientOptions) (synth.ModelClient, error) {
 			return synth.NewVertexClient(ctx, opts)
-		},
-		newBrowserRunner: func(chromePath, configChromePath string) (render.BrowserRunner, error) {
-			found, err := render.FindChrome(chromePath, configChromePath)
-			if err != nil {
-				return nil, err
-			}
-			return &render.ChromeDPRunner{ChromePath: found}, nil
 		},
 	}
 }
@@ -95,12 +86,12 @@ func newRootCmd(stdout, stderr io.Writer, deps appDeps) *cobra.Command {
 	root := &cobra.Command{
 		Use:     "gcp-arch",
 		Version: version,
-		Short:   "Extract GCP architecture facts, synthesize multi-view manifests, and render PDF/PNG/HTML diagrams",
+		Short:   "Extract GCP architecture facts, synthesize multi-view manifests, and render draw.io diagrams",
 		Long: `Three-stage semantic multi-view GCP architecture pipeline:
   1. extract     Capture read-only multi-project facts into facts.json (v3, 0600)
   2. synthesize  Decompose facts via Vertex AI Gemini 4 into Git-tracked architecture.yaml (v1)
   3. validate    Verify architecture.yaml structure offline or with --facts provenance
-  4. render      Export vector PDF, high-DPI PNG, and standalone HTML via headless Chrome
+  4. render      Export multi-page draw.io (.drawio) diagrams offline with zero external dependencies
 
 Optional defaults are read from ~/.config/gcp-arch/config.yaml
 (or $XDG_CONFIG_HOME/gcp-arch/config.yaml) when present.
@@ -108,13 +99,13 @@ Precedence: CLI flags > environment variables > config.yaml > built-in defaults.
 
 Exit Codes:
   0  Success
-  1  Runtime or external I/O failure (GCP auth/quota, Vertex AI RPC, missing Chrome for pdf/png)
-  2  CLI usage error, > 500 active-resource cap overflow, schema/validation error, or layout collision`,
+  1  Runtime or external I/O failure (GCP auth/quota, Vertex AI RPC, file I/O)
+  2  CLI usage error, > 500 active-resource cap overflow, or schema/validation error`,
 		SilenceUsage:      true,
 		SilenceErrors:     true,
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
-			if deps.loadConfig == nil || cmd.Name() == "validate" || cmd.Name() == "help" {
+			if deps.loadConfig == nil || cmd.Name() == "validate" || cmd.Name() == "render" || cmd.Name() == "help" {
 				return nil
 			}
 			loaded, err := deps.loadConfig()
@@ -133,7 +124,7 @@ Exit Codes:
 		newExtractCmd(stdout, stderr, deps, &cfg),
 		newSynthesizeCmd(stdout, deps, &cfg),
 		newValidateCmd(stdout),
-		newRenderCmd(stdout, stderr, deps, &cfg),
+		newRenderCmd(stdout),
 	)
 	return root
 }
@@ -148,14 +139,6 @@ func classifyExitCode(err error) int {
 	}
 	var sle *synth.ScaleLimitError
 	if errors.As(err, &sle) {
-		return exitUsage
-	}
-	var lce *render.LayoutCollisionError
-	if errors.As(err, &lce) {
-		return exitUsage
-	}
-	var gre *render.GeometryReportError
-	if errors.As(err, &gre) {
 		return exitUsage
 	}
 	var ce *cliError

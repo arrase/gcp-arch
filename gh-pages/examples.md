@@ -1,8 +1,8 @@
 # Examples & Visual Gallery
 
-`gcp-arch` ships **6** complete, end-to-end reference bundles under [`examples/`](https://github.com/arrase/gcp-arch/tree/main/examples), each synthesized from a paired Stage 1 `v3` facts fixture (`testdata/acme_cicd_v3.facts.json` or `testdata/examples/*.facts.json`) using the unified `layered_flow` pipeline. Every bundle includes a strict `architecture.yaml` (`schema_version: v1`) manifest, 1:1 per-view vector `.pdf`, self-contained `.html` dossier, and adaptive up to `2.0x` Retina per-view `.png` diagrams (20 rendered views total).
+`gcp-arch` ships **6** complete, end-to-end reference bundles under [`examples/`](https://github.com/arrase/gcp-arch/tree/main/examples), each synthesized from a paired Stage 1 `v3` facts fixture (`testdata/acme_cicd_v3.facts.json` or `testdata/examples/*.facts.json`) using the unified `layered_flow` pipeline. Every bundle includes a strict `architecture.yaml` (`schema_version: v1`) manifest and a multi-page `architecture.drawio` diagram file (one `<diagram>` tab per view, 20 diagram tabs total, uncompressed mxGraph XML with embedded SVG icons).
 
-Across all 6 architectures, the gallery covers **75 unique asset types** across **49 Google Cloud APIs** plus Kubernetes and external systems, with `100%` Stage 1 primary-resource and edge conservation (`conservation=PASS`, `view0=1.00`) and streaming PNG pixel verification via [`InspectPNGFile`](https://github.com/arrase/gcp-arch/blob/main/internal/render/pngcheck.go#L63-L70) (tested in [`internal/render/render_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/render/render_test.go) and [`cmd/gcp-arch/e2e_test.go`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/e2e_test.go)).
+Across all 6 architectures, the gallery covers **75 unique asset types** across **49 Google Cloud APIs** plus Kubernetes and external systems, with `100%` Stage 1 primary-resource and edge conservation (`conservation=PASS`, `view0=1.00`) and automated pure-Go draw.io XML, containment, and zero-overlap layout verification (tested in [`internal/render/render_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/render/render_test.go) and [`cmd/gcp-arch/e2e_test.go`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/e2e_test.go)).
 
 !!! info "Synthetic Reference Data Notice"
     All GCP organization/folder/project IDs (`acme-*`, `nova-*`, `meridian-*`, `stratos-*`, `lumina-*`, `aegis-*`), domain names (`example.com`, `example.net` per **RFC 2606**), public IPv4 addresses (`198.51.100.0/24`, `203.0.113.0/24` per **RFC 5737**), and Private Services Access tenant identifiers (`p*-tp`) in these bundles are 100% synthetic.
@@ -21,7 +21,7 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 | **Facts Fixture** | [`testdata/acme_cicd_v3.facts.json`](https://github.com/arrase/gcp-arch/blob/main/testdata/acme_cicd_v3.facts.json) (**44** resources, **93** edges) |
 | **Components / Governance** | **17** logical components (`39/39` primary resources, `conservation=PASS`, `view0=1.00`) · **10** containers · **5** transversal governance items |
 | **Views** | **3** `layered_flow` views (`View 0` System Architecture Overview + `2` focused detail views) |
-| **Delivered Artifacts** | [`architecture.yaml`](https://github.com/arrase/gcp-arch/blob/main/examples/platform-cicd/architecture.yaml) · [`architecture.pdf`](https://github.com/arrase/gcp-arch/blob/main/examples/platform-cicd/architecture.pdf) · [`architecture.html`](https://github.com/arrase/gcp-arch/blob/main/examples/platform-cicd/architecture.html) |
+| **Delivered Artifacts** | [`architecture.yaml`](https://github.com/arrase/gcp-arch/blob/main/examples/platform-cicd/architecture.yaml) · [`architecture.drawio`](https://github.com/arrase/gcp-arch/blob/main/examples/platform-cicd/architecture.drawio) |
 
 ### Key Architectural Highlights
 
@@ -31,11 +31,11 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 
 ### View Summary
 
-| # | View ID | Title | Components | Flows | Dimensions (Retina PNG) |
-| :---: | :--- | :--- | :---: | :---: | :---: |
-| `00` | `view_0_system_index` | System Architecture Overview | 17 | 22 | `5988 × 4278` |
-| `01` | `view_1` | Application CI/CD & Code Quality | 11 | 11 | `5830 × 3084` |
-| `02` | `view_2` | Terraform IaC Automation & Atlantis | 9 | 11 | `4340 × 2518` |
+| # | View ID | Title | Components | Flows |
+| :---: | :--- | :--- | :---: | :---: |
+| `00` | `view_0_system_index` | System Architecture Overview | 17 | 22 |
+| `01` | `view_1` | Application CI/CD & Code Quality | 11 | 11 |
+| `02` | `view_2` | Terraform IaC Automation & Atlantis | 9 | 11 |
 
 ### Rendered Views
 
@@ -65,7 +65,7 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 | **Facts Fixture** | [`testdata/examples/retail_cloud_native_v3.facts.json`](https://github.com/arrase/gcp-arch/blob/main/testdata/examples/retail_cloud_native_v3.facts.json) (**37** resources, **45** edges) |
 | **Components / Governance** | **18** logical components (`25/25` primary resources, `conservation=PASS`, `view0=1.00`) · **20** containers · **14** transversal governance items |
 | **Views** | **3** `layered_flow` views (`View 0` + `2` focused detail views) |
-| **Delivered Artifacts** | [`architecture.yaml`](https://github.com/arrase/gcp-arch/blob/main/examples/retail-cloud-native/architecture.yaml) · [`architecture.pdf`](https://github.com/arrase/gcp-arch/blob/main/examples/retail-cloud-native/architecture.pdf) · [`architecture.html`](https://github.com/arrase/gcp-arch/blob/main/examples/retail-cloud-native/architecture.html) |
+| **Delivered Artifacts** | [`architecture.yaml`](https://github.com/arrase/gcp-arch/blob/main/examples/retail-cloud-native/architecture.yaml) · [`architecture.drawio`](https://github.com/arrase/gcp-arch/blob/main/examples/retail-cloud-native/architecture.drawio) |
 
 ### Key Architectural Highlights
 
@@ -75,11 +75,11 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 
 ### View Summary
 
-| # | View ID | Title | Components | Flows | Dimensions (Retina PNG) |
-| :---: | :--- | :--- | :---: | :---: | :---: |
-| `00` | `view_0_system_index` | System Architecture Overview | 18 | 20 | `7348 × 3598` |
-| `01` | `view_1` | Storefront, AI Serving & Checkout | 10 | 10 | `6152 × 3134` |
-| `02` | `view_2` | Order Streaming, DLQ & BI Analytics | 11 | 11 | `5038 × 2976` |
+| # | View ID | Title | Components | Flows |
+| :---: | :--- | :--- | :---: | :---: |
+| `00` | `view_0_system_index` | System Architecture Overview | 18 | 20 |
+| `01` | `view_1` | Storefront, AI Serving & Checkout | 10 | 10 |
+| `02` | `view_2` | Order Streaming, DLQ & BI Analytics | 11 | 11 |
 
 ### Rendered Views
 
@@ -109,7 +109,7 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 | **Facts Fixture** | [`testdata/examples/fintech_global_payments_v3.facts.json`](https://github.com/arrase/gcp-arch/blob/main/testdata/examples/fintech_global_payments_v3.facts.json) (**63** resources, **60** edges) |
 | **Components / Governance** | **31** logical components (`49/49` primary resources, `conservation=PASS`, `view0=1.00`) · **39** containers · **17** transversal governance items |
 | **Views** | **4** `layered_flow` views (`View 0` + `3` focused detail views) |
-| **Delivered Artifacts** | [`architecture.yaml`](https://github.com/arrase/gcp-arch/blob/main/examples/fintech-global-payments/architecture.yaml) · [`architecture.pdf`](https://github.com/arrase/gcp-arch/blob/main/examples/fintech-global-payments/architecture.pdf) · [`architecture.html`](https://github.com/arrase/gcp-arch/blob/main/examples/fintech-global-payments/architecture.html) |
+| **Delivered Artifacts** | [`architecture.yaml`](https://github.com/arrase/gcp-arch/blob/main/examples/fintech-global-payments/architecture.yaml) · [`architecture.drawio`](https://github.com/arrase/gcp-arch/blob/main/examples/fintech-global-payments/architecture.drawio) |
 
 ### Key Architectural Highlights
 
@@ -119,12 +119,12 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 
 ### View Summary
 
-| # | View ID | Title | Components | Flows | Dimensions (Retina PNG) |
-| :---: | :--- | :--- | :---: | :---: | :---: |
-| `00` | `view_0_system_index` | System Architecture Overview | 31 | 36 | `7352 × 3759` |
-| `01` | `view_1` | Payment Authorization & Fraud Flow | 16 | 15 | `6416 × 4328` |
-| `02` | `view_2` | Settlement, Clearing & Reconciliation | 11 | 11 | `5090 × 3954` |
-| `03` | `view_3` | Hybrid Network, Security & Delivery | 11 | 13 | `5284 × 3624` |
+| # | View ID | Title | Components | Flows |
+| :---: | :--- | :--- | :---: | :---: |
+| `00` | `view_0_system_index` | System Architecture Overview | 31 | 36 |
+| `01` | `view_1` | Payment Authorization & Fraud Flow | 16 | 15 |
+| `02` | `view_2` | Settlement, Clearing & Reconciliation | 11 | 11 |
+| `03` | `view_3` | Hybrid Network, Security & Delivery | 11 | 13 |
 
 ### Rendered Views
 
@@ -158,7 +158,7 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 | **Facts Fixture** | [`testdata/examples/enterprise_lakehouse_mlops_v3.facts.json`](https://github.com/arrase/gcp-arch/blob/main/testdata/examples/enterprise_lakehouse_mlops_v3.facts.json) (**52** resources, **61** edges) |
 | **Components / Governance** | **30** logical components (`39/39` primary resources, `conservation=PASS`, `view0=1.00`) · **26** containers · **15** transversal governance items |
 | **Views** | **4** `layered_flow` views (`View 0` + `3` focused detail views) |
-| **Delivered Artifacts** | [`architecture.yaml`](https://github.com/arrase/gcp-arch/blob/main/examples/enterprise-lakehouse-mlops/architecture.yaml) · [`architecture.pdf`](https://github.com/arrase/gcp-arch/blob/main/examples/enterprise-lakehouse-mlops/architecture.pdf) · [`architecture.html`](https://github.com/arrase/gcp-arch/blob/main/examples/enterprise-lakehouse-mlops/architecture.html) |
+| **Delivered Artifacts** | [`architecture.yaml`](https://github.com/arrase/gcp-arch/blob/main/examples/enterprise-lakehouse-mlops/architecture.yaml) · [`architecture.drawio`](https://github.com/arrase/gcp-arch/blob/main/examples/enterprise-lakehouse-mlops/architecture.drawio) |
 
 ### Key Architectural Highlights
 
@@ -168,12 +168,12 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 
 ### View Summary
 
-| # | View ID | Title | Components | Flows | Dimensions (Retina PNG) |
-| :---: | :--- | :--- | :---: | :---: | :---: |
-| `00` | `view_0_system_index` | System Architecture Overview | 30 | 35 | `6383 × 4357` |
-| `01` | `view_1` | Streaming CDC & ERP Ingestion | 11 | 11 | `3704 × 4572` |
-| `02` | `view_2` | Lakehouse Curation & Executive BI | 13 | 14 | `4844 × 4114` |
-| `03` | `view_3` | MLOps Feature Store & Online Inference | 10 | 10 | `5104 × 2386` |
+| # | View ID | Title | Components | Flows |
+| :---: | :--- | :--- | :---: | :---: |
+| `00` | `view_0_system_index` | System Architecture Overview | 30 | 35 |
+| `01` | `view_1` | Streaming CDC & ERP Ingestion | 11 | 11 |
+| `02` | `view_2` | Lakehouse Curation & Executive BI | 13 | 14 |
+| `03` | `view_3` | MLOps Feature Store & Online Inference | 10 | 10 |
 
 ### Rendered Views
 
@@ -207,7 +207,7 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 | **Facts Fixture** | [`testdata/examples/agentic_ai_document_platform_v3.facts.json`](https://github.com/arrase/gcp-arch/blob/main/testdata/examples/agentic_ai_document_platform_v3.facts.json) (**45** resources, **51** edges) |
 | **Components / Governance** | **25** logical components (`32/32` primary resources, `conservation=PASS`, `view0=1.00`) · **16** containers · **15** transversal governance items |
 | **Views** | **3** `layered_flow` views (`View 0` + `2` focused detail views) |
-| **Delivered Artifacts** | [`architecture.yaml`](https://github.com/arrase/gcp-arch/blob/main/examples/agentic-ai-document-platform/architecture.yaml) · [`architecture.pdf`](https://github.com/arrase/gcp-arch/blob/main/examples/agentic-ai-document-platform/architecture.pdf) · [`architecture.html`](https://github.com/arrase/gcp-arch/blob/main/examples/agentic-ai-document-platform/architecture.html) |
+| **Delivered Artifacts** | [`architecture.yaml`](https://github.com/arrase/gcp-arch/blob/main/examples/agentic-ai-document-platform/architecture.yaml) · [`architecture.drawio`](https://github.com/arrase/gcp-arch/blob/main/examples/agentic-ai-document-platform/architecture.drawio) |
 
 ### Key Architectural Highlights
 
@@ -216,11 +216,11 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 
 ### View Summary
 
-| # | View ID | Title | Components | Flows | Dimensions (Retina PNG) |
-| :---: | :--- | :--- | :---: | :---: | :---: |
-| `00` | `view_0_system_index` | System Architecture Overview | 25 | 29 | `7658 × 3624` |
-| `01` | `view_1` | Enterprise RAG Agent & Conversational Runtime | 14 | 15 | `5190 × 2830` |
-| `02` | `view_2` | Document Ingestion & Vector Indexing Pipeline | 13 | 14 | `5592 × 3524` |
+| # | View ID | Title | Components | Flows |
+| :---: | :--- | :--- | :---: | :---: |
+| `00` | `view_0_system_index` | System Architecture Overview | 25 | 29 |
+| `01` | `view_1` | Enterprise RAG Agent & Conversational Runtime | 14 | 15 |
+| `02` | `view_2` | Document Ingestion & Vector Indexing Pipeline | 13 | 14 |
 
 ### Rendered Views
 
@@ -250,7 +250,7 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 | **Facts Fixture** | [`testdata/examples/enterprise_zero_trust_mesh_v3.facts.json`](https://github.com/arrase/gcp-arch/blob/main/testdata/examples/enterprise_zero_trust_mesh_v3.facts.json) (**63** resources, **83** edges) |
 | **Components / Governance** | **26** logical components (`44/44` primary resources, `conservation=PASS`, `view0=1.00`) · **26** containers · **23** transversal governance items |
 | **Views** | **3** `layered_flow` views (`View 0` + `2` focused detail views) |
-| **Delivered Artifacts** | [`architecture.yaml`](https://github.com/arrase/gcp-arch/blob/main/examples/enterprise-zero-trust-mesh/architecture.yaml) · [`architecture.pdf`](https://github.com/arrase/gcp-arch/blob/main/examples/enterprise-zero-trust-mesh/architecture.pdf) · [`architecture.html`](https://github.com/arrase/gcp-arch/blob/main/examples/enterprise-zero-trust-mesh/architecture.html) |
+| **Delivered Artifacts** | [`architecture.yaml`](https://github.com/arrase/gcp-arch/blob/main/examples/enterprise-zero-trust-mesh/architecture.yaml) · [`architecture.drawio`](https://github.com/arrase/gcp-arch/blob/main/examples/enterprise-zero-trust-mesh/architecture.drawio) |
 
 ### Key Architectural Highlights
 
@@ -260,11 +260,11 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 
 ### View Summary
 
-| # | View ID | Title | Components | Flows | Dimensions (Retina PNG) |
-| :---: | :--- | :--- | :---: | :---: | :---: |
-| `00` | `view_0_system_index` | System Architecture Overview | 26 | 32 | `6788 × 4100` |
-| `01` | `view_1` | Commerce Platform & Attested CI/CD | 16 | 18 | `6427 × 4317` |
-| `02` | `view_2` | AI Risk Scoring, Fraud & Compliance | 14 | 16 | `7288 × 3114` |
+| # | View ID | Title | Components | Flows |
+| :---: | :--- | :--- | :---: | :---: |
+| `00` | `view_0_system_index` | System Architecture Overview | 26 | 32 |
+| `01` | `view_1` | Commerce Platform & Attested CI/CD | 16 | 18 |
+| `02` | `view_2` | AI Risk Scoring, Fraud & Compliance | 14 | 16 |
 
 ### Rendered Views
 
@@ -284,7 +284,7 @@ Across all 6 architectures, the gallery covers **75 unique asset types** across 
 
 ## Validate & Regenerate All 6 Bundles Offline
 
-All 6 bundles can be validated ([`cmd/gcp-arch/validate.go`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/validate.go)) and regenerated ([`cmd/gcp-arch/render.go`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/render.go), [`internal/render/`](https://github.com/arrase/gcp-arch/tree/main/internal/render)) completely offline from a clean repository checkout (zero GCP credentials and zero external network calls). Local Chrome or Chromium is required for `pdf` and `png` export (pass `--geometry-report` to also emit `geometry_report.json`).
+All 6 bundles can be validated ([`cmd/gcp-arch/validate.go`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/validate.go)) and regenerated ([`cmd/gcp-arch/render.go`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/render.go), [`internal/render/`](https://github.com/arrase/gcp-arch/tree/main/internal/render)) completely offline from a clean repository checkout (zero GCP credentials, zero external runtime binaries, and zero external network calls). Each render writes a self-contained multi-page `examples/<slug>/architecture.drawio` file.
 
 ```bash
 # 1. Build the static gcp-arch binary
@@ -302,9 +302,9 @@ do
   slug="${pair%%:*}"
   facts="${pair#*:}"
   ./bin/gcp-arch validate "examples/$slug/architecture.yaml" --facts "$facts"
-  ./bin/gcp-arch render "examples/$slug/architecture.yaml" --facts "$facts" --format pdf,png,html -o "examples/$slug/"
+  ./bin/gcp-arch render "examples/$slug/architecture.yaml" --facts "$facts" -o "examples/$slug/"
 done
 ```
 
-!!! tip "Automated Geometry & Streaming Pixel Quality Gate"
-    Every `gcp-arch render --format pdf,png,html --facts "$facts"` invocation automatically runs Stage 2 conservation checks (`manifest.VerifyConservation`) and streams each rendered `views/*.png` through [`InspectPNGFile`](https://github.com/arrase/gcp-arch/blob/main/internal/render/pngcheck.go#L63-L70) (`ValidateViewPNGFile`), enforcing dimensions, aspect-ratio bounds, contrast/chroma diversity, and 1px border-clipping guards via streaming scanline decoding. Run `go test -v ./internal/render ./cmd/gcp-arch` (including [`TestHeadlessChromeAcmeCICDGoldenSuite`](https://github.com/arrase/gcp-arch/blob/main/internal/render/render_test.go#L547-L621), [`internal/render/layout_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/render/layout_test.go), and [`TestAcmeCICDOfflineEndToEndAcceptance`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/e2e_test.go#L111-L139)) to verify the full headless Chrome render, collision, and offline CLI pipeline, and `go test -v -run 'TestBuildSkeletonAndConservationAll(Catalog|Example)Fixtures' ./internal/synth` ([`internal/synth/synth_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/synth_test.go#L35-L72)) to verify skeleton synthesis and conservation across all example and catalog fixtures.
+!!! tip "Automated Conservation, XML & Geometry Quality Gate"
+    Every `gcp-arch render --facts "$facts"` invocation verifies Stage 2 conservation (`manifest.VerifyConservation`) before emitting `architecture.drawio`. Run `go test -v -race ./internal/render ./cmd/gcp-arch` to verify draw.io XML structure, embedded SVG data URIs, container containment, zero sibling overlap, orthogonal edge routing, and the offline CLI pipeline across all example fixtures, and `go test -v -run 'TestBuildSkeletonAndConservationAll(Catalog|Example)Fixtures' ./internal/synth` ([`internal/synth/synth_test.go`](https://github.com/arrase/gcp-arch/blob/main/internal/synth/synth_test.go#L35-L72)) to verify skeleton synthesis and conservation across all example and catalog fixtures.

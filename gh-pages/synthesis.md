@@ -218,6 +218,6 @@ When added/removed resources or new structural/functional edges are detected:
 ## Related Documentation
 
 * [Manifest Schema & Validation](manifest_schema.md) — Complete `architecture.yaml` (`v1`) specification and validation error codes.
-* [Stage 3 — Offline Rendering & Routing](rendering.md) — Nested Flexbox rendering, Hanan-grid A* router, streaming PNG verification, and 1:1 vector PDF export.
+* [Stage 3 — Offline Rendering & Routing](rendering.md) — Pure-Go nested container box layout, orthogonal corridor routing, and multi-page `.drawio` XML generation.
 * [CLI & Configuration](cli_configuration.md) — Exact `synthesize` flags, `config.yaml` defaults, and exit codes.
 * [Security, IAM & Preflight](security_iam.md) — OAuth scope isolation between read-only discovery and `--vertex-project`.

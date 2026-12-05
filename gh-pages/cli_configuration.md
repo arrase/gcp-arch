@@ -9,7 +9,7 @@ Every command supports zero-touch defaults via an optional XDG YAML configuratio
 ## 30-Second Quickstart
 
 === "End-to-End Pipeline"
-    Verify permissions, extract read-only facts, synthesize `architecture.yaml`, validate provenance, and render print-ready artifacts:
+    Verify permissions, extract read-only facts, synthesize `architecture.yaml`, validate provenance, and render a multi-page `.drawio` diagram:
 
     ```bash
     # 1. Verify read-only target permissions and zero-token Vertex AI readiness
@@ -24,8 +24,8 @@ Every command supports zero-touch defaults via an optional XDG YAML configuratio
     # 4. Validate offline structure + 100% resource coverage & edge provenance
     gcp-arch validate architecture.yaml --facts facts.json
 
-    # 5. Render offline 1:1 vector PDF, adaptive up to 2.0x PNGs, and standalone HTML dossier
-    gcp-arch render architecture.yaml --format pdf,png,html -o out/
+    # 5. Render offline multi-page draw.io diagram (out/architecture.drawio)
+    gcp-arch render architecture.yaml -o out/
     ```
 
 === "Day-2 Drift Reconciliation"
@@ -37,18 +37,18 @@ Every command supports zero-touch defaults via an optional XDG YAML configuratio
     ```
 
 === "Offline CI/CD Gate"
-    Validate and render a Git-tracked `architecture.yaml` with zero GCP credentials and zero network calls:
+    Validate and render a Git-tracked `architecture.yaml` with zero GCP credentials, zero external binaries, and zero network calls:
 
     ```bash
     gcp-arch validate architecture.yaml --json
-    gcp-arch render architecture.yaml --format pdf,png,html -o dist/
+    gcp-arch render architecture.yaml -o dist/
     ```
 
 ---
 
 ## Root Command (`gcp-arch`)
 
-Invoking `gcp-arch` prints pipeline help, configuration precedence, and exit code semantics ([`cmd/gcp-arch/main.go`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/main.go)). Notice that `newRootCmd`'s condensed `Long` help text ([`cmd/gcp-arch/main.go#L99-L112`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/main.go#L99-L112)) lists the four numbered stages (`extract`, `synthesize`, `validate`, `render`) without `preflight` (registered alongside them at [`#L131-L137`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/main.go#L131-L137)) and omits `*render.GeometryReportError` from its short Exit Code `2` summary (mapped to exit `2` in `classifyExitCode` at [`#L157-L160`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/main.go#L157-L160)).
+Invoking `gcp-arch` prints pipeline help, configuration precedence, and exit code semantics ([`cmd/gcp-arch/main.go`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/main.go)). Notice that `newRootCmd`'s condensed `Long` help text ([`cmd/gcp-arch/main.go#L90-L103`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/main.go#L90-L103)) lists the four numbered stages (`extract`, `synthesize`, `validate`, `render`) without `preflight` (registered alongside them at [`#L122-L128`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/main.go#L122-L128)).
 
 ```bash
 gcp-arch [command]
@@ -61,10 +61,10 @@ gcp-arch --help
 | **Binary Version (`--version`, `-v`)** | Defaults to `dev` (`var version = "dev"` in [`cmd/gcp-arch/main.go`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/main.go#L27)). Official release binaries inject the Git tag at build time via `-ldflags "-s -w -X main.version=${VERSION}"` ([`.github/workflows/release.yml`](https://github.com/arrase/gcp-arch/blob/main/.github/workflows/release.yml)). |
 | **Shell Completion Command** | Disabled by default (`CompletionOptions{DisableDefaultCmd: true}`) to keep the CLI surface restricted to the five pipeline subcommands. |
 | **Error & Usage Output** | `SilenceUsage: true` and `SilenceErrors: true` suppress duplicated Cobra usage dumps. Errors print once to `stderr` as `Error: <message>`. |
-| **Strict Config Pre-Flight (`PersistentPreRunE`)** | Loads and strictly validates `~/.config/gcp-arch/config.yaml` (or `$XDG_CONFIG_HOME/gcp-arch/config.yaml`) before config-consuming subcommands (`preflight`, `extract`, `synthesize`, and offline `render`), while explicitly skipping `validate` and `help` ([`cmd/gcp-arch/main.go#L116-L126`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/main.go#L116-L126)). On loaded subcommands, a typo, unknown YAML key, trailing YAML document, or out-of-range setting aborts immediately with exit code `2` before any command logic runs. |
+| **Strict Config Pre-Flight (`PersistentPreRunE`)** | Loads and strictly validates `~/.config/gcp-arch/config.yaml` (or `$XDG_CONFIG_HOME/gcp-arch/config.yaml`) before config-consuming subcommands (`preflight`, `extract`, and `synthesize`), while explicitly skipping offline `validate`, offline `render`, and `help` ([`cmd/gcp-arch/main.go#L107-L117`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/main.go#L107-L117)). On loaded subcommands, a typo, unknown YAML key, trailing YAML document, or out-of-range setting aborts immediately with exit code `2` before any command logic runs. |
 
-!!! note "`PersistentPreRunE` Behavior on Offline Commands (`render` vs. `validate`)"
-    `validate` (and `help`) deliberately bypass `config.yaml` loading in `PersistentPreRunE` so offline schema validation and CI PR gates never fail due to a broken local `config.yaml`. By contrast, offline `render` **does** read `chrome_path` and `format` from `config.yaml`, so an invalid `config.yaml` causes `render` (along with `preflight`, `extract`, and `synthesize`) to exit `2` until the configuration file is fixed (or `XDG_CONFIG_HOME` points elsewhere).
+!!! note "`PersistentPreRunE` Behavior on Offline Commands (`validate` & `render`)"
+    `validate`, `render`, and `help` deliberately bypass `config.yaml` loading in `PersistentPreRunE` so offline schema validation, draw.io rendering, and CI PR gates never fail due to a broken local `config.yaml`.
 
 ---
 
@@ -355,9 +355,9 @@ Defined in [`internal/manifest/types.go#L280-L294`](https://github.com/arrase/gc
 
 ---
 
-### 5. `render` — Stage 3 Offline Rendering, Collision & Streaming PNG Verification
+### 5. `render` — Stage 3 Offline Multi-Page draw.io Rendering
 
-Validates `architecture.yaml` structurally offline (requiring no `facts.json` and zero network calls) and exports 1:1 per-view vector `architecture.pdf`, adaptive up to `2.0x` Retina per-view PNGs (`<out>/views/00..NN-<view_id>.png`, `8,192px` max dim / `28M` px cap), and self-contained offline `architecture.html` via local headless Chrome/Chromium. Every PNG render automatically runs streaming scanline pixel & geometry verification (`< 1 MB` Go RAM, failing with `*render.GeometryReportError` and exit code `2` on any violation); non-PNG Chrome runs (`pdf` or `html`) also enforce `GeometryReport.AllPass()` when `--geometry-report` or `--facts` (for `layered_flow` manifests) is enabled. See [Stage 3 — Offline Rendering & Routing](rendering.md) for layout and routing details.
+Validates `architecture.yaml` structurally offline (requiring no `facts.json`, no external binaries, and zero network calls) and compiles a single uncompressed multi-page draw.io diagram file (`architecture.drawio`, one `<diagram>` tab per architecture view) with nested containers, embedded GCP SVG icons (`data:image/svg+xml;base64,...`), and orthogonal connectors entirely in pure Go. See [Stage 3 — Offline Rendering & Routing](rendering.md) for layout and routing details.
 
 ```bash
 gcp-arch render <architecture.yaml> [flags]
@@ -369,27 +369,17 @@ gcp-arch render <architecture.yaml> [flags]
 
 | Flag | Short / Alias | Type | Default | `config.yaml` Key | Validation & Behavior |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `--format` | — | `string` | `"pdf,png,html"` | `format` | Comma-separated list of `pdf`, `png`, `html` (case-insensitive, deduplicated). Empty or unsupported values exit `2`. |
-| `--out` | `-o` | `string` | `"out"` | — | Output directory path. Trimmed directory cannot be empty (exit `2`). Created with `0755` permissions; artifacts written atomically with `0644`. |
-| `--facts` | — | `string` | `""` | — | Optional `v3` `facts.json` file. Decodes/validates the facts JSON and, **only when `m.IsLayeredFlow()` is true**, runs `manifest.VerifyConservation` ([`cmd/gcp-arch/render.go#L97-L106`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/render.go#L97-L106)); on Chrome runs (including non-PNG `pdf` or `html`), includes conservation in `GeometryReport` and enforces `AllPass()` (exit `2` on failure). Legacy non-`layered_flow` manifests leave `Conservation` `nil`, and Chrome-free HTML fallback skips conservation checks. |
-| `--geometry-report` | — | `bool` | `false` | — | Opt-in flag to write machine-readable `<out>/geometry_report.json` and evaluate `GeometryReport.AllPass()` (exit `2` on failure) across any Chrome run (`pdf`, `png`, or `html`; [`internal/render/render.go#L149-L154`](https://github.com/arrase/gcp-arch/blob/main/internal/render/render.go#L149-L154), [`#L338-L353`](https://github.com/arrase/gcp-arch/blob/main/internal/render/render.go#L338-L353)). Skipped on Chrome-free `--format html` fallback. Streaming PNG pixel & geometry verification runs automatically on every `png` render even when omitted. |
-| `--chrome-path` | — | `string` | `""` | `chrome_path` | Explicit path to a Chrome or Chromium executable (trimmed via `strings.TrimSpace`, [`cmd/gcp-arch/render.go#L111`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/render.go#L111), [`internal/render/chrome.go#L95`](https://github.com/arrase/gcp-arch/blob/main/internal/render/chrome.go#L95)). If non-empty after trimming and the file does not exist, **always fails fast with exit `1`** (even for `--format html`); whitespace-only values are treated as unset and fall back to auto-discovery / HTML fallback. |
-| `--quiet` | `-q` | `bool` | `false` | — | Suppresses `Wrote ...` lines on `stdout`. Does **not** suppress the Chrome-free fallback `warning:` on `stderr`. |
+| `--out` | `-o` | `string` | `"out"` | — | Output directory or explicit `.drawio` file path. If `-o/--out` ends with `.drawio` (case-insensitive), writes directly to that path; otherwise treats it as an output directory and writes `<dir>/architecture.drawio`. Trimmed path cannot be empty (exit `2`). Parent directories are created with `0755` permissions; output is written atomically with `0644`. |
+| `--facts` | — | `string` | `""` | — | Optional `v3` `facts.json` file. Decodes/validates the facts JSON and, **when `m.IsLayeredFlow()` is true**, runs `manifest.VerifyConservation` before rendering ([`cmd/gcp-arch/render.go#L67-L78`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/render.go#L67-L78)); any conservation failure aborts with `*manifest.ValidationError` (exit `2`) before writing output. |
+| `--quiet` | `-q` | `bool` | `false` | — | Suppresses the `Wrote ...` summary line on `stdout`. |
 
 #### Stdout vs. Stderr Behavior
 
-* **`stdout` (normal success, unless `-q`):** Prints one line per emitted artifact group (plus `geometry_report.json` when `--geometry-report` is set and Chrome runs):
+* **`stdout` (normal success, unless `-q`):** Prints the written path, page count, and byte size ([`cmd/gcp-arch/render.go#L93-L95`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/render.go#L93-L95)):
   ```text
-  Wrote out/architecture.pdf
-  Wrote 3 view PNG(s) in out/views
-  Wrote out/architecture.html
-  Wrote out/geometry_report.json
+  Wrote out/architecture.drawio (3 view(s), 48210 bytes)
   ```
-* **`stderr` & `stdout` (Chrome-free `--format html` fallback):** When `--format html` is requested **alone** (no `pdf` or `png`), `--chrome-path` was **not** passed (or is whitespace-only), and no Chrome/Chromium binary is found ([`cmd/gcp-arch/render.go#L108-L120`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/render.go#L108-L120), [`internal/render/render.go#L94-L103`](https://github.com/arrase/gcp-arch/blob/main/internal/render/render.go#L94-L103), [`#L301-L311`](https://github.com/arrase/gcp-arch/blob/main/internal/render/render.go#L301-L311)):
-  * `manifest.ValidateStructure` ([`internal/render/render.go#L79-L81`](https://github.com/arrase/gcp-arch/blob/main/internal/render/render.go#L79-L81)) and `render.BuildHTML` run offline, then `gcp-arch` writes a self-contained `<out>/architecture.html` containing the embedded JS router (skipping `--geometry-report` and `--facts` conservation verification), prints `Wrote <out>/architecture.html` to `stdout` (unless `-q`), exits `0`, and prints to `stderr`:
-    ```text
-    warning: Chrome/Chromium not found (no Chrome or Chromium executable found; install Chrome or pass --chrome-path / CHROME_PATH); wrote self-contained out/architecture.html without CLI collision verification
-    ```
+* **`stderr`:** Receives `Error: <message>` on usage, validation, conservation, or file I/O errors.
 
 ---
 
@@ -417,22 +407,19 @@ gcp-arch render <architecture.yaml> [flags]
   * `project_aliases` keys must be all-digit project numbers, values must be valid project IDs, and duplicate conflicting mappings after trimming are rejected.
   * `thinking_level` must be empty or one of `minimal`, `low`, `medium`, `high`, `xhigh`.
   * `cloudbuild_runs` (when present) must be `>= 1`.
-  * `format` (when non-null) must be non-empty and contain only `pdf`, `png`, `html`; an empty non-null sequence `format: []` fails validation with exit code `2` (`render format cannot be empty (allowed: pdf, png, html)`, [`cmd/gcp-arch/config.go#L138-L142`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/config.go#L138-L142), [`internal/render/render.go#L53-L56`](https://github.com/arrase/gcp-arch/blob/main/internal/render/render.go#L53-L56)).
 
 ### Precedence Chain
 
 ```mermaid
 flowchart TD
-    CLI["1. CLI Flags (highest priority)"] --> ENV["2. Environment Override: CHROME_PATH (for render)"]
-    ENV --> CFG["3. config.yaml (located via XDG_CONFIG_HOME or ~/.config)"]
-    CFG --> QENV["4. GOOGLE_CLOUD_QUOTA_PROJECT (quota project fallback)"]
-    QENV --> ADC["5. ADC JSON quota_project_id"]
-    ADC --> DEF["6. Built-In Defaults (lowest priority)"]
+    CLI["1. CLI Flags (highest priority)"] --> CFG["2. config.yaml (located via XDG_CONFIG_HOME or ~/.config)"]
+    CFG --> QENV["3. GOOGLE_CLOUD_QUOTA_PROJECT (quota project fallback)"]
+    QENV --> ADC["4. ADC JSON quota_project_id"]
+    ADC --> DEF["5. Built-In Defaults (lowest priority)"]
 ```
 
-* **`XDG_CONFIG_HOME`:** Selects the directory from which `config.yaml` is loaded (`$XDG_CONFIG_HOME/gcp-arch/config.yaml`, [`cmd/gcp-arch/config.go#L61-L70`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/config.go#L61-L70)); it does not override individual keys inside `config.yaml`.
-* **`CHROME_PATH`:** Checked after `--chrome-path` and before `config.yaml`'s `chrome_path` (`render.FindChrome`, [`internal/render/chrome.go#L94-L108`](https://github.com/arrase/gcp-arch/blob/main/internal/render/chrome.go#L94-L108)).
-* **`GOOGLE_CLOUD_QUOTA_PROJECT`:** Evaluated by `cloud.google.com/go/auth` (`creds.QuotaProjectID(ctx)`) inside `extract.ResolveQuotaProjectContext` (wrapped by `extract.ResolveQuotaProject`, [`internal/extract/client.go#L528-L549`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/client.go#L528-L549), [`#L623`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/client.go#L623), [`internal/extract/preflight.go#L519`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/preflight.go#L519)), taking precedence below `--quota-project` and `config.yaml`'s `quota_project` ([`cmd/gcp-arch/preflight.go#L65-L66`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/preflight.go#L65-L66), [`cmd/gcp-arch/extract.go#L51-L52`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/extract.go#L51-L52), [`cmd/gcp-arch/main.go#L204-L211`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/main.go#L204-L211)) and above ADC JSON `quota_project_id`.
+* **`XDG_CONFIG_HOME`:** Selects the directory from which `config.yaml` is loaded (`$XDG_CONFIG_HOME/gcp-arch/config.yaml`, [`cmd/gcp-arch/config.go#L58-L67`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/config.go#L58-L67)); it does not override individual keys inside `config.yaml`.
+* **`GOOGLE_CLOUD_QUOTA_PROJECT`:** Evaluated by `cloud.google.com/go/auth` (`creds.QuotaProjectID(ctx)`) inside `extract.ResolveQuotaProjectContext` (wrapped by `extract.ResolveQuotaProject`, [`internal/extract/client.go#L528-L549`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/client.go#L528-L549), [`#L623`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/client.go#L623), [`internal/extract/preflight.go#L519`](https://github.com/arrase/gcp-arch/blob/main/internal/extract/preflight.go#L519)), taking precedence below `--quota-project` and `config.yaml`'s `quota_project` ([`cmd/gcp-arch/preflight.go#L65-L66`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/preflight.go#L65-L66), [`cmd/gcp-arch/extract.go#L51-L52`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/extract.go#L51-L52), [`cmd/gcp-arch/main.go#L187-L194`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/main.go#L187-L194)) and above ADC JSON `quota_project_id`.
 
 !!! info "Scope Replacement vs. Alias Overlay Semantics"
     Two deliberate merging rules prevent subtle mistakes when combining `config.yaml` with one-off CLI invocations:
@@ -440,7 +427,7 @@ flowchart TD
     * **Scope Replacement Rule (`org`, `folder`, `projects`):** Passing **any** of `--org`, `--folder`, or `--projects` (including `--project`) on the CLI replaces **all three** scope keys from `config.yaml` (`if !o.scopes.anyChanged(cmd)`). For example, if `config.yaml` sets `folder: "555000111"` and you run `gcp-arch extract --projects sandbox-a`, only `projects/sandbox-a` is scanned—never the folder.
     * **Project Aliases Overlay Rule (`project_aliases`):** Passing `--project-alias NUM=ID` **overlays** `config.yaml`'s `project_aliases` map (`mergeProjectAliases`). All configured aliases remain active, and any CLI alias for the same project number wins over `config.yaml`.
 
-### All 12 `config.yaml` Keys
+### All 10 `config.yaml` Keys
 
 | YAML Key | Accepted YAML Shape | Applies To | Built-In Default | Description |
 | :--- | :--- | :--- | :--- | :--- |
@@ -454,11 +441,9 @@ flowchart TD
 | `model` | `string` | `preflight`, `synthesize` | `"gemini-4-carbon"` | Vertex AI Gemini model ID. |
 | `thinking_level` | `string` | `synthesize` | `""` *(model default)* | Reasoning effort (`minimal`, `low`, `medium`, `high`, `xhigh`). |
 | `cloudbuild_runs` | `int` (`>= 1`) | `extract` | `3` | Latest succeeded Cloud Build runs folded per trigger. |
-| `chrome_path` | `string` | `render` | `""` *(auto-discovered)* | Fallback Chrome/Chromium binary path (whitespace-trimmed via `strings.TrimSpace`; lower priority than `--chrome-path` and `CHROME_PATH`). |
-| `format` | Scalar string or list of strings (`stringSlice`) | `render` | `["pdf", "png", "html"]` | Default output formats (`pdf`, `png`, `html`). |
 
 !!! tip "Scalar-or-List (`stringSlice`) Flexibility"
-    The four `stringSlice` keys (`org`, `folder`, `projects`, and `format`) accept `null`, a single scalar string (including comma-separated values like `format: "pdf,html"`), or a YAML sequence (`format: [pdf, html]`).
+    The three `stringSlice` keys (`org`, `folder`, and `projects`) accept `null`, a single scalar string (including comma-separated values like `projects: "acme-cicd,acme-prod"`), or a YAML sequence (`projects: [acme-cicd, acme-prod]`).
 
 ### Complete Annotated `config.yaml` Example
 
@@ -498,69 +483,19 @@ thinking_level: medium     # minimal | low | medium | high | xhigh (omit for mod
 
 # --- Stage 1 Extraction Tuning (extract) --------------------------------------
 cloudbuild_runs: 3         # >= 1 latest succeeded builds folded per trigger
-
-# --- Stage 3 Offline Rendering (render) ---------------------------------------
-chrome_path: /usr/bin/chromium
-format:
-  - pdf
-  - png
-  - html
 ```
-
----
-
-## Chrome / Chromium Discovery & `--format` Matrix
-
-For `render`, `render.FindChrome` ([`internal/render/chrome.go#L94-L123`](https://github.com/arrase/gcp-arch/blob/main/internal/render/chrome.go#L94-L123)) trims `--chrome-path`, `CHROME_PATH`, and `config.yaml` `chrome_path` via `strings.TrimSpace` ([`cmd/gcp-arch/render.go#L111-L112`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/render.go#L111-L112), [`internal/render/chrome.go#L95-L108`](https://github.com/arrase/gcp-arch/blob/main/internal/render/chrome.go#L95-L108)) and resolves a local Chrome or Chromium binary in strict 5-step priority order:
-
-```mermaid
-flowchart TD
-    S1["1. --chrome-path CLI flag (trimmed)"] --> C1{"Non-empty after trim?"}
-    C1 -- "Yes (file exists)" --> FOUND["Use binary"]
-    C1 -- "Yes (missing)" --> FAIL1["Fail fast (exit 1)"]
-    C1 -- No --> S2["2. CHROME_PATH env var (trimmed, if existing file)"]
-    S2 -- Found --> FOUND
-    S2 -- "Missing, blank, or unset" --> S3["3. config.yaml chrome_path (trimmed, if existing file)"]
-    S3 -- Found --> FOUND
-    S3 -- "Missing, blank, or unset" --> S4["4. PATH lookup: google-chrome, google-chrome-stable, chromium, chromium-browser"]
-    S4 -- Found --> FOUND
-    S4 -- Not in PATH --> S5["5. Standard OS paths (macOS /Applications or Linux /usr/bin)"]
-    S5 -- Found --> FOUND
-    S5 -- Not found --> NONE["No Chrome found"]
-```
-
-Standard OS fallback paths inspected in Step 5 (`defaultChromeOSPaths`):
-
-* **macOS (`darwin`):**
-  * `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`
-  * `/Applications/Chromium.app/Contents/MacOS/Chromium`
-* **Linux / other OSes:**
-  * `/usr/bin/google-chrome`
-  * `/usr/bin/google-chrome-stable`
-  * `/usr/bin/chromium`
-  * `/usr/bin/chromium-browser`
-
-### `--format` × Chrome Availability Behavior Matrix
-
-| Requested `--format` | `--chrome-path` Flag | Chrome Found? | Behavior | Exit Code |
-| :--- | :--- | :---: | :--- | :---: |
-| Contains `pdf` or `png` | Any | Yes | Runs isolated headless Chrome (`router.js` zero-collision check, automatic streaming PNG pixel/geometry verification when `png` is requested, plus `GeometryReport.AllPass()` and optional `geometry_report.json` when `--geometry-report` or `--facts` on `layered_flow` is passed) and exports all requested formats. | `0` *(or `2` on validation, layout collision, or geometry/conservation failure)* |
-| Contains `pdf` or `png` | Any | No | Aborts immediately: `Chrome/Chromium binary required for pdf/png output: ...` (or `explicit chrome path ... not found`). | `1` |
-| `html` only | Omitted or whitespace-only | Yes | Validates manifest structure (`manifest.ValidateStructure`), runs isolated headless Chrome to verify zero layout collisions, evaluates `GeometryReport.AllPass()` (and writes `geometry_report.json` if requested) when `--geometry-report` or `--facts` (`layered_flow`) is set, and writes post-routed `architecture.html`. | `0` *(or `2` on validation, layout collision, or `--geometry-report` / `--facts` `layered_flow` geometry/conservation failure)* |
-| `html` only | Omitted or whitespace-only | No | Validates manifest structure (`manifest.ValidateStructure`), writes self-contained `architecture.html` with embedded `router.js` (skipping collision, `--geometry-report`, and `--facts` conservation checks), prints `warning: ... without CLI collision verification` to `stderr` and `Wrote <out>/architecture.html` to `stdout` (unless `-q`), and succeeds. | `0` *(or `2` on validation or malformed `--facts` JSON; `1` on missing `--facts`)* |
-| `html` only | Non-empty missing file *(after trim)* | No | Fails fast (`explicit chrome path "<path>" not found`); **does not** fall back to Chrome-free HTML. | `1` |
 
 ---
 
 ## Exit Codes Reference
 
-`classifyExitCode` ([`cmd/gcp-arch/main.go#L141-L167`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/main.go#L141-L167)) maps every error returned by Cobra or a subcommand into three deterministic exit codes:
+`classifyExitCode` ([`cmd/gcp-arch/main.go#L132-L150`](https://github.com/arrase/gcp-arch/blob/main/cmd/gcp-arch/main.go#L132-L150)) maps every error returned by Cobra or a subcommand into three deterministic exit codes:
 
 | Exit Code | Constant | Triggering Go Error Types & Conditions |
 | :---: | :--- | :--- |
-| **`0`** | `exitOK` | Command completed cleanly. Includes `preflight` when only non-fatal degradations (`DENIED`, `VPC_SC_BLOCKED`, `SERVICE_DISABLED`) occur, `extract` with degraded `coverage_ledger` warnings, Day-2 `synthesize --reconcile` zero-delta `Unchanged` fast path, and Chrome-free `render --format html` fallback. |
-| **`1`** | `exitRuntime` | External, I/O, or runtime failures wrapped via `runtimeErr`: `*extract.QuotaProjectError` (`USER_PROJECT_DENIED`, caller `SERVICE_DISABLED`/`BILLING_DISABLED`), GCP `Unauthenticated` / transport failures, Vertex AI RPC errors, missing/unreadable input files (`*os.PathError` when reading `config.yaml`, `facts.json`, or `architecture.yaml`), atomic write failures, missing Chrome for `pdf`/`png`, or an explicit non-empty nonexistent `--chrome-path`. |
-| **`2`** | `exitUsage` | CLI usage, schema, scale, or layout/geometry invariant failures: unknown flags or bad arg counts (unwrapped Cobra errors), invalid flags (`--cloudbuild-runs < 1`, invalid `--thinking-level`, invalid `--project-alias`, empty scopes, unsupported `--format`), malformed or unknown-key `config.yaml` / `architecture.yaml` (`YAML_DECODE_ERROR`), invalid `facts.json` JSON or wrong `schema_version` (`FACTS_DECODE_ERROR`), `*synth.ScaleLimitError` (`> 500` active resources), `*manifest.ValidationError` (structural, conservation, or `--facts` provenance failure), `*render.LayoutCollisionError` (`router.js` unresolved browser overlaps or text clipping), and `*render.GeometryReportError` (streaming PNG pixel integrity, aspect-ratio/dimension bounds, unplaced labels, or `--facts` conservation failures). |
+| **`0`** | `exitOK` | Command completed cleanly. Includes `preflight` when only non-fatal degradations (`DENIED`, `VPC_SC_BLOCKED`, `SERVICE_DISABLED`) occur, `extract` with degraded `coverage_ledger` warnings, and Day-2 `synthesize --reconcile` zero-delta `Unchanged` fast path. |
+| **`1`** | `exitRuntime` | External, I/O, or runtime failures wrapped via `runtimeErr`: `*extract.QuotaProjectError` (`USER_PROJECT_DENIED`, caller `SERVICE_DISABLED`/`BILLING_DISABLED`), GCP `Unauthenticated` / transport failures, Vertex AI RPC errors, missing/unreadable input files (`*os.PathError` when reading `config.yaml`, `facts.json`, or `architecture.yaml`), or atomic write failures. |
+| **`2`** | `exitUsage` | CLI usage, schema, scale, or validation failures: unknown flags or bad arg counts (unwrapped Cobra errors), invalid flags (`--cloudbuild-runs < 1`, invalid `--thinking-level`, invalid `--project-alias`, empty scopes, empty `-o/--out`), malformed or unknown-key `config.yaml` / `architecture.yaml` (`YAML_DECODE_ERROR`), invalid `facts.json` JSON or wrong `schema_version` (`FACTS_DECODE_ERROR`), `*synth.ScaleLimitError` (`> 500` active resources), and `*manifest.ValidationError` (structural, `--facts` provenance, or `validate --facts` / `render --facts` conservation failure). |
 
 ---
 
@@ -569,5 +504,5 @@ Standard OS fallback paths inspected in Step 5 (`defaultChromeOSPaths`):
 * [Security, IAM & Preflight](security_iam.md) — OAuth scope isolation, quota project semantics, minimum IAM roles, and credential scrubbing.
 * [Stage 1 — Read-Only Extraction](extraction.md) — CAI streaming, plumbing suppression, GKE/Cloud Build resolution, and `v3` `facts.json` schema.
 * [Stage 2 — Gemini 4 Synthesis & Day-2](synthesis.md) — Deterministic containment skeleton, bounded Vertex AI annotation, `500`-resource ceiling, and `--reconcile` workflow.
-* [Stage 3 — Offline Rendering & Routing](rendering.md) — Headless Chrome execution, Hanan-grid A* orthogonal router, streaming PNG verification, and 1:1 vector PDF pagination.
+* [Stage 3 — Offline Rendering & Routing](rendering.md) — Pure-Go nested container box layout, orthogonal corridor router, 85 embedded SVG icons, and multi-page `.drawio` XML generation.
 * [Manifest Schema & Validation](manifest_schema.md) — Full `architecture.yaml` `v1` specification and validation error codes.
