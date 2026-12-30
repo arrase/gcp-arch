@@ -3,7 +3,7 @@ module github.com/arrase/gcp-arch
 go 1.26.12
 
 require (
-	cloud.google.com/go/asset v1.30.1
+	cloud.google.com/go/asset v1.31.0
 	cloud.google.com/go/auth v0.24.7
 	cloud.google.com/go/iam v1.16.0
 	cloud.google.com/go/monitoring v1.32.1
@@ -27,8 +27,8 @@ require (
 	cloud.google.com/go/auth/oauth2adapt v0.3.1 // indirect
 	cloud.google.com/go/compute/metadata v0.10.0 // indirect
 	cloud.google.com/go/longrunning v1.5.0 // indirect
-	cloud.google.com/go/orgpolicy v1.20.0 // indirect
-	cloud.google.com/go/osconfig v1.22.0 // indirect
+	cloud.google.com/go/orgpolicy v1.22.1 // indirect
+	cloud.google.com/go/osconfig v1.24.1 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/felixge/httpsnoop v1.1.0 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
