@@ -4,7 +4,7 @@ go 1.26.12
 
 require (
 	cloud.google.com/go/asset v1.31.0
-	cloud.google.com/go/auth v0.24.7
+	cloud.google.com/go/auth v0.24.8
 	cloud.google.com/go/iam v1.16.0
 	cloud.google.com/go/monitoring v1.32.1
 	github.com/spf13/cobra v1.10.2
