@@ -4,8 +4,8 @@ cloud.google.com/go/accesscontextmanager v1.17.1 h1:xGs0wtTBmmqUWzeXsTpZdXs/7eOV
 cloud.google.com/go/accesscontextmanager v1.17.1/go.mod h1:3MYLajIHmDQ3akEPuOQuXdG/PcEYoBxtjbho6/f+F8o=
 cloud.google.com/go/asset v1.31.0 h1:Soga9UhKDSouxNh8lsZgQjzXLnoFWGnfxCic/jx+878=
 cloud.google.com/go/asset v1.31.0/go.mod h1:Mx0Ah6gF1Xcv3z0emEsse3P2n9ux3gjMU4m3vgy78Hc=
-cloud.google.com/go/auth v0.24.7 h1:ThhYrsu8wV26INpP/IohRI7r2ikmYMLSav0vMfHANbQ=
-cloud.google.com/go/auth v0.24.7/go.mod h1:5nHWkJ19xFi9FzTDV7F2nyB/H7jyCA340aZXAczXfIk=
+cloud.google.com/go/auth v0.24.8 h1:TmATPjfxXfcvrIp8MCw6Pgjj7sk9D1iKH89vNR4Lu/Q=
+cloud.google.com/go/auth v0.24.8/go.mod h1:gYXLSreDgYTGWFIYxtBcgMBeacMvQeYlkGcSPuZ1qtk=
 cloud.google.com/go/auth/oauth2adapt v0.3.1 h1:BKLDdbWS7pafd820dsyFDF6fPEzIGqr7ny6hbTzCCgE=
 cloud.google.com/go/auth/oauth2adapt v0.3.1/go.mod h1:B1nM4FJDxoDqAt3PXFG4IflUoQ5kvWAOOM3R+5wAszg=
 cloud.google.com/go/compute/metadata v0.10.0 h1:pyKMUQSwchgkIBBJGdILqQbs/BNJXqwSA7Ej6LAvvtY=
