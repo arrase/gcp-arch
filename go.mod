@@ -6,7 +6,7 @@ require (
 	cloud.google.com/go/asset v1.31.0
 	cloud.google.com/go/auth v0.24.7
 	cloud.google.com/go/iam v1.16.0
-	cloud.google.com/go/monitoring v1.32.1
+	cloud.google.com/go/monitoring v1.33.0
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
 	golang.org/x/sync v0.25.0
